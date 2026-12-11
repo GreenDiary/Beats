@@ -1,7 +1,7 @@
 //! Real-time audio analysis: 4096-pt FFT spectrum, waveform, L/R VU meters,
 //! EBU R128 / ITU-R BS.1770 LUFS (momentary, short-term, integrated), peak & DR.
 use crate::audio::dsp::{Biquad, BiquadKind};
-use rustfft::{num_complex::Complex, Fft, FftPlanner};
+use rustfft::{Fft, FftPlanner};
 use std::f32::consts::PI;
 use std::sync::{Arc, Mutex};
 

@@ -158,13 +158,13 @@ pub fn paint_vinyl_hero(
         );
         // Subtle red live-playing dot in bottom-right corner
         if playing {
-            p.circle_filled(pos2(art_rect.right() - 12.0, art_rect.bottom() - 12.0), 5.0, ACCENT_RED);
+            p.rect_filled(Rect::from_center_size(pos2(art_rect.right() - 12.0, art_rect.bottom() - 12.0), vec2(9.0, 9.0)), Rounding::same(2.2), ACCENT_RED);
         }
     } else {
         // Minimalist Nothing/Beats turntable graphic
         p.circle_filled(c, r, ACCENT_WHITE);
         p.circle_filled(c, r * 0.34, BG_BLACK);
-        p.circle_filled(c, r * 0.11, ACCENT_RED);
+        let d = (r * 0.22).max(6.0); p.rect_filled(Rect::from_center_size(c, vec2(d, d)), Rounding::same(2.2), ACCENT_RED);
 
         // Spinning groove marker
         let ang = if playing { (time_sec as f32) * 1.4 } else { 0.4 };
