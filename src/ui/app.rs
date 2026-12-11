@@ -97,7 +97,7 @@ fn paint_cover_thumb(ui: &mut Ui, size: f32, tex: Option<&TextureHandle>, roundi
         let r = size * 0.32;
         p.circle_filled(rect.center(), r, ACCENT_WHITE);
         p.circle_filled(rect.center(), r * 0.34, BG_BLACK);
-        let d = ((r * 0.26).max(4.0)); p.rect_filled(Rect::from_center_size(rect.center(), vec2(d, d)), Rounding::same(2.0), ACCENT_RED);
+        let d = (r * 0.26).max(4.0); p.rect_filled(egui::Rect::from_center_size(rect.center(), vec2(d, d)), Rounding::same(2.0), ACCENT_RED);
         resp
     }
 }
