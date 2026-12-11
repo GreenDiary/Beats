@@ -22,7 +22,9 @@ pub enum DownloadStatus {
 #[derive(Debug, Clone)]
 pub enum DownloadEvent {
     Updated(String, DownloadStatus),
+    Started(String),
     Completed {
+        title: String,
         stream_path: String,
         stream_track_id: i64,
         local_path: String,
@@ -125,6 +127,7 @@ impl Downloader {
                         if let Ok(mut st) = states.lock() {
                             st.insert(t.path.clone(), DownloadStatus::Downloading);
                         }
+                        let _ = tx.send(DownloadEvent::Started(t.title.clone()));
                         let _ = tx.send(DownloadEvent::Updated(
                             t.path.clone(),
                             DownloadStatus::Downloading,
@@ -144,6 +147,7 @@ impl Downloader {
                                     st.insert(t.path.clone(), DownloadStatus::Done(local_str.clone()));
                                 }
                                 let _ = tx.send(DownloadEvent::Completed {
+                                    title: t.title.clone(),
                                     stream_path: t.path.clone(),
                                     stream_track_id: t.id,
                                     local_path: local_str,
@@ -196,7 +200,7 @@ fn run_one_download(
     let target = if t.source == "spotify" || t.url.as_deref().unwrap_or("").is_empty() {
         format!("ytsearch1:{} - {} audio", t.artist, t.title)
     } else {
-        t.url.clone().unwrap()
+        t.url.clone().unwrap_or_default()
     };
 
     let mut cmd = Command::new(bin);

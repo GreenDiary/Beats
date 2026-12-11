@@ -1,14 +1,17 @@
-//! Async cover artwork loader & texture cache for local embedded art, folder art, and stream thumbnails.
+//! Async cover artwork loader & RAM-bounded LRU/FIFO texture cache (max 32 thumbnails @ 192px).
 use crate::library::db::Track;
 use crate::library::tags::{find_folder_art, get_embedded_art};
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
+const MAX_CACHED_TEXTURES: usize = 32;
+
 pub struct ArtCache {
     textures: HashMap<i64, TextureHandle>,
+    order: VecDeque<i64>,
     in_flight: HashSet<i64>,
     missing: HashSet<i64>,
     tx: Sender<(i64, Option<ColorImage>)>,
@@ -20,6 +23,7 @@ impl ArtCache {
         let (tx, rx) = mpsc::channel();
         Self {
             textures: HashMap::new(),
+            order: VecDeque::new(),
             in_flight: HashSet::new(),
             missing: HashSet::new(),
             tx,
@@ -29,7 +33,15 @@ impl ArtCache {
 
     pub fn invalidate(&mut self, track_id: i64) {
         self.textures.remove(&track_id);
+        self.order.retain(|&k| k != track_id);
         self.missing.remove(&track_id);
+    }
+
+    /// Release cached cover textures when minimized/idle, optionally keeping only the active track.
+    pub fn trim_to(&mut self, keep_id: Option<i64>) {
+        self.textures.retain(|&k, _| Some(k) == keep_id);
+        self.order.retain(|&k| Some(k) == keep_id);
+        self.missing.clear();
     }
 
     pub fn poll(&mut self, ctx: &Context) {
@@ -37,12 +49,15 @@ impl ArtCache {
             self.in_flight.remove(&id);
             if let Some(img) = img_opt {
                 let tex = ctx.load_texture(format!("art_{id}"), img, TextureOptions::LINEAR);
-                if self.textures.len() > 240 {
-                    if let Some(&first_key) = self.textures.keys().next() {
-                        self.textures.remove(&first_key);
+                while self.textures.len() >= MAX_CACHED_TEXTURES {
+                    if let Some(old_id) = self.order.pop_front() {
+                        self.textures.remove(&old_id);
+                    } else {
+                        break;
                     }
                 }
                 self.textures.insert(id, tex);
+                self.order.push_back(id);
             } else {
                 self.missing.insert(id);
             }
@@ -75,7 +90,7 @@ impl ArtCache {
                             .map(|b| b.to_vec())
                     })
                 };
-                let color_img = bytes.and_then(|raw| decode_square_thumb(&raw, 256));
+                let color_img = bytes.and_then(|raw| decode_square_thumb(&raw, 192));
                 let _ = tx.send((id, color_img));
             });
         }

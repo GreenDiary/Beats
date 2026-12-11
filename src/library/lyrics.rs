@@ -70,7 +70,8 @@ impl Lyrics {
 }
 
 pub fn parse_lrc(text: &str) -> Vec<LyricLine> {
-    let re = Regex::new(r"\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]").unwrap();
+    let text = text.trim_start_matches('\u{feff}');
+    let re = Regex::new(r"[\[\u{ff3b}](\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?[\]\u{ff3d}]").unwrap();
     let mut lines = Vec::new();
     for raw in text.lines() {
         let mut stamps = Vec::new();
@@ -131,8 +132,48 @@ fn http_client() -> Result<reqwest::blocking::Client, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Clean YouTube/streaming noise while preserving all Unicode regional scripts (Bengali, Hindi, Tamil, etc.).
+fn clean_meta_for_lyrics(s: &str) -> String {
+    let re_brackets = Regex::new(r"(?i)[(\[{][^)\]}]*(?:official|video|audio|lyric|lyrical|full|song|hd|4k|status|feat\.?|ft\.?|from|ost|original|motion|picture|soundtrack|slowed|reverb)[^)\]}]*[)\]}]").unwrap();
+    let s = re_brackets.replace_all(s, " ");
+    let first = s.split('|').next().unwrap_or(&s);
+    let re_ws = Regex::new(r"\s+").unwrap();
+    re_ws.replace_all(first.trim(), " ").to_string()
+}
+
+fn pick_best_hit(hits: Vec<LrcLibHit>, target_dur: f64) -> Option<String> {
+    let mut best_synced: Option<(f64, String)> = None;
+    let mut best_plain: Option<(f64, String)> = None;
+    for h in hits {
+        let diff = match (h.duration, target_dur > 1.0) {
+            (Some(d), true) => (d - target_dur).abs(),
+            _ => 999.0,
+        };
+        if let Some(s) = h.synced_lyrics.filter(|s| !s.trim().is_empty()) {
+            if best_synced.as_ref().map(|(bd, _)| diff < *bd).unwrap_or(true) {
+                best_synced = Some((diff, s));
+            }
+        } else if let Some(p) = h.plain_lyrics.filter(|s| !s.trim().is_empty()) {
+            if best_plain.as_ref().map(|(bd, _)| diff < *bd).unwrap_or(true) {
+                best_plain = Some((diff, p));
+            }
+        }
+    }
+    best_synced.or(best_plain).map(|(_, txt)| txt)
+}
+
 pub fn lrclib_fetch(t: &Track) -> Option<String> {
     let client = http_client().ok()?;
+    let clean_title = clean_meta_for_lyrics(&t.title);
+    let clean_artist = clean_meta_for_lyrics(&t.artist);
+    let primary_artist = clean_artist
+        .split(&[',', '&', '×'][..])
+        .next()
+        .unwrap_or(&clean_artist)
+        .trim()
+        .to_string();
+
+    // 1. Exact /api/get
     let mut url = format!(
         "https://lrclib.net/api/get?track_name={}&artist_name={}",
         urlencoding::encode(&t.title),
@@ -156,14 +197,31 @@ pub fn lrclib_fetch(t: &Track) -> Option<String> {
             }
         }
     }
-    // Fallback to search endpoint
-    let hits = lrclib_search("", &t.artist, &t.title).ok()?;
-    for h in hits {
-        if let Some(s) = h.synced_lyrics.filter(|s| !s.trim().is_empty()) {
-            return Some(s);
+
+    // 2. Structured search with cleaned title & primary artist (preserves Bengali/Hindi/Indic Unicode)
+    if let Ok(hits) = lrclib_search("", &primary_artist, &clean_title) {
+        if let Some(found) = pick_best_hit(hits, t.duration) {
+            return Some(found);
         }
-        if let Some(p) = h.plain_lyrics.filter(|s| !s.trim().is_empty()) {
-            return Some(p);
+    }
+
+    // 3. Broad fuzzy ?q= search (handles regional transliterations & streaming titles like "Title - Artist")
+    let fuzzy = if primary_artist.is_empty() {
+        clean_title.clone()
+    } else {
+        format!("{clean_title} {primary_artist}")
+    };
+    if let Ok(hits) = lrclib_search(&fuzzy, "", "") {
+        if let Some(found) = pick_best_hit(hits, t.duration) {
+            return Some(found);
+        }
+    }
+    // 4. Title-only fallback when streaming title already includes artist or differs from tag
+    if !clean_title.is_empty() && clean_title != fuzzy {
+        if let Ok(hits) = lrclib_search(&clean_title, "", "") {
+            if let Some(found) = pick_best_hit(hits, t.duration) {
+                return Some(found);
+            }
         }
     }
     None

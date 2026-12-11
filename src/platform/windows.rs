@@ -1,9 +1,12 @@
-//! Windows 11 native integration: AppUserModelID, DWM dark/rounded frame,
-//! Taskbar hover thumbnail controls (Prev / Play-Pause / Next), global media keys, system tray.
+//! Windows 11 native integration: AppUserModelID, DWM dark/rounded frame, synced window/taskbar icon,
+//! Taskbar hover thumbnail controls (ITaskbarList3), Windows SMTC (souvlaki), true borderless fullscreen,
+//! global media keys, system tray, and idle RAM working-set trimming.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlatformEvent {
     PlayPause,
+    Play,
+    Pause,
     Next,
     Prev,
     Stop,
@@ -17,23 +20,43 @@ mod imp {
     use crate::config::APP_ID;
     use global_hotkey::hotkey::{Code, HotKey};
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+    use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, PlatformConfig};
     use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
     use std::sync::{Mutex, OnceLock};
-    use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
-    use tray_icon::{Icon as TrayIconImage, TrayIcon, TrayIconBuilder};
+    use std::time::Duration;
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::{Icon as TrayIconImage, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
     use windows_sys::core::{GUID, HRESULT};
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
     use windows_sys::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
     };
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
     use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallWindowProcW, CreateIcon, DestroyIcon, GetForegroundWindow, RegisterWindowMessageW,
-        SetWindowLongPtrW, GWLP_WNDPROC, HICON, WM_COMMAND, WNDPROC,
+        CallWindowProcW, ChangeWindowMessageFilterEx, CreateIcon, DestroyIcon, EnumWindows,
+        GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible, LoadImageW,
+        PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
+        SetWindowPos, ShowWindow, GWLP_WNDPROC, HICON, HWND_TOP, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+        LR_DEFAULTSIZE, LR_SHARED, MSGFLT_ALLOW, SWP_FRAMECHANGED, SWP_NOZORDER, SWP_SHOWWINDOW,
+        SW_RESTORE, WM_CLOSE, WM_COMMAND, WM_SETICON, WNDPROC,
     };
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetProcessWorkingSetSize(
+            hprocess: HANDLE,
+            dwminimumworkingsetsize: usize,
+            dwmaximumworkingsetsize: usize,
+        ) -> BOOL;
+    }
 
     const THBN_CLICKED: u16 = 0x1800;
     const THB_ICON: u32 = 0x2;
@@ -83,7 +106,7 @@ mod imp {
         set_active_alt: usize,
         // ITaskbarList2 (8)
         mark_fullscreen_window: usize,
-        // ITaskbarList3 (9..20)
+        // ITaskbarList3 (9..16)
         set_progress_value: usize,
         set_progress_state: usize,
         register_tab: usize,
@@ -101,14 +124,63 @@ mod imp {
         vtbl: *const ITaskbarList3Vtbl,
     }
 
-    static TASKBAR_EVENTS: OnceLock<Mutex<Vec<PlatformEvent>>> = OnceLock::new();
+    static SHARED_EVENTS: OnceLock<Mutex<Vec<PlatformEvent>>> = OnceLock::new();
+    static EGUI_CTX: OnceLock<egui::Context> = OnceLock::new();
+
+    fn push_event(ev: PlatformEvent) {
+        if let Ok(mut q) = events_queue().lock() {
+            q.push(ev);
+        }
+        if let Some(ctx) = EGUI_CTX.get() {
+            ctx.request_repaint();
+        }
+    }
     static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
     static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
+    static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
     static SUBCLASSED_HWND: AtomicIsize = AtomicIsize::new(0);
     static NEEDS_TASKBAR_REATTACH: AtomicBool = AtomicBool::new(false);
+    static SAVED_WINDOW_RECT: OnceLock<Mutex<Option<RECT>>> = OnceLock::new();
 
     fn events_queue() -> &'static Mutex<Vec<PlatformEvent>> {
-        TASKBAR_EVENTS.get_or_init(|| Mutex::new(Vec::new()))
+        SHARED_EVENTS.get_or_init(|| Mutex::new(Vec::new()))
+    }
+
+    fn saved_rect_store() -> &'static Mutex<Option<RECT>> {
+        SAVED_WINDOW_RECT.get_or_init(|| Mutex::new(None))
+    }
+
+    /// Reliably locate Beats's own main visible top-level HWND by process ID.
+    unsafe extern "system" fn enum_main_hwnd_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == GetCurrentProcessId() {
+            let mut rc: RECT = std::mem::zeroed();
+            if GetWindowRect(hwnd, &mut rc) != 0 && (rc.right - rc.left) >= 600 {
+                let slot = &mut *(lparam as *mut HWND);
+                *slot = hwnd;
+                return 0; // stop enumerating
+            }
+        }
+        1
+    }
+
+    fn find_main_hwnd() -> HWND {
+        unsafe {
+            let cached = MAIN_HWND.load(Ordering::Relaxed) as HWND;
+            if !cached.is_null() && IsWindow(cached) != 0 {
+                return cached;
+            }
+            let mut found: HWND = std::ptr::null_mut();
+            EnumWindows(Some(enum_main_hwnd_cb), &mut found as *mut HWND as LPARAM);
+            if !found.is_null() {
+                MAIN_HWND.store(found as isize, Ordering::Relaxed);
+            }
+            found
+        }
     }
 
     fn make_tip(s: &str) -> [u16; 260] {
@@ -119,7 +191,7 @@ mod imp {
         buf
     }
 
-    /// Build a crisp 16x16 white-on-transparent monochrome Win32 HICON from a 16-row ASCII bitmap ('#' = white).
+    /// Build a crisp 16x16 white-on-transparent monochrome Win32 HICON from a 16-row ASCII bitmap.
     unsafe fn create_glyph_icon(rows: &[&str; 16]) -> HICON {
         let mut and_mask = [0xFFu8; 32];
         let mut xor_mask = [0x00u8; 32];
@@ -165,9 +237,7 @@ mod imp {
                     _ => None,
                 };
                 if let Some(e) = ev {
-                    if let Ok(mut q) = events_queue().lock() {
-                        q.push(e);
-                    }
+                    push_event(e);
                     return 0;
                 }
             }
@@ -216,15 +286,29 @@ mod imp {
                     return None;
                 }
 
-                // Subclass window once to receive THBN_CLICKED WM_COMMAND notifications
+                // Subclass main HWND once to receive THBN_CLICKED & TaskbarButtonCreated
                 let hwnd_val = hwnd as isize;
                 if SUBCLASSED_HWND.swap(hwnd_val, Ordering::SeqCst) != hwnd_val {
                     let msg_name: Vec<u16> = OsStr::new("TaskbarButtonCreated")
                         .encode_wide()
                         .chain(std::iter::once(0))
                         .collect();
-                    TASKBAR_CREATED_MSG
-                        .store(RegisterWindowMessageW(msg_name.as_ptr()), Ordering::Relaxed);
+                    let tb_msg = RegisterWindowMessageW(msg_name.as_ptr());
+                    TASKBAR_CREATED_MSG.store(tb_msg, Ordering::Relaxed);
+                    if tb_msg != 0 {
+                        let _ = ChangeWindowMessageFilterEx(
+                            hwnd,
+                            tb_msg,
+                            MSGFLT_ALLOW,
+                            std::ptr::null_mut(),
+                        );
+                    }
+                    let _ = ChangeWindowMessageFilterEx(
+                        hwnd,
+                        WM_COMMAND,
+                        MSGFLT_ALLOW,
+                        std::ptr::null_mut(),
+                    );
                     let prev = SetWindowLongPtrW(
                         hwnd,
                         GWLP_WNDPROC,
@@ -332,12 +416,21 @@ mod imp {
                         dw_flags: THBF_ENABLED,
                     },
                 ];
-                let _ = ((*(*tbl).vtbl).thumb_bar_add_buttons)(
+                let add_hr = ((*(*tbl).vtbl).thumb_bar_add_buttons)(
                     raw,
                     hwnd,
                     buttons.len() as u32,
                     buttons.as_ptr(),
                 );
+                if add_hr < 0 {
+                    // Taskbar button may not be ready yet; clean up and retry on next frame
+                    ((*(*tbl).vtbl).release)(raw);
+                    let _ = DestroyIcon(ico_prev);
+                    let _ = DestroyIcon(ico_play);
+                    let _ = DestroyIcon(ico_pause);
+                    let _ = DestroyIcon(ico_next);
+                    return None;
+                }
 
                 Some(Self {
                     hwnd,
@@ -407,12 +500,12 @@ mod imp {
         }
     }
 
-    pub fn apply_dark_rounded_frame() {
+    pub fn apply_dark_rounded_frame() -> bool {
+        let hwnd = find_main_hwnd();
+        if hwnd.is_null() {
+            return false;
+        }
         unsafe {
-            let hwnd = GetForegroundWindow();
-            if hwnd.is_null() {
-                return;
-            }
             let dark: i32 = 1;
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -427,33 +520,104 @@ mod imp {
                 &round as *const i32 as *const _,
                 std::mem::size_of::<i32>() as u32,
             );
-            let border_color: u32 = 0x00222222; // subtle dark 1px border (0x00BBGGRR)
+            let border_color: u32 = 0x00222222;
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 34, // DWMWA_BORDER_COLOR
                 &border_color as *const u32 as *const _,
                 std::mem::size_of::<u32>() as u32,
             );
+            // Sync taskbar & alt-tab window icon directly from embedded .exe icon resource (#1)
+            let hmod = GetModuleHandleW(std::ptr::null());
+            let icon_res = 1usize as *const u16;
+            let big = LoadImageW(hmod, icon_res, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED);
+            if !big.is_null() {
+                SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, big as LPARAM);
+                SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, big as LPARAM);
+            }
+        }
+        true
+    }
+
+    /// True borderless edge-to-edge fullscreen stretching over the entire monitor & hiding Windows taskbar.
+    pub fn set_borderless_fullscreen(enable: bool) {
+        let hwnd = find_main_hwnd();
+        if hwnd.is_null() {
+            return;
+        }
+        unsafe {
+            if enable {
+                let mut cur: RECT = std::mem::zeroed();
+                if GetWindowRect(hwnd, &mut cur) != 0 {
+                    if let Ok(mut saved) = saved_rect_store().lock() {
+                        if saved.is_none() {
+                            *saved = Some(cur);
+                        }
+                    }
+                }
+                let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(mon, &mut mi) != 0 {
+                    let r = mi.rcMonitor;
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND_TOP,
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                    );
+                }
+            } else if let Ok(mut saved) = saved_rect_store().lock() {
+                if let Some(r) = saved.take() {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        r.left,
+                        r.top,
+                        (r.right - r.left).max(960),
+                        (r.bottom - r.top).max(620),
+                        SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Reliably restore and bring the main Beats window to the foreground (e.g. from System Tray).
+    pub fn restore_and_focus_window() {
+        let hwnd = find_main_hwnd();
+        if !hwnd.is_null() {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+    }
+
+    /// Ask Windows to trim unused working-set pages when idle/minimized to keep RAM minimal.
+    pub fn trim_working_set() {
+        unsafe {
+            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
         }
     }
 
     pub struct PlatformBridge {
         _hk_mgr: Option<GlobalHotKeyManager>,
-        hk_play: u32,
-        hk_next: u32,
-        hk_prev: u32,
-        hk_stop: u32,
         _tray: Option<TrayIcon>,
-        id_show: MenuId,
-        id_play: MenuId,
-        id_next: MenuId,
-        id_prev: MenuId,
-        id_quit: MenuId,
         thumb_bar: Option<TaskbarThumbBar>,
+        smtc: Option<MediaControls>,
+        attach_attempts: u32,
+        last_smtc_key: String,
+        last_smtc_state: Option<i8>,
     }
 
     impl PlatformBridge {
-        pub fn new(icon_rgba: &[u8], w: u32, h: u32) -> Self {
+        pub fn new(ctx: &egui::Context, icon_rgba: &[u8], w: u32, h: u32) -> Self {
+            let _ = EGUI_CTX.set(ctx.clone());
+
             let mut hk_mgr = GlobalHotKeyManager::new().ok();
             let p = HotKey::new(None, Code::MediaPlayPause);
             let n = HotKey::new(None, Code::MediaTrackNext);
@@ -465,6 +629,23 @@ mod imp {
                 let _ = m.register(pr);
                 let _ = m.register(st);
             }
+            let hk_play = p.id();
+            let hk_next = n.id();
+            let hk_prev = pr.id();
+            let hk_stop = st.id();
+            GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
+                if ev.state == HotKeyState::Pressed {
+                    if ev.id == hk_play {
+                        push_event(PlatformEvent::PlayPause);
+                    } else if ev.id == hk_next {
+                        push_event(PlatformEvent::Next);
+                    } else if ev.id == hk_prev {
+                        push_event(PlatformEvent::Prev);
+                    } else if ev.id == hk_stop {
+                        push_event(PlatformEvent::Stop);
+                    }
+                }
+            }));
 
             let menu = Menu::new();
             let m_show = MenuItem::new("Show Beats", true, None);
@@ -487,6 +668,39 @@ mod imp {
             let _ = menu.append(&PredefinedMenuItem::separator());
             let _ = menu.append(&m_quit);
 
+            MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
+                if ev.id == id_show {
+                    restore_and_focus_window();
+                    push_event(PlatformEvent::ShowWindow);
+                } else if ev.id == id_play {
+                    push_event(PlatformEvent::PlayPause);
+                } else if ev.id == id_next {
+                    push_event(PlatformEvent::Next);
+                } else if ev.id == id_prev {
+                    push_event(PlatformEvent::Prev);
+                } else if ev.id == id_quit {
+                    push_event(PlatformEvent::Quit);
+                    let hwnd = find_main_hwnd();
+                    if !hwnd.is_null() {
+                        unsafe {
+                            let _ = PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                        }
+                    }
+                }
+            }));
+
+            TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = ev
+                {
+                    restore_and_focus_window();
+                    push_event(PlatformEvent::ShowWindow);
+                }
+            }));
+
             let tray = TrayIconImage::from_rgba(icon_rgba.to_vec(), w, h)
                 .ok()
                 .and_then(|ico| {
@@ -494,85 +708,125 @@ mod imp {
                         .with_tooltip("Beats")
                         .with_icon(ico)
                         .with_menu(Box::new(menu))
+                        .with_menu_on_left_click(false)
                         .build()
                         .ok()
                 });
 
             Self {
                 _hk_mgr: hk_mgr,
-                hk_play: p.id(),
-                hk_next: n.id(),
-                hk_prev: pr.id(),
-                hk_stop: st.id(),
                 _tray: tray,
-                id_show,
-                id_play,
-                id_next,
-                id_prev,
-                id_quit,
                 thumb_bar: None,
+                smtc: None,
+                attach_attempts: 0,
+                last_smtc_key: String::new(),
+                last_smtc_state: None,
             }
         }
 
-        /// Attach Windows 11 Taskbar hover thumbnail toolbar (Prev / Play-Pause / Next) to the main window.
-        pub fn attach_taskbar_controls(&mut self) {
-            if self.thumb_bar.is_some() {
+        /// Attach Windows 11 Taskbar hover thumbnail toolbar + Windows SMTC (System Media Transport Controls).
+        pub fn ensure_window_integrations(&mut self) {
+            let hwnd = find_main_hwnd();
+            if hwnd.is_null() {
                 return;
             }
-            let hwnd = unsafe { GetForegroundWindow() };
-            if !hwnd.is_null() {
+            if self.thumb_bar.is_none() && self.attach_attempts < 60 {
+                self.attach_attempts += 1;
                 self.thumb_bar = TaskbarThumbBar::attach(hwnd);
+            }
+            if self.smtc.is_none() {
+                let config = PlatformConfig {
+                    dbus_name: "beats",
+                    display_name: "Beats",
+                    hwnd: Some(hwnd as *mut c_void),
+                };
+                if let Ok(mut ctrl) = MediaControls::new(config) {
+                    let _ = ctrl.attach(|ev: MediaControlEvent| {
+                        let mapped = match ev {
+                            MediaControlEvent::Play => Some(PlatformEvent::Play),
+                            MediaControlEvent::Pause => Some(PlatformEvent::Pause),
+                            MediaControlEvent::Toggle => Some(PlatformEvent::PlayPause),
+                            MediaControlEvent::Next => Some(PlatformEvent::Next),
+                            MediaControlEvent::Previous => Some(PlatformEvent::Prev),
+                            MediaControlEvent::Stop => Some(PlatformEvent::Stop),
+                            _ => None,
+                        };
+                        if let Some(e) = mapped {
+                            push_event(e);
+                        }
+                    });
+                    self.smtc = Some(ctrl);
+                }
             }
         }
 
-        /// Update the Taskbar hover Play/Pause button icon & tooltip to match current playback state.
-        pub fn set_taskbar_playing(&mut self, playing: bool) {
+        /// Sync playback status & track metadata to both Taskbar hover buttons and Windows SMTC.
+        pub fn sync_playback(
+            &mut self,
+            playing: bool,
+            stopped: bool,
+            title: Option<&str>,
+            artist: Option<&str>,
+            album: Option<&str>,
+            duration_secs: Option<f64>,
+        ) {
             if NEEDS_TASKBAR_REATTACH.swap(false, Ordering::Relaxed) {
-                let hwnd = self.thumb_bar.as_ref().map(|b| b.hwnd).unwrap_or(std::ptr::null_mut());
                 self.thumb_bar = None;
-                if !hwnd.is_null() {
-                    self.thumb_bar = TaskbarThumbBar::attach(hwnd);
-                }
+                self.attach_attempts = 0;
             }
+            self.ensure_window_integrations();
+
             if let Some(ref mut bar) = self.thumb_bar {
                 bar.set_playing(playing);
+            }
+
+            if let Some(ref mut smtc) = self.smtc {
+                let key = format!(
+                    "{}|{}|{}",
+                    title.unwrap_or(""),
+                    artist.unwrap_or(""),
+                    album.unwrap_or("")
+                );
+                if key != self.last_smtc_key && title.is_some() {
+                    self.last_smtc_key = key;
+                    let _ = smtc.set_metadata(MediaMetadata {
+                        title,
+                        artist,
+                        album,
+                        cover_url: None,
+                        duration: duration_secs
+                            .filter(|&d| d > 0.5)
+                            .map(Duration::from_secs_f64),
+                    });
+                }
+                let st_code: i8 = if playing {
+                    1
+                } else if stopped {
+                    0
+                } else {
+                    2
+                };
+                if self.last_smtc_state != Some(st_code) {
+                    self.last_smtc_state = Some(st_code);
+                    let pb = if playing {
+                        MediaPlayback::Playing { progress: None }
+                    } else if stopped {
+                        MediaPlayback::Stopped
+                    } else {
+                        MediaPlayback::Paused { progress: None }
+                    };
+                    let _ = smtc.set_playback(pb);
+                }
             }
         }
 
         pub fn poll(&self) -> Vec<PlatformEvent> {
-            let mut out = Vec::new();
-            while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
-                if ev.state == HotKeyState::Pressed {
-                    if ev.id == self.hk_play {
-                        out.push(PlatformEvent::PlayPause);
-                    } else if ev.id == self.hk_next {
-                        out.push(PlatformEvent::Next);
-                    } else if ev.id == self.hk_prev {
-                        out.push(PlatformEvent::Prev);
-                    } else if ev.id == self.hk_stop {
-                        out.push(PlatformEvent::Stop);
-                    }
-                }
-            }
-            while let Ok(ev) = MenuEvent::receiver().try_recv() {
-                if ev.id == self.id_show {
-                    out.push(PlatformEvent::ShowWindow);
-                } else if ev.id == self.id_play {
-                    out.push(PlatformEvent::PlayPause);
-                } else if ev.id == self.id_next {
-                    out.push(PlatformEvent::Next);
-                } else if ev.id == self.id_prev {
-                    out.push(PlatformEvent::Prev);
-                } else if ev.id == self.id_quit {
-                    out.push(PlatformEvent::Quit);
-                }
-            }
             if let Ok(mut q) = events_queue().lock() {
                 if !q.is_empty() {
-                    out.extend(q.drain(..));
+                    return q.drain(..).collect();
                 }
             }
-            out
+            Vec::new()
         }
     }
 }
@@ -581,18 +835,34 @@ mod imp {
 mod imp {
     use super::PlatformEvent;
     pub fn set_app_id() {}
-    pub fn apply_dark_rounded_frame() {}
+    pub fn apply_dark_rounded_frame() -> bool {
+        true
+    }
+    pub fn set_borderless_fullscreen(_enable: bool) {}
+    pub fn restore_and_focus_window() {}
+    pub fn trim_working_set() {}
     pub struct PlatformBridge;
     impl PlatformBridge {
-        pub fn new(_icon_rgba: &[u8], _w: u32, _h: u32) -> Self {
+        pub fn new(_ctx: &egui::Context, _icon_rgba: &[u8], _w: u32, _h: u32) -> Self {
             Self
         }
-        pub fn attach_taskbar_controls(&mut self) {}
-        pub fn set_taskbar_playing(&mut self, _playing: bool) {}
+        pub fn sync_playback(
+            &mut self,
+            _playing: bool,
+            _stopped: bool,
+            _title: Option<&str>,
+            _artist: Option<&str>,
+            _album: Option<&str>,
+            _duration_secs: Option<f64>,
+        ) {
+        }
         pub fn poll(&self) -> Vec<PlatformEvent> {
             Vec::new()
         }
     }
 }
 
-pub use imp::{apply_dark_rounded_frame, set_app_id, PlatformBridge};
+pub use imp::{
+    apply_dark_rounded_frame, restore_and_focus_window, set_app_id, set_borderless_fullscreen,
+    trim_working_set, PlatformBridge,
+};

@@ -2,7 +2,7 @@
 name = "beats"
 version = "1.0.0"
 edition = "2021"
-description = "Beats — Pure-black AMOLED, lossless-friendly desktop music player for Windows 11."
+description = "Beats — Pure-black AMOLED music player for Windows 11."
 authors = ["GreenDiary"]
 license = "MIT"
 repository = "https://github.com/GreenDiary/Beats"
@@ -39,12 +39,16 @@ env_logger = "0.11"
 [target.'cfg(windows)'.dependencies]
 global-hotkey = "0.6"
 tray-icon = "0.19"
+souvlaki = "0.9"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
     "Win32_UI_Shell",
     "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
 ] }
 
 [target.'cfg(windows)'.build-dependencies]

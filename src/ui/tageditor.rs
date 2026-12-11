@@ -200,11 +200,12 @@ impl TagEditorState {
                     });
                     ui.add_space(10.0);
 
-                    egui::ScrollArea::vertical().show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height((ui.available_height() - 48.0).max(200.0)).show(ui, |ui| {
                         ui.horizontal_top(|ui| {
-                            // Left: Artwork column
+                            // Left: Artwork column (explicit vertical layout so buttons never stack!)
                             card_frame().show(ui, |ui| {
-                                ui.set_width(180.0);
+                                ui.vertical(|ui| {
+                                ui.set_width(172.0);
                                 if let Some(ref tex) = self.art_tex {
                                     ui.add(
                                         egui::Image::new(tex)
@@ -230,7 +231,8 @@ impl TagEditorState {
                                     );
                                 }
                                 ui.add_space(8.0);
-                                if ui.button("Choose image…").clicked() {
+                                ui.add_space(4.0);
+                                if ui.add_sized(egui::vec2(164.0, 28.0), egui::Button::new("Choose image…")).clicked() {
                                     if let Some(p) = rfd::FileDialog::new()
                                         .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
                                         .pick_file()
@@ -243,7 +245,8 @@ impl TagEditorState {
                                         }
                                     }
                                 }
-                                if ui.button("Paste clipboard").clicked() {
+                                ui.add_space(4.0);
+                                if ui.add_sized(egui::vec2(164.0, 28.0), egui::Button::new("Paste clipboard")).clicked() {
                                     if let Ok(mut cb) = arboard::Clipboard::new() {
                                         if let Ok(img) = cb.get_image() {
                                             let mut png_bytes = Vec::new();
@@ -266,7 +269,8 @@ impl TagEditorState {
                                         }
                                     }
                                 }
-                                if ui.button("Use folder art").clicked() {
+                                ui.add_space(4.0);
+                                if ui.add_sized(egui::vec2(164.0, 28.0), egui::Button::new("Use folder art")).clicked() {
                                     if let Some(first) = self.tracks.first() {
                                         if let Some(fp) = find_folder_art(Path::new(&first.path), folder_art_names) {
                                             if let Ok(bytes) = std::fs::read(&fp) {
@@ -279,7 +283,8 @@ impl TagEditorState {
                                         }
                                     }
                                 }
-                                if ui.button("Fetch online (iTunes)").clicked() {
+                                ui.add_space(4.0);
+                                if ui.add_sized(egui::vec2(164.0, 28.0), egui::Button::new("Fetch online (iTunes)")).clicked() {
                                     let a = self.artist.clone();
                                     let q = if !self.album.is_empty() {
                                         self.album.clone()
@@ -292,12 +297,14 @@ impl TagEditorState {
                                         let _ = tx.send(AsyncMsg::Art(fetch_itunes_artwork(&a, &q)));
                                     });
                                 }
-                                if ui.button("Remove art").clicked() {
+                                ui.add_space(4.0);
+                                if ui.add_sized(egui::vec2(164.0, 28.0), egui::Button::new("Remove art")).clicked() {
                                     self.art_bytes = None;
                                     self.art_tex = None;
                                     self.art_changed = true;
                                     self.art_removed = true;
                                 }
+                                });
                             });
 
                             ui.add_space(12.0);

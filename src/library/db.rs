@@ -212,7 +212,10 @@ impl Library {
 
     pub fn open(path: &Path) -> Result<Self, String> {
         let conn = Connection::open(path).map_err(|e| format!("db open failed: {e}"))?;
-        let _ = conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
+        let _ = conn.execute_batch("PRAGMA journal_mode=WAL;
+            PRAGMA cache_size=-2000;
+            PRAGMA mmap_size=0;
+            PRAGMA temp_store=MEMORY; PRAGMA synchronous=NORMAL;");
         conn.execute_batch(SCHEMA)
             .map_err(|e| format!("db schema failed: {e}"))?;
         Ok(Self {

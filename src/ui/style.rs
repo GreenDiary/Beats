@@ -1,40 +1,39 @@
-//! Beats AMOLED Pure-Black Design System (Nothing-inspired: #000000 canvas, #FFFFFF accents, #D71921 dot).
+//! Beats AMOLED Pure-Black Design System (Nothing-inspired: absolute #000000 canvas, #FFFFFF accents, #D71921 red).
 use egui::{
     pos2, vec2, Color32, Context, FontId, Pos2, Rect, Response, Rounding, Sense, Stroke, Style,
     TextStyle, Ui, Visuals,
 };
 
 pub const BG_BLACK: Color32 = Color32::from_rgb(0, 0, 0);
-pub const SURFACE_CARD: Color32 = Color32::from_rgb(10, 10, 10);
-pub const SURFACE_HOVER: Color32 = Color32::from_rgb(20, 20, 20);
-pub const SURFACE_ACTIVE: Color32 = Color32::from_rgb(26, 26, 26);
-pub const BORDER_HAIRLINE: Color32 = Color32::from_rgb(36, 36, 36);
-pub const BORDER_STRONG: Color32 = Color32::from_rgb(76, 76, 76);
+pub const SURFACE_CARD: Color32 = Color32::from_rgb(0, 0, 0);
+pub const SURFACE_HOVER: Color32 = Color32::from_rgb(18, 18, 18);
+pub const SURFACE_ACTIVE: Color32 = Color32::from_rgb(24, 24, 24);
+pub const BORDER_HAIRLINE: Color32 = Color32::from_rgb(34, 34, 34);
 pub const TRACK_RAIL: Color32 = Color32::from_rgb(48, 48, 48);
 pub const ACCENT_WHITE: Color32 = Color32::from_rgb(255, 255, 255);
 pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(255, 255, 255);
 pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(148, 148, 148);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(92, 92, 92);
-/// Signature red accent pulled from the Beats turntable tonearm & spindle.
+/// Signature Beats red accent.
 pub const ACCENT_RED: Color32 = Color32::from_rgb(215, 25, 33);
-pub const ACCENT_RED_HOVER: Color32 = Color32::from_rgb(240, 42, 50);
+pub const ACCENT_RED_HOVER: Color32 = Color32::from_rgb(238, 38, 48);
 
-
-/// Load Windows system Unicode fallback fonts (Devanagari/Hindi, Indic, CJK, Arabic, Symbols)
-/// so synced & plain lyrics in non-Latin scripts never render as tofu boxes.
+/// Load Windows system regional Unicode fallback font (Bengali, Hindi/Devanagari, Tamil, Telugu, etc.)
+/// while keeping RAM minimal by loading only the single best comprehensive Indic font present.
 pub fn install_system_fallback_fonts(ctx: &Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let candidates: &[(&str, &str)] = &[
-        ("win_nirmala", r"C:\Windows\Fonts\Nirmala.ttf"),
-        ("win_nirmala_ui", r"C:\Windows\Fonts\NirmalaUI.ttf"),
-        ("win_mangal", r"C:\Windows\Fonts\mangal.ttf"),
-        ("win_segoeui", r"C:\Windows\Fonts\segoeui.ttf"),
-        ("win_malgun", r"C:\Windows\Fonts\malgun.ttf"),
-        ("win_arial", r"C:\Windows\Fonts\arial.ttf"),
-        ("win_seguisym", r"C:\Windows\Fonts\seguisym.ttf"),
-    ];
     let mut added = false;
-    for &(name, path) in candidates {
+
+    // Nirmala UI (Win10/Win11) covers ALL Indian regional scripts (Bengali, Devanagari/Hindi,
+    // Tamil, Telugu, Gujarati, Gurmukhi, Kannada, Malayalam, Oriya) in one file.
+    let indic_primary: &[(&str, &str)] = &[
+        ("win_nirmala_ttc", r"C:\Windows\Fonts\Nirmala.ttc"),
+        ("win_nirmala_ttf", r"C:\Windows\Fonts\Nirmala.ttf"),
+        ("win_nirmala_ui", r"C:\Windows\Fonts\NirmalaUI.ttf"),
+        ("win_nirmala_s", r"C:\Windows\Fonts\NirmalaS.ttf"),
+    ];
+    let mut has_indic = false;
+    for &(name, path) in indic_primary {
         if let Ok(bytes) = std::fs::read(path) {
             fonts
                 .font_data
@@ -45,9 +44,32 @@ pub fn install_system_fallback_fonts(ctx: &Context) {
             if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
                 fam.push(name.to_owned());
             }
+            has_indic = true;
             added = true;
+            break;
         }
     }
+
+    // Fallback to individual Bengali + Devanagari fonts only if Nirmala was not found
+    if !has_indic {
+        for &(name, path) in &[
+            ("win_vrinda", r"C:\Windows\Fonts\vrinda.ttf"),
+            ("win_shonar", r"C:\Windows\Fonts\Shonar.ttf"),
+            ("win_mangal", r"C:\Windows\Fonts\mangal.ttf"),
+            ("win_kokila", r"C:\Windows\Fonts\kokila.ttf"),
+        ] {
+            if let Ok(bytes) = std::fs::read(path) {
+                fonts
+                    .font_data
+                    .insert(name.to_owned(), egui::FontData::from_owned(bytes));
+                if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                    fam.push(name.to_owned());
+                }
+                added = true;
+            }
+        }
+    }
+
     if added {
         ctx.set_fonts(fonts);
     }
@@ -57,11 +79,12 @@ pub fn apply_amoled_style(ctx: &Context) {
     let mut style = Style::default();
     let mut visuals = Visuals::dark();
 
+    // True absolute #000000 AMOLED black everywhere
     visuals.panel_fill = BG_BLACK;
     visuals.window_fill = BG_BLACK;
-    visuals.extreme_bg_color = Color32::from_rgb(16, 16, 16);
-    visuals.faint_bg_color = SURFACE_CARD;
-    visuals.code_bg_color = SURFACE_CARD;
+    visuals.extreme_bg_color = BG_BLACK;
+    visuals.faint_bg_color = BG_BLACK;
+    visuals.code_bg_color = BG_BLACK;
     visuals.override_text_color = None;
 
     visuals.window_rounding = Rounding::same(16.0);
@@ -69,18 +92,18 @@ pub fn apply_amoled_style(ctx: &Context) {
     visuals.popup_shadow = egui::epaint::Shadow::NONE;
     visuals.window_shadow = egui::epaint::Shadow::NONE;
 
-    // Selection: crisp white pill with black text
-    visuals.selection.bg_fill = ACCENT_WHITE;
-    visuals.selection.stroke = Stroke::new(1.0_f32, BG_BLACK);
+    // Translucent selection highlight so selecting text NEVER covers or hides existing text!
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(215, 25, 33, 125);
+    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_WHITE);
 
     visuals.widgets.noninteractive.bg_fill = BG_BLACK;
-    visuals.widgets.noninteractive.weak_bg_fill = SURFACE_CARD;
+    visuals.widgets.noninteractive.weak_bg_fill = BG_BLACK;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_HAIRLINE);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.noninteractive.rounding = Rounding::same(10.0);
 
-    visuals.widgets.inactive.bg_fill = SURFACE_CARD;
-    visuals.widgets.inactive.weak_bg_fill = SURFACE_CARD;
+    visuals.widgets.inactive.bg_fill = BG_BLACK;
+    visuals.widgets.inactive.weak_bg_fill = BG_BLACK;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_HAIRLINE);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.inactive.rounding = Rounding::same(10.0);
@@ -116,10 +139,10 @@ pub fn apply_amoled_style(ctx: &Context) {
     ctx.set_style(style);
 }
 
-/// Curved floating container frame used for main panels (titlebar, sidebar, player bar, content, queue).
+/// Pure-black AMOLED curved floating container frame with crisp 1px dark hairline border.
 pub fn panel_frame(margin_x: f32, margin_y: f32) -> egui::Frame {
     egui::Frame::none()
-        .fill(SURFACE_CARD)
+        .fill(BG_BLACK)
         .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
         .rounding(Rounding::same(16.0))
         .inner_margin(egui::Margin::symmetric(margin_x, margin_y))
@@ -127,18 +150,18 @@ pub fn panel_frame(margin_x: f32, margin_y: f32) -> egui::Frame {
 
 pub fn card_frame() -> egui::Frame {
     egui::Frame::none()
-        .fill(SURFACE_CARD)
+        .fill(BG_BLACK)
         .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
         .rounding(Rounding::same(14.0))
         .inner_margin(egui::Margin::same(14.0))
 }
 
-/// Pill button with guaranteed high contrast: solid white + black text when active, dark + white text otherwise.
+/// Pill button with guaranteed high contrast: solid white + black text when active, pure black + white text otherwise.
 pub fn pill_button(ui: &mut Ui, text: &str, active: bool) -> Response {
     let (fill, fg, stroke) = if active {
         (ACCENT_WHITE, BG_BLACK, Stroke::new(1.0_f32, ACCENT_WHITE))
     } else {
-        (SURFACE_CARD, TEXT_PRIMARY, Stroke::new(1.0_f32, BORDER_HAIRLINE))
+        (BG_BLACK, TEXT_PRIMARY, Stroke::new(1.0_f32, BORDER_HAIRLINE))
     };
     let btn = egui::Button::new(egui::RichText::new(text).color(fg).strong())
         .fill(fill)
@@ -152,7 +175,7 @@ pub fn chip_button(ui: &mut Ui, text: &str, selected: bool) -> Response {
     let (fill, fg, stroke) = if selected {
         (ACCENT_WHITE, BG_BLACK, Stroke::new(1.0_f32, ACCENT_WHITE))
     } else {
-        (SURFACE_CARD, TEXT_SECONDARY, Stroke::new(1.0_f32, BORDER_HAIRLINE))
+        (BG_BLACK, TEXT_SECONDARY, Stroke::new(1.0_f32, BORDER_HAIRLINE))
     };
     let btn = egui::Button::new(egui::RichText::new(text).small().color(fg).strong())
         .fill(fill)
@@ -161,22 +184,72 @@ pub fn chip_button(ui: &mut Ui, text: &str, selected: bool) -> Response {
     ui.add(btn)
 }
 
-/// Solid filled red hardware dot (no Unicode glyph fallback issues).
+/// Solid filled red hardware dot (for active playback indicators).
 pub fn paint_red_dot(ui: &mut Ui, radius: f32) {
     let d = radius * 2.0 + 4.0;
     let (rect, _) = ui.allocate_exact_size(vec2(d, d), Sense::hover());
     ui.painter().circle_filled(rect.center(), radius, ACCENT_RED);
 }
 
-/// Solid red rounded close button with crisp white X vector strokes.
+/// Signature rectangular red indicator block (Nothing-inspired branding accent).
+pub fn paint_red_rect(ui: &mut Ui, w: f32, h: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(w + 4.0, h + 4.0), Sense::hover());
+    let r = Rect::from_center_size(rect.center(), vec2(w, h));
+    ui.painter().rect_filled(r, Rounding::same(2.0), ACCENT_RED);
+}
+
+/// Nothing-inspired 5x7 dot-matrix LED wordmark painted cleanly in vector circles.
+pub fn paint_nothing_wordmark(ui: &mut Ui, text: &str, dot_pitch: f32) {
+    fn glyph_5x7(ch: char) -> [&'static str; 7] {
+        match ch.to_ascii_uppercase() {
+            'B' => ["####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."],
+            'E' => ["#####", "#....", "#....", "####.", "#....", "#....", "#####"],
+            'A' => [".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
+            'T' => ["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."],
+            'S' => [".####", "#....", "#....", ".###.", "....#", "....#", "####."],
+            _ => [".....", ".....", ".....", ".....", ".....", ".....", "....."],
+        }
+    }
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return;
+    }
+    let char_w = 5.0 * dot_pitch;
+    let gap = dot_pitch * 2.0;
+    let total_w = chars.len() as f32 * char_w + (chars.len().saturating_sub(1)) as f32 * gap;
+    let total_h = 7.0 * dot_pitch;
+    let (rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
+    let p = ui.painter();
+    let r = (dot_pitch * 0.36).max(1.2);
+    for (ci, &ch) in chars.iter().enumerate() {
+        let g = glyph_5x7(ch);
+        let ox = rect.left() + ci as f32 * (char_w + gap);
+        for (row, line) in g.iter().enumerate() {
+            for (col, b) in line.bytes().enumerate() {
+                if b == b'#' {
+                    let cx = ox + (col as f32 + 0.5) * dot_pitch;
+                    let cy = rect.top() + (row as f32 + 0.5) * dot_pitch;
+                    p.circle_filled(pos2(cx, cy), r, ACCENT_WHITE);
+                }
+            }
+        }
+    }
+}
+
+/// Close button: pure black with subtle border by default, solid RED only on hover.
 pub fn close_button(ui: &mut Ui, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    let fill = if resp.hovered() { ACCENT_RED_HOVER } else { ACCENT_RED };
+    let (fill, border, fg) = if resp.hovered() {
+        (ACCENT_RED, ACCENT_RED_HOVER, ACCENT_WHITE)
+    } else {
+        (BG_BLACK, BORDER_HAIRLINE, TEXT_SECONDARY)
+    };
     let p = ui.painter();
     p.rect_filled(rect, Rounding::same(8.0), fill);
+    p.rect_stroke(rect, Rounding::same(8.0), Stroke::new(1.0_f32, border));
     let c = rect.center();
     let d = size * 0.22;
-    let st = Stroke::new(1.8_f32, ACCENT_WHITE);
+    let st = Stroke::new(1.8_f32, fg);
     p.line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], st);
     p.line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], st);
     resp
@@ -185,7 +258,7 @@ pub fn close_button(ui: &mut Ui, size: f32) -> Response {
 /// Minimalist rounded window control button (minimize / maximize).
 pub fn window_ctrl_button(ui: &mut Ui, is_maximize: bool, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    let fill = if resp.hovered() { SURFACE_HOVER } else { SURFACE_CARD };
+    let fill = if resp.hovered() { SURFACE_HOVER } else { BG_BLACK };
     let border = if resp.hovered() { ACCENT_WHITE } else { BORDER_HAIRLINE };
     let p = ui.painter();
     p.rect_filled(rect, Rounding::same(8.0), fill);
@@ -202,6 +275,38 @@ pub fn window_ctrl_button(ui: &mut Ui, is_maximize: bool, size: f32) -> Response
     resp
 }
 
+/// Solid white circular vector Play / Pause button (black triangle or twin pause bars).
+pub fn play_pause_icon_button(ui: &mut Ui, playing: bool, size: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let fill = if resp.hovered() {
+        Color32::from_gray(235)
+    } else {
+        ACCENT_WHITE
+    };
+    let p = ui.painter();
+    p.circle_filled(rect.center(), size * 0.5, fill);
+    let c = rect.center();
+    if playing {
+        let bw = (size * 0.11).max(3.0);
+        let bh = size * 0.34;
+        let gap = size * 0.08;
+        let left_bar = Rect::from_center_size(pos2(c.x - gap - bw * 0.5, c.y), vec2(bw, bh));
+        let right_bar = Rect::from_center_size(pos2(c.x + gap + bw * 0.5, c.y), vec2(bw, bh));
+        p.rect_filled(left_bar, Rounding::same(1.5), BG_BLACK);
+        p.rect_filled(right_bar, Rounding::same(1.5), BG_BLACK);
+    } else {
+        let r = size * 0.21;
+        let ox = size * 0.03; // optical center for play triangle
+        let tri = vec![
+            pos2(c.x - r * 0.72 + ox, c.y - r),
+            pos2(c.x + r * 1.05 + ox, c.y),
+            pos2(c.x - r * 0.72 + ox, c.y + r),
+        ];
+        p.add(egui::Shape::convex_polygon(tri, BG_BLACK, Stroke::NONE));
+    }
+    resp
+}
+
 /// Custom vector Shuffle icon button (crossed arrows).
 pub fn shuffle_icon_button(ui: &mut Ui, active: bool, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
@@ -210,7 +315,7 @@ pub fn shuffle_icon_button(ui: &mut Ui, active: bool, size: f32) -> Response {
     } else if resp.hovered() {
         (SURFACE_HOVER, ACCENT_WHITE, ACCENT_WHITE)
     } else {
-        (SURFACE_CARD, TEXT_SECONDARY, BORDER_HAIRLINE)
+        (BG_BLACK, TEXT_SECONDARY, BORDER_HAIRLINE)
     };
     let p = ui.painter();
     p.rect_filled(rect, Rounding::same(999.0), fill);
@@ -220,10 +325,8 @@ pub fn shuffle_icon_button(ui: &mut Ui, active: bool, size: f32) -> Response {
     let w = size * 0.24;
     let h = size * 0.16;
     let st = Stroke::new(1.6_f32, fg);
-    // Two crossing diagonal lines
     p.line_segment([pos2(c.x - w, c.y - h), pos2(c.x + w, c.y + h)], st);
     p.line_segment([pos2(c.x - w, c.y + h), pos2(c.x + w, c.y - h)], st);
-    // Arrowheads on right
     let a = 3.2_f32;
     p.line_segment([pos2(c.x + w - a, c.y - h), pos2(c.x + w, c.y - h)], st);
     p.line_segment([pos2(c.x + w, c.y - h + a), pos2(c.x + w, c.y - h)], st);
@@ -243,7 +346,7 @@ pub fn repeat_icon_button(ui: &mut Ui, mode: &str, size: f32) -> Response {
     } else if resp.hovered() {
         (SURFACE_HOVER, ACCENT_WHITE, ACCENT_WHITE)
     } else {
-        (SURFACE_CARD, TEXT_SECONDARY, BORDER_HAIRLINE)
+        (BG_BLACK, TEXT_SECONDARY, BORDER_HAIRLINE)
     };
     let p = ui.painter();
     p.rect_filled(rect, Rounding::same(999.0), fill);
@@ -253,7 +356,6 @@ pub fn repeat_icon_button(ui: &mut Ui, mode: &str, size: f32) -> Response {
     let r = Rect::from_center_size(c, vec2(size * 0.46, size * 0.30));
     let st = Stroke::new(1.6_f32, fg);
     p.rect_stroke(r, Rounding::same(4.0), st);
-    // Arrow notch top-right & bottom-left
     let a = 3.0_f32;
     p.line_segment([pos2(r.right() - a, r.top() - a), pos2(r.right(), r.top())], st);
     p.line_segment([pos2(r.left() + a, r.bottom() + a), pos2(r.left(), r.bottom())], st);
@@ -272,7 +374,7 @@ pub fn repeat_icon_button(ui: &mut Ui, mode: &str, size: f32) -> Response {
 /// Custom vector Prev / Next transport icon buttons.
 pub fn transport_icon_button(ui: &mut Ui, is_next: bool, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    let fill = if resp.hovered() { SURFACE_HOVER } else { SURFACE_CARD };
+    let fill = if resp.hovered() { SURFACE_HOVER } else { BG_BLACK };
     let border = if resp.hovered() { ACCENT_WHITE } else { BORDER_HAIRLINE };
     let p = ui.painter();
     p.rect_filled(rect, Rounding::same(999.0), fill);
@@ -310,6 +412,17 @@ pub fn transport_icon_button(ui: &mut Ui, is_next: bool, size: f32) -> Response 
 
 /// Custom horizontal slider: visible #303030 rail, crisp #FFFFFF active fill, and #D71921 red thumb dot.
 pub fn beats_slider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, width: f32) -> Response {
+    beats_slider_colored(ui, value, range, width, ACCENT_WHITE)
+}
+
+/// Custom horizontal slider with configurable active rail fill color (white or signature red).
+pub fn beats_slider_colored(
+    ui: &mut Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    width: f32,
+    active_fill: Color32,
+) -> Response {
     let min = *range.start();
     let max = *range.end();
     let span = (max - min).max(1e-6);
@@ -337,15 +450,12 @@ pub fn beats_slider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusiv
     let knob_x = rail_left + t * rail_w;
     let p = ui.painter();
 
-    // Background rail (clearly visible on AMOLED black)
     let rail_rect = Rect::from_min_max(pos2(rail_left, cy - 2.0), pos2(rail_right, cy + 2.0));
     p.rect_filled(rail_rect, Rounding::same(2.0), TRACK_RAIL);
 
-    // Active white fill
     let fill_rect = Rect::from_min_max(pos2(rail_left, cy - 2.0), pos2(knob_x, cy + 2.0));
-    p.rect_filled(fill_rect, Rounding::same(2.0), ACCENT_WHITE);
+    p.rect_filled(fill_rect, Rounding::same(2.0), active_fill);
 
-    // Red thumb dot
     let r = if resp.hovered() || resp.dragged() { 7.0 } else { 5.8 };
     let center = Pos2::new(knob_x, cy);
     p.circle_filled(center, r, ACCENT_RED);
@@ -387,11 +497,9 @@ pub fn beats_vslider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusi
     let zero_y = bottom - zero_t * rail_h;
     let p = ui.painter();
 
-    // Background vertical rail
     let rail_rect = Rect::from_min_max(pos2(cx - 2.0, top), pos2(cx + 2.0, bottom));
     p.rect_filled(rail_rect, Rounding::same(2.0), TRACK_RAIL);
 
-    // Active white fill from 0 dB to current value
     let f_top = knob_y.min(zero_y);
     let f_bot = knob_y.max(zero_y);
     p.rect_filled(
@@ -400,7 +508,6 @@ pub fn beats_vslider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusi
         ACCENT_WHITE,
     );
 
-    // Red thumb dot
     let r = if resp.hovered() || resp.dragged() { 7.0 } else { 5.8 };
     let center = Pos2::new(cx, knob_y);
     p.circle_filled(center, r, ACCENT_RED);
@@ -411,7 +518,6 @@ pub fn beats_vslider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusi
     resp
 }
 
-
 /// Custom vector Fullscreen expand / exit icon button (placed beside volume slider).
 pub fn fullscreen_icon_button(ui: &mut Ui, is_fullscreen: bool, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
@@ -420,7 +526,7 @@ pub fn fullscreen_icon_button(ui: &mut Ui, is_fullscreen: bool, size: f32) -> Re
     } else if resp.hovered() {
         (SURFACE_HOVER, ACCENT_WHITE, ACCENT_WHITE)
     } else {
-        (SURFACE_CARD, TEXT_SECONDARY, BORDER_HAIRLINE)
+        (BG_BLACK, TEXT_SECONDARY, BORDER_HAIRLINE)
     };
     let p = ui.painter();
     p.rect_filled(rect, Rounding::same(8.0), fill);
@@ -431,7 +537,6 @@ pub fn fullscreen_icon_button(ui: &mut Ui, is_fullscreen: bool, size: f32) -> Re
     let arm = size * 0.12;
     let st = Stroke::new(1.6_f32, fg);
     if !is_fullscreen {
-        // 4 outward corner brackets
         p.line_segment([pos2(c.x - r, c.y - r + arm), pos2(c.x - r, c.y - r)], st);
         p.line_segment([pos2(c.x - r, c.y - r), pos2(c.x - r + arm, c.y - r)], st);
         p.line_segment([pos2(c.x + r - arm, c.y - r), pos2(c.x + r, c.y - r)], st);
@@ -441,7 +546,6 @@ pub fn fullscreen_icon_button(ui: &mut Ui, is_fullscreen: bool, size: f32) -> Re
         p.line_segment([pos2(c.x + r - arm, c.y + r), pos2(c.x + r, c.y + r)], st);
         p.line_segment([pos2(c.x + r, c.y + r), pos2(c.x + r, c.y + r - arm)], st);
     } else {
-        // 4 inward corner brackets
         let m = r * 0.35;
         p.line_segment([pos2(c.x - r, c.y - m), pos2(c.x - m, c.y - m)], st);
         p.line_segment([pos2(c.x - m, c.y - r), pos2(c.x - m, c.y - m)], st);

@@ -149,7 +149,7 @@ pub fn resolve_stream_url(
     let target = if source_kind == "spotify" || url.unwrap_or("").is_empty() {
         format!("ytsearch1:{artist} - {title} audio")
     } else {
-        url.unwrap().to_string()
+        url.unwrap_or_default().to_string()
     };
     let stdout = run_ytdlp(
         &[

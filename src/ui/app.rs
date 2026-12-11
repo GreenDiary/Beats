@@ -11,22 +11,21 @@ use crate::library::streaming::{
     download_ytdlp_binary, fetch_link, ffmpeg_path, is_supported_link, search_youtube, ytdlp_path,
     ImportedCollection, StreamItem,
 };
-use crate::platform::windows::{apply_dark_rounded_frame, PlatformBridge, PlatformEvent};
+use crate::platform::windows::{apply_dark_rounded_frame, restore_and_focus_window, set_borderless_fullscreen, trim_working_set, PlatformBridge, PlatformEvent};
 use crate::player::{Player, SleepMode};
 use crate::ui::art::ArtCache;
 use crate::ui::lyrics_search::LyricsSearchState;
 use crate::ui::mini::{show_compact_viewport, CompactMode};
 use crate::ui::style::{
     apply_amoled_style, beats_slider, beats_vslider, card_frame, chip_button, close_button,
-    fmt_duration_long, fmt_time, fullscreen_icon_button, install_system_fallback_fonts, paint_red_dot, panel_frame, pill_button, repeat_icon_button,
+    fmt_duration_long, fmt_time, fullscreen_icon_button, install_system_fallback_fonts, paint_nothing_wordmark, paint_red_dot, paint_red_rect, panel_frame, pill_button, play_pause_icon_button, repeat_icon_button,
     shuffle_icon_button, transport_icon_button, window_ctrl_button, ACCENT_RED, ACCENT_WHITE,
     BG_BLACK, BORDER_HAIRLINE, SURFACE_ACTIVE, SURFACE_CARD, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::tageditor::TagEditorState;
 use crate::ui::visuals::{
-    paint_eq_curve, paint_vinyl_hero, show_analyzer_card, show_lyrics_view, VisualizerWidget,
-    VISUALIZER_STYLES,
+    paint_eq_curve, paint_vinyl_hero, show_analyzer_card, show_lyrics_view,
 };
 use egui::{
     vec2, Align, Context, Key, Layout, RichText, Rounding, ScrollArea, Sense,
@@ -155,11 +154,11 @@ pub struct BeatsApp {
     // Output devices list
     pub output_devices: Vec<String>,
     pub scan_status: Option<String>,
+    pub active_download_title: Option<String>,
     pub toast: Option<(String, Instant)>,
 
     // Visual helpers & viewports
     pub art: ArtCache,
-    pub viz: VisualizerWidget,
     pub fft: SpectrumAnalyzer,
     pub logo_tex: Option<TextureHandle>,
     pub tag_editor: TagEditorState,
@@ -192,7 +191,7 @@ impl BeatsApp {
         player.restore_session(&settings);
 
         let downloader = Downloader::new(lib.clone());
-        let platform = PlatformBridge::new(&logo_rgba, lw, lh);
+        let platform = PlatformBridge::new(&cc.egui_ctx, &logo_rgba, lw, lh);
         let (bg_tx, bg_rx) = mpsc::channel();
 
         let mut app = Self {
@@ -234,9 +233,9 @@ impl BeatsApp {
             new_playlist_name: String::new(),
             output_devices: list_output_devices(),
             scan_status: None,
+            active_download_title: None,
             toast: None,
             art: ArtCache::new(),
-            viz: VisualizerWidget::new(),
             fft: SpectrumAnalyzer::new(),
             logo_tex: Some(logo_tex),
             tag_editor: TagEditorState::new(),
@@ -244,6 +243,7 @@ impl BeatsApp {
             bg_tx,
             bg_rx,
             dwm_applied: false,
+            was_minimized: false,
             last_fs_scan: Instant::now(),
         };
         app.refresh_caches();
@@ -342,7 +342,11 @@ impl BeatsApp {
 
         for ev in self.downloader.poll() {
             match ev {
+                DownloadEvent::Started(title) => {
+                    self.active_download_title = Some(title);
+                }
                 DownloadEvent::Completed {
+                    title,
                     stream_path,
                     local_path,
                     ..
@@ -350,10 +354,16 @@ impl BeatsApp {
                     self.settings.downloaded.insert(stream_path, local_path);
                     self.settings.save();
                     self.refresh_caches();
-                    self.toast("Download finished and added to library");
+                    if self.downloader.active_count() == 0 {
+                        self.active_download_title = None;
+                    }
+                    self.toast(format!("Downloaded · {title}"));
                 }
                 DownloadEvent::Updated(_, DownloadStatus::Failed(err)) => {
-                    self.toast(format!("Download failed: {err}"));
+                    if self.downloader.active_count() == 0 {
+                        self.active_download_title = None;
+                    }
+                    self.toast(format!("Download failed · {err}"));
                 }
                 _ => {}
             }
@@ -437,16 +447,29 @@ impl BeatsApp {
         for pev in self.platform.poll() {
             match pev {
                 PlatformEvent::PlayPause => self.player.toggle(&self.settings),
+                PlatformEvent::Play => {
+                    if self.player.engine.state != PlaybackState::Playing {
+                        self.player.toggle(&self.settings);
+                    }
+                }
+                PlatformEvent::Pause => {
+                    if self.player.engine.state == PlaybackState::Playing {
+                        self.player.engine.pause();
+                    }
+                }
                 PlatformEvent::Next => self.player.next(&self.settings),
                 PlatformEvent::Prev => self.player.prev(&self.settings),
                 PlatformEvent::Stop => self.player.engine.stop(),
                 PlatformEvent::ShowWindow => {
+                    restore_and_focus_window();
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
                 }
                 PlatformEvent::Quit => {
                     self.player.save_session(&mut self.settings);
+                    self.player.engine.shutdown();
                     ctx.send_viewport_cmd(ViewportCommand::Close);
+                    std::process::exit(0);
                 }
             }
         }
@@ -581,7 +604,7 @@ impl BeatsApp {
                 "f11" => {
                     self.fullscreen_np = !self.fullscreen_np;
                     self.window_fullscreen = self.fullscreen_np;
-                    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.window_fullscreen));
+                    set_borderless_fullscreen(self.window_fullscreen);
                     if self.fullscreen_np {
                         self.navigate(Page::NowPlaying);
                     }
@@ -590,7 +613,7 @@ impl BeatsApp {
                     if self.window_fullscreen || self.fullscreen_np {
                         self.window_fullscreen = false;
                         self.fullscreen_np = false;
-                        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+                        set_borderless_fullscreen(false);
                     }
                 }
                 _ => {}
@@ -609,25 +632,25 @@ impl BeatsApp {
                 bottom: 4.0,
             }))
             .show(ctx, |ui| {
-                panel_frame(14.0, 8.0).show(ui, |ui| {
-                    let bar_resp = ui
-                        .columns(3, |cols| {
-                            // Left: Brand logo + BEATS + filled solid red dot + scan/download status
-                            cols[0].horizontal_centered(|ui| {
-                                if let Some(ref tex) = self.logo_tex {
-                                    ui.add(egui::Image::new(tex).max_size(vec2(24.0, 24.0)).rounding(6.0));
-                                }
-                                ui.label(
-                                    RichText::new("BEATS")
-                                        .monospace()
-                                        .strong()
-                                        .size(15.0)
-                                        .color(ACCENT_WHITE),
-                                );
-                                paint_red_dot(ui, 4.2);
+                // Register window drag area FIRST so all buttons & search box on top win hit-testing!
+                let bg_drag = ui.interact(
+                    ui.max_rect(),
+                    ui.id().with("tb_drag"),
+                    Sense::click_and_drag(),
+                );
+                if bg_drag.dragged() {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+                if bg_drag.double_clicked() {
+                    let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                }
 
+                panel_frame(14.0, 8.0).show(ui, |ui| {
+                    ui.columns(3, |cols| {
+                            // Left: Live scan / download status only (no duplicate brand header)
+                            cols[0].horizontal_centered(|ui| {
                                 if let Some(ref status) = self.scan_status {
-                                    ui.add_space(8.0);
                                     ui.label(RichText::new(status).monospace().small().color(TEXT_SECONDARY));
                                 }
                                 let dl_cnt = self.downloader.active_count();
@@ -671,7 +694,13 @@ impl BeatsApp {
                                 }
                                 let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                                 if window_ctrl_button(ui, true, 26.0).on_hover_text("Maximize").clicked() {
-                                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                                    if self.window_fullscreen {
+                                        self.window_fullscreen = false;
+                                        self.fullscreen_np = false;
+                                        set_borderless_fullscreen(false);
+                                    } else {
+                                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                                    }
                                 }
                                 if window_ctrl_button(ui, false, 26.0).on_hover_text("Minimize").clicked() {
                                     ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
@@ -705,19 +734,7 @@ impl BeatsApp {
                                 }
                             });
                         });
-                    let _ = bar_resp;
                 });
-
-                // Drag window from empty top bar areas
-                let rect = ui.max_rect();
-                let drag_resp = ui.interact(rect, ui.id().with("tb_drag"), Sense::click_and_drag());
-                if drag_resp.dragged() {
-                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                }
-                if drag_resp.double_clicked() {
-                    let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
-                }
             });
     }
 
@@ -938,7 +955,10 @@ impl BeatsApp {
                                 if transport_icon_button(ui, false, 30.0).on_hover_text("Previous").clicked() {
                                     self.player.prev(&self.settings);
                                 }
-                                if pill_button(ui, if playing { "PAUSE" } else { "PLAY" }, true).clicked() {
+                                if play_pause_icon_button(ui, playing, 36.0)
+                                    .on_hover_text(if playing { "Pause (Space)" } else { "Play (Space)" })
+                                    .clicked()
+                                {
                                     self.player.toggle(&self.settings);
                                 }
                                 if transport_icon_button(ui, true, 30.0).on_hover_text("Next").clicked() {
@@ -993,7 +1013,7 @@ impl BeatsApp {
                                 if !self.window_fullscreen {
                                     self.fullscreen_np = false;
                                 }
-                                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.window_fullscreen));
+                                set_borderless_fullscreen(self.window_fullscreen);
                             }
                             let mut vol = if self.settings.muted { 0.0 } else { self.settings.volume };
                             if beats_slider(ui, &mut vol, 0.0..=1.0, 108.0).changed() {
@@ -1432,8 +1452,9 @@ impl BeatsApp {
     fn show_home(&mut self, ui: &mut Ui) {
         let stats = self.lib.stats();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("BEATS").monospace().size(28.0).strong().color(ACCENT_WHITE));
-            paint_red_dot(ui, 5.5);
+            paint_nothing_wordmark(ui, "BEATS", 4.6);
+            ui.add_space(4.0);
+            paint_red_rect(ui, 11.0, 11.0);
         });
         ui.label(RichText::new(APP_TAGLINE).color(TEXT_SECONDARY));
         ui.add_space(14.0);
@@ -1562,17 +1583,6 @@ impl BeatsApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new("NOW PLAYING").monospace().strong().color(ACCENT_WHITE));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                for (k, lbl) in VISUALIZER_STYLES {
-                    let act = self.settings.visualizer_style == *k;
-                    if chip_button(ui, lbl, act).clicked() {
-                        self.settings.visualizer_style = (*k).into();
-                        self.settings.save();
-                    }
-                }
-                if chip_button(ui, "Visualizer", self.settings.np_visualizer).clicked() {
-                    self.settings.np_visualizer = !self.settings.np_visualizer;
-                    self.settings.save();
-                }
                 if chip_button(ui, "Lyrics", self.settings.np_lyrics).clicked() {
                     self.settings.np_lyrics = !self.settings.np_lyrics;
                     self.settings.save();
@@ -1585,8 +1595,7 @@ impl BeatsApp {
         });
         ui.add_space(10.0);
 
-        let viz_reserve = if self.settings.np_visualizer { 108.0 } else { 0.0 };
-        let content_h = (ui.available_height() - viz_reserve).max(180.0);
+        let content_h = ui.available_height().max(220.0);
         let cols_n = if self.settings.np_lyrics { 2 } else { 1 };
         let mut open_lyr_search = false;
         let mut seek_from_lyr = None;
@@ -1652,17 +1661,7 @@ impl BeatsApp {
             }
         }
 
-        if self.settings.np_visualizer {
-            ui.add_space(10.0);
-            self.viz.paint(
-                ui,
-                &self.player.engine.analyzer,
-                &self.settings.visualizer_style,
-                self.settings.visualizer_bands,
-                94.0,
-                playing,
-            );
-        }
+
     }
 
     fn show_stream_page(&mut self, ui: &mut Ui, service: &str) {
@@ -1977,10 +1976,46 @@ impl BeatsApp {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("ffmpeg:").monospace().color(TEXT_SECONDARY));
                         ui.label(
-                            RichText::new(ffmpeg_ok.as_deref().unwrap_or("Not found (optional: winget install Gyan.FFmpeg)"))
+                            RichText::new(ffmpeg_ok.as_deref().unwrap_or("Not found (install via: winget install Gyan.FFmpeg)"))
                                 .monospace()
                                 .color(if ffmpeg_ok.is_some() { ACCENT_WHITE } else { TEXT_MUTED }),
                         );
+                    });
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Note: Beats uses FFmpeg installed on your device (auto-detected from system PATH or the Beats folder) to convert streaming downloads (M4A/MP3/Opus/FLAC) and embed cover art & metadata tags. Local playback itself uses built-in Symphonia decoders and does not require FFmpeg.")
+                            .small()
+                            .color(TEXT_SECONDARY),
+                    );
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("DOWNLOAD LOCATION").monospace().small().color(TEXT_SECONDARY));
+                    ui.add_space(4.0);
+                    let dl_dir = self.settings.resolved_download_dir();
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(dl_dir.to_string_lossy().to_string())
+                                .monospace()
+                                .small()
+                                .color(ACCENT_WHITE),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if pill_button(ui, "Choose Folder…", true).clicked() {
+                            if let Some(dir) = rfd::FileDialog::new().set_directory(&dl_dir).pick_folder() {
+                                self.settings.download_dir = dir.to_string_lossy().to_string();
+                                changed = true;
+                                self.toast("Download folder updated");
+                            }
+                        }
+                        if pill_button(ui, "Open Folder", false).clicked() {
+                            let _ = open::that(&dl_dir);
+                        }
+                        if !self.settings.download_dir.is_empty() && pill_button(ui, "Reset Default", false).clicked() {
+                            self.settings.download_dir.clear();
+                            changed = true;
+                            self.toast("Download folder reset to Music\Beats Downloads");
+                        }
                     });
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
@@ -2080,22 +2115,28 @@ impl BeatsApp {
 
 impl eframe::App for BeatsApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        if !self.dwm_applied {
-            apply_dark_rounded_frame();
-            self.platform.attach_taskbar_controls();
+        if !self.dwm_applied && apply_dark_rounded_frame() {
             self.dwm_applied = true;
         }
-        self.platform
-            .set_taskbar_playing(self.player.engine.state == PlaybackState::Playing);
 
         self.poll_background(ctx);
         self.handle_shortcuts(ctx);
 
-        if self.player.engine.state == PlaybackState::Playing || self.scanner.is_running() {
-            ctx.request_repaint_after(Duration::from_millis(33));
+        let playing = self.player.engine.state == PlaybackState::Playing;
+        let stopped = self.player.engine.state == PlaybackState::Stopped;
+        {
+            let cur = self.player.current.as_ref();
+            self.platform.sync_playback(
+                playing,
+                stopped,
+                cur.map(|t| t.title.as_str()),
+                cur.map(|t| t.artist.as_str()),
+                cur.map(|t| t.album.as_str()),
+                cur.map(|t| if t.duration > 0.1 { t.duration } else { self.player.engine.format.duration }),
+            );
         }
 
-        // Secondary viewports
+        // Secondary viewports (rendered even when main window is minimized so Mini/Small Player stays live!)
         if self.tag_editor.show(ctx, &self.lib, &self.settings.folder_art_names) {
             if let Some(ref cur) = self.player.current {
                 self.art.invalidate(cur.id);
@@ -2115,8 +2156,28 @@ impl eframe::App for BeatsApp {
             &mut self.player,
             &mut self.settings,
             &mut self.art,
-            &mut self.viz,
         );
+
+        // Low-RAM idle / minimized handling: release unused cover textures & trim Windows working set
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let compact_open = self.compact_mode != CompactMode::None;
+        if minimized {
+            if !self.was_minimized {
+                self.was_minimized = true;
+                self.art.trim_to(self.player.current.as_ref().map(|t| t.id));
+                trim_working_set();
+            }
+            ctx.request_repaint_after(Duration::from_millis(if compact_open && playing { 40 } else { 500 }));
+            return;
+        } else if self.was_minimized {
+            self.was_minimized = false;
+        }
+
+        if playing || self.scanner.is_running() {
+            ctx.request_repaint_after(Duration::from_millis(40));
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(350));
+        }
 
         // Main floating curved panels on pure AMOLED #000000
         if !self.fullscreen_np {
@@ -2333,18 +2394,55 @@ impl eframe::App for BeatsApp {
                 });
             });
 
-        // Floating toast banner
+        // Polished, lightweight AMOLED notifications (live downloading pill + auto-dismissing status toast)
+        let active_dl = self.downloader.active_count();
+        if active_dl > 0 {
+            let label = match self.active_download_title {
+                Some(ref t) if active_dl > 1 => format!("{t}  (+{} queued)", active_dl - 1),
+                Some(ref t) => t.clone(),
+                None => format!("{active_dl} track(s) in queue"),
+            };
+            egui::Area::new(egui::Id::new("beats_dl_toast"))
+                .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-18.0, -108.0))
+                .show(ctx, |ui| {
+                    egui::Frame::none()
+                        .fill(BG_BLACK)
+                        .stroke(Stroke::new(1.0_f32, ACCENT_RED))
+                        .rounding(Rounding::same(14.0))
+                        .inner_margin(egui::Margin::symmetric(14.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                paint_red_dot(ui, 3.8);
+                                ui.label(RichText::new("DOWNLOADING").monospace().small().strong().color(ACCENT_RED));
+                                ui.label(RichText::new(label).small().color(ACCENT_WHITE));
+                            });
+                        });
+                });
+        }
+
         if let Some((ref msg, until)) = self.toast {
             if Instant::now() < until {
+                let is_err = msg.starts_with("Download failed") || msg.starts_with("Playback error");
+                let is_done = msg.starts_with("Downloaded");
+                let border_col = if is_err { ACCENT_RED } else { ACCENT_WHITE };
+                let y_off = if active_dl > 0 { -148.0 } else { -108.0 };
                 egui::Area::new(egui::Id::new("beats_toast"))
-                    .anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -106.0))
+                    .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-18.0, y_off))
                     .show(ctx, |ui| {
                         egui::Frame::none()
-                            .fill(ACCENT_WHITE)
-                            .rounding(Rounding::same(999.0))
-                            .inner_margin(egui::Margin::symmetric(16.0, 8.0))
+                            .fill(BG_BLACK)
+                            .stroke(Stroke::new(1.0_f32, border_col))
+                            .rounding(Rounding::same(14.0))
+                            .inner_margin(egui::Margin::symmetric(14.0, 8.0))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(msg).color(BG_BLACK).strong());
+                                ui.horizontal(|ui| {
+                                    if is_err {
+                                        paint_red_dot(ui, 3.8);
+                                    } else if is_done {
+                                        paint_red_rect(ui, 7.0, 7.0);
+                                    }
+                                    ui.label(RichText::new(msg).small().strong().color(ACCENT_WHITE));
+                                });
                             });
                     });
             } else {
