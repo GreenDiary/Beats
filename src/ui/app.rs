@@ -167,6 +167,7 @@ pub struct BeatsApp {
     bg_tx: Sender<BgResult>,
     bg_rx: Receiver<BgResult>,
     dwm_applied: bool,
+    was_minimized: bool,
     last_fs_scan: Instant,
 }
 
@@ -2014,7 +2015,7 @@ impl BeatsApp {
                         if !self.settings.download_dir.is_empty() && pill_button(ui, "Reset Default", false).clicked() {
                             self.settings.download_dir.clear();
                             changed = true;
-                            self.toast("Download folder reset to Music\Beats Downloads");
+                            self.toast(r"Download folder reset to Music\Beats Downloads");
                         }
                     });
                     ui.add_space(10.0);
