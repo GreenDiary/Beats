@@ -4,8 +4,9 @@ use crate::config::Settings;
 use crate::player::Player;
 use crate::ui::art::ArtCache;
 use crate::ui::style::{
-    fmt_time, pill_button, ACCENT_RED, ACCENT_WHITE, BG_BLACK, BORDER_HAIRLINE, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    beats_slider, chip_button, close_button, fmt_time, paint_red_dot, pill_button,
+    transport_icon_button, ACCENT_RED, ACCENT_WHITE, BG_BLACK, BORDER_HAIRLINE, SURFACE_CARD,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::visuals::{paint_vinyl_hero, VisualizerWidget};
 use egui::{Context, Rounding, Stroke, ViewportBuilder, ViewportCommand, ViewportId};
@@ -21,6 +22,7 @@ pub fn show_compact_viewport(
     ctx: &Context,
     mode: &mut CompactMode,
     pinned: &mut bool,
+    seek_drag: &mut Option<f32>,
     player: &mut Player,
     settings: &mut Settings,
     art: &mut ArtCache,
@@ -30,11 +32,12 @@ pub fn show_compact_viewport(
         return;
     }
     let is_mini = *mode == CompactMode::Mini;
-    let size = if is_mini { [380.0, 118.0] } else { [420.0, 460.0] };
+    let size = if is_mini { [400.0, 128.0] } else { [420.0, 480.0] };
     let mut builder = ViewportBuilder::default()
         .with_title(if is_mini { "Beats Mini" } else { "Beats Player" })
         .with_inner_size(size)
         .with_decorations(false)
+        .with_transparent(true)
         .with_resizable(!is_mini);
     if *pinned {
         builder = builder.with_always_on_top();
@@ -51,12 +54,12 @@ pub fn show_compact_viewport(
                 .frame(
                     egui::Frame::none()
                         .fill(BG_BLACK)
-                        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-                        .rounding(Rounding::same(12.0))
-                        .inner_margin(12.0),
+                        .stroke(Stroke::new(1.2_f32, BORDER_HAIRLINE))
+                        .rounding(Rounding::same(18.0))
+                        .inner_margin(14.0),
                 )
                 .show(vctx, |ui| {
-                    // Draggable mini header
+                    // Draggable curved header with red dot, PIN chip, and red Close button
                     let header_resp = ui
                         .horizontal(|ui| {
                             ui.label(
@@ -67,14 +70,14 @@ pub fn show_compact_viewport(
                                     .color(ACCENT_WHITE),
                             );
                             if player.engine.state == PlaybackState::Playing {
-                                ui.label(egui::RichText::new("●").small().color(ACCENT_RED));
+                                paint_red_dot(ui, 3.5);
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("✕").clicked() {
+                                if close_button(ui, 22.0).clicked() {
                                     *mode = CompactMode::None;
                                 }
                                 let pin_lbl = if *pinned { "PINNED" } else { "PIN" };
-                                if ui.small_button(pin_lbl).clicked() {
+                                if chip_button(ui, pin_lbl, *pinned).clicked() {
                                     *pinned = !*pinned;
                                     vctx.send_viewport_cmd(ViewportCommand::WindowLevel(if *pinned {
                                         egui::WindowLevel::AlwaysOnTop
@@ -93,26 +96,29 @@ pub fn show_compact_viewport(
                     let cur = player.current.clone();
                     let playing = player.engine.state == PlaybackState::Playing;
                     let pos = player.engine.position();
-                    let dur = cur.as_ref().map(|t| t.duration).unwrap_or(0.0);
+                    let dur = cur
+                        .as_ref()
+                        .map(|t| if t.duration > 0.1 { t.duration } else { player.engine.format.duration })
+                        .unwrap_or(0.0);
 
                     if is_mini {
                         ui.horizontal(|ui| {
                             let tex = cur
                                 .as_ref()
                                 .and_then(|t| art.get(t, &settings.folder_art_names));
-                            paint_vinyl_hero(ui, 54.0, tex, playing, vctx.input(|i| i.time));
-                            ui.add_space(8.0);
+                            paint_vinyl_hero(ui, 60.0, tex, playing, vctx.input(|i| i.time));
+                            ui.add_space(10.0);
                             ui.vertical(|ui| {
                                 let title = cur
                                     .as_ref()
                                     .map(|t| t.title.as_str())
                                     .unwrap_or("Nothing playing");
                                 let artist = cur.as_ref().map(|t| t.artist.as_str()).unwrap_or("");
-                                ui.label(egui::RichText::new(title).strong().color(TEXT_PRIMARY));
-                                ui.label(egui::RichText::new(artist).small().color(TEXT_SECONDARY));
-                                ui.add_space(4.0);
+                                ui.add(egui::Label::new(egui::RichText::new(title).strong().color(TEXT_PRIMARY)).truncate());
+                                ui.add(egui::Label::new(egui::RichText::new(artist).small().color(TEXT_SECONDARY)).truncate());
+                                ui.add_space(6.0);
                                 ui.horizontal(|ui| {
-                                    if ui.small_button("⏮").clicked() {
+                                    if transport_icon_button(ui, false, 28.0).clicked() {
                                         player.prev(settings);
                                     }
                                     if pill_button(ui, if playing { "Pause" } else { "Play" }, true)
@@ -120,14 +126,18 @@ pub fn show_compact_viewport(
                                     {
                                         player.toggle(settings);
                                     }
-                                    if ui.small_button("⏭").clicked() {
+                                    if transport_icon_button(ui, true, 28.0).clicked() {
                                         player.next(settings);
                                     }
                                     let fav = cur.as_ref().map(|t| t.favorite).unwrap_or(false);
                                     if ui
-                                        .button(
-                                            egui::RichText::new(if fav { "♥" } else { "♡" })
-                                                .color(if fav { ACCENT_RED } else { TEXT_SECONDARY }),
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new(if fav { "♥" } else { "♡" })
+                                                    .color(if fav { ACCENT_RED } else { TEXT_SECONDARY }),
+                                            )
+                                            .fill(SURFACE_CARD)
+                                            .rounding(Rounding::same(999.0)),
                                         )
                                         .clicked()
                                     {
@@ -137,41 +147,43 @@ pub fn show_compact_viewport(
                             });
                         });
                     } else {
-                        // Small Player: cover + controls + scrub + visualizer
+                        // Small Player: cover + controls + clean red-dot seek slider + visualizer
                         ui.vertical_centered(|ui| {
                             let tex = cur
                                 .as_ref()
                                 .and_then(|t| art.get(t, &settings.folder_art_names));
-                            paint_vinyl_hero(ui, 180.0, tex, playing, vctx.input(|i| i.time));
+                            paint_vinyl_hero(ui, 184.0, tex, playing, vctx.input(|i| i.time));
                             ui.add_space(10.0);
                             let title = cur
                                 .as_ref()
                                 .map(|t| t.title.as_str())
                                 .unwrap_or("Nothing playing");
                             let artist = cur.as_ref().map(|t| t.artist.as_str()).unwrap_or("");
-                            ui.label(egui::RichText::new(title).size(16.0).strong().color(TEXT_PRIMARY));
-                            ui.label(egui::RichText::new(artist).color(TEXT_SECONDARY));
+                            ui.add(egui::Label::new(egui::RichText::new(title).size(16.0).strong().color(TEXT_PRIMARY)).truncate());
+                            ui.add(egui::Label::new(egui::RichText::new(artist).color(TEXT_SECONDARY)).truncate());
                         });
                         ui.add_space(8.0);
-                        let mut p_val = pos as f32;
+
                         let max_d = (dur as f32).max(1.0);
+                        let mut p_val = seek_drag.unwrap_or((pos as f32).clamp(0.0, max_d));
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(fmt_time(pos)).monospace().small().color(TEXT_SECONDARY));
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut p_val, 0.0..=max_d)
-                                        .show_value(false),
-                                )
-                                .changed()
-                            {
-                                player.seek(p_val as f64);
+                            ui.label(egui::RichText::new(fmt_time(p_val as f64)).monospace().small().color(TEXT_SECONDARY));
+                            let slider_w = (ui.available_width() - 48.0).max(80.0);
+                            let sresp = beats_slider(ui, &mut p_val, 0.0..=max_d, slider_w);
+                            if sresp.dragged() {
+                                *seek_drag = Some(p_val);
+                            }
+                            if sresp.drag_stopped() || (sresp.clicked() && !sresp.dragged()) {
+                                player.seek(p_val as f64, settings);
+                                *seek_drag = None;
                             }
                             ui.label(egui::RichText::new(fmt_time(dur)).monospace().small().color(TEXT_SECONDARY));
                         });
                         ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                if ui.button("⏮").clicked() {
+                        ui.vertical_centered(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.add_space((ui.available_width() - 150.0).max(0.0) * 0.5);
+                                if transport_icon_button(ui, false, 32.0).clicked() {
                                     player.prev(settings);
                                 }
                                 if pill_button(ui, if playing { "Pause" } else { "Play" }, true)
@@ -179,7 +191,7 @@ pub fn show_compact_viewport(
                                 {
                                     player.toggle(settings);
                                 }
-                                if ui.button("⏭").clicked() {
+                                if transport_icon_button(ui, true, 32.0).clicked() {
                                     player.next(settings);
                                 }
                             });
@@ -190,7 +202,7 @@ pub fn show_compact_viewport(
                             &player.engine.analyzer,
                             &settings.visualizer_style,
                             40,
-                            96.0,
+                            92.0,
                             playing,
                         );
                     }

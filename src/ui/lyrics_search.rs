@@ -123,17 +123,17 @@ impl LyricsSearchState {
                                     let title = hit.track_name.as_deref().unwrap_or("Unknown");
                                     let artist = hit.artist_name.as_deref().unwrap_or("");
                                     let label = format!("{title}\n{artist}  ·  {badge}");
-                                    if ui
-                                        .selectable_label(
-                                            is_sel,
-                                            egui::RichText::new(label).color(if is_sel {
-                                                ACCENT_WHITE
-                                            } else {
-                                                TEXT_PRIMARY
-                                            }),
-                                        )
-                                        .clicked()
-                                    {
+                                    let fill = if is_sel { ACCENT_WHITE } else { crate::ui::style::SURFACE_CARD };
+                                    let fg = if is_sel { BG_BLACK } else { TEXT_PRIMARY };
+                                    let btn = egui::Button::new(egui::RichText::new(label).color(fg))
+                                        .fill(fill)
+                                        .stroke(egui::Stroke::new(
+                                            1.0_f32,
+                                            if is_sel { ACCENT_WHITE } else { crate::ui::style::BORDER_HAIRLINE },
+                                        ))
+                                        .rounding(egui::Rounding::same(10.0))
+                                        .min_size(egui::vec2(ui.available_width(), 0.0));
+                                    if ui.add(btn).clicked() {
                                         self.selected = Some(i);
                                     }
                                     ui.add_space(4.0);

@@ -17,9 +17,11 @@ use crate::ui::art::ArtCache;
 use crate::ui::lyrics_search::LyricsSearchState;
 use crate::ui::mini::{show_compact_viewport, CompactMode};
 use crate::ui::style::{
-    apply_amoled_style, card_frame, fmt_duration_long, fmt_time, pill_button, ACCENT_RED,
-    ACCENT_WHITE, BG_BLACK, BORDER_HAIRLINE, SURFACE_CARD, SURFACE_HOVER, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    apply_amoled_style, beats_slider, beats_vslider, card_frame, chip_button, close_button,
+    fmt_duration_long, fmt_time, fullscreen_icon_button, install_system_fallback_fonts, paint_red_dot, panel_frame, pill_button, repeat_icon_button,
+    shuffle_icon_button, transport_icon_button, window_ctrl_button, ACCENT_RED, ACCENT_WHITE,
+    BG_BLACK, BORDER_HAIRLINE, SURFACE_ACTIVE, SURFACE_CARD, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::tageditor::TagEditorState;
 use crate::ui::visuals::{
@@ -27,8 +29,8 @@ use crate::ui::visuals::{
     VISUALIZER_STYLES,
 };
 use egui::{
-    vec2, Align, Color32, Context, Key, Layout, RichText, Rounding, ScrollArea, Sense, Stroke,
-    TextureHandle, TextureOptions, Ui, ViewportCommand,
+    vec2, Align, Context, Key, Layout, RichText, Rounding, ScrollArea, Sense,
+    Stroke, TextureHandle, TextureOptions, Ui, ViewportCommand,
 };
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -73,6 +75,34 @@ enum BgResult {
     YtDlpInstall(Result<String, String>),
 }
 
+/// Paint a rounded cover art thumbnail (or crisp turntable fallback).
+fn paint_cover_thumb(ui: &mut Ui, size: f32, tex: Option<&TextureHandle>, rounding: f32) -> egui::Response {
+    if let Some(t) = tex {
+        let resp = ui.add(
+            egui::Image::new(t)
+                .fit_to_exact_size(vec2(size, size))
+                .rounding(Rounding::same(rounding))
+                .sense(Sense::click()),
+        );
+        ui.painter().rect_stroke(
+            resp.rect,
+            Rounding::same(rounding),
+            Stroke::new(1.0_f32, BORDER_HAIRLINE),
+        );
+        resp
+    } else {
+        let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, Rounding::same(rounding), SURFACE_CARD);
+        p.rect_stroke(rect, Rounding::same(rounding), Stroke::new(1.0_f32, BORDER_HAIRLINE));
+        let r = size * 0.32;
+        p.circle_filled(rect.center(), r, ACCENT_WHITE);
+        p.circle_filled(rect.center(), r * 0.34, BG_BLACK);
+        p.circle_filled(rect.center(), (r * 0.13).max(2.0), ACCENT_RED);
+        resp
+    }
+}
+
 pub struct BeatsApp {
     pub settings: Settings,
     pub lib: Library,
@@ -86,9 +116,12 @@ pub struct BeatsApp {
     pub prev_page: Page,
     pub show_queue: bool,
     pub fullscreen_np: bool,
+    pub window_fullscreen: bool,
     pub compact_mode: CompactMode,
     pub compact_pinned: bool,
     pub show_remaining: bool,
+    pub active_quick_mix: Option<String>,
+    pub seek_drag: Option<f32>,
 
     // Cached view data
     pub track_cache: Vec<Track>,
@@ -118,7 +151,6 @@ pub struct BeatsApp {
     // New playlist input
     pub new_playlist_open: bool,
     pub new_playlist_name: String,
-    pub custom_eq_name: String,
 
     // Output devices list
     pub output_devices: Vec<String>,
@@ -141,13 +173,15 @@ pub struct BeatsApp {
 
 impl BeatsApp {
     pub fn new(cc: &eframe::CreationContext<'_>, logo_rgba: Vec<u8>, lw: u32, lh: u32) -> Self {
+        install_system_fallback_fonts(&cc.egui_ctx);
         apply_amoled_style(&cc.egui_ctx);
         let logo_img = egui::ColorImage::from_rgba_unmultiplied([lw as usize, lh as usize], &logo_rgba);
         let logo_tex = cc
             .egui_ctx
             .load_texture("beats_logo", logo_img, TextureOptions::LINEAR);
 
-        let settings = Settings::load();
+        let mut settings = Settings::load();
+        settings.sidebar_compact = false;
         let lib = Library::open_default().expect("open library.db");
         let mut player = Player::new(lib.clone(), &settings);
         let mut scanner = Scanner::new(lib.clone());
@@ -173,9 +207,12 @@ impl BeatsApp {
             prev_page: Page::Home,
             show_queue: false,
             fullscreen_np: false,
+            window_fullscreen: false,
             compact_mode: CompactMode::None,
             compact_pinned: true,
             show_remaining: false,
+            active_quick_mix: None,
+            seek_drag: None,
             track_cache: Vec::new(),
             albums_cache: Vec::new(),
             artists_cache: Vec::new(),
@@ -195,7 +232,6 @@ impl BeatsApp {
             stream_collection: None,
             new_playlist_open: false,
             new_playlist_name: String::new(),
-            custom_eq_name: String::new(),
             output_devices: list_output_devices(),
             scan_status: None,
             toast: None,
@@ -278,16 +314,12 @@ impl BeatsApp {
     }
 
     fn poll_background(&mut self, ctx: &Context) {
-        // Player engine events
         for msg in self.player.tick(&self.settings) {
             self.toast(msg);
         }
         self.ensure_lyrics_loaded();
-
-        // Art cache
         self.art.poll(ctx);
 
-        // Scanner events
         if self.scanner.take_fs_dirty() && self.last_fs_scan.elapsed() > Duration::from_secs(3) {
             self.last_fs_scan = Instant::now();
             self.scanner.scan_all();
@@ -308,7 +340,6 @@ impl BeatsApp {
             }
         }
 
-        // Downloader events
         for ev in self.downloader.poll() {
             match ev {
                 DownloadEvent::Completed {
@@ -328,7 +359,6 @@ impl BeatsApp {
             }
         }
 
-        // Batch lyrics events
         for ev in self.lyrics_batch.poll() {
             match ev {
                 BatchLyricsEvent::Progress {
@@ -356,7 +386,6 @@ impl BeatsApp {
             }
         }
 
-        // Misc background worker results
         while let Ok(res) = self.bg_rx.try_recv() {
             match res {
                 BgResult::LyricsLoaded(tid, lyr) => {
@@ -405,7 +434,6 @@ impl BeatsApp {
             }
         }
 
-        // Windows global media keys & tray menu
         for pev in self.platform.poll() {
             match pev {
                 PlatformEvent::PlayPause => self.player.toggle(&self.settings),
@@ -459,57 +487,28 @@ impl BeatsApp {
         ctx.input(|i| {
             let ctrl = i.modifiers.ctrl;
             let shift = i.modifiers.shift;
-            if ctrl && i.key_pressed(Key::K) {
-                actions.push("search");
-            }
-            if ctrl && i.key_pressed(Key::Q) {
-                actions.push("queue");
-            }
-            if ctrl && i.key_pressed(Key::L) {
-                actions.push("lyrics");
-            }
-            if ctrl && i.key_pressed(Key::Comma) {
-                actions.push("settings");
-            }
-            if ctrl && i.key_pressed(Key::D) {
-                actions.push("fav");
-            }
-            if ctrl && i.key_pressed(Key::E) {
-                actions.push("tags");
-            }
-            if ctrl && i.key_pressed(Key::S) {
-                actions.push("shuffle");
-            }
-            if ctrl && i.key_pressed(Key::R) {
-                actions.push("repeat");
-            }
+            if ctrl && i.key_pressed(Key::K) { actions.push("search"); }
+            if ctrl && i.key_pressed(Key::Q) { actions.push("queue"); }
+            if ctrl && i.key_pressed(Key::L) { actions.push("lyrics"); }
+            if ctrl && i.key_pressed(Key::Comma) { actions.push("settings"); }
+            if ctrl && i.key_pressed(Key::D) { actions.push("fav"); }
+            if ctrl && i.key_pressed(Key::E) { actions.push("tags"); }
+            if ctrl && i.key_pressed(Key::S) { actions.push("shuffle"); }
+            if ctrl && i.key_pressed(Key::R) { actions.push("repeat"); }
             if ctrl && shift && i.key_pressed(Key::M) {
                 actions.push("small");
             } else if ctrl && i.key_pressed(Key::M) {
                 actions.push("mini");
             }
-            if i.key_pressed(Key::F11) {
-                actions.push("f11");
-            }
-            if ctrl && i.key_pressed(Key::ArrowRight) {
-                actions.push("next");
-            }
-            if ctrl && i.key_pressed(Key::ArrowLeft) {
-                actions.push("prev");
-            }
-            if ctrl && i.key_pressed(Key::ArrowUp) {
-                actions.push("vol_up");
-            }
-            if ctrl && i.key_pressed(Key::ArrowDown) {
-                actions.push("vol_down");
-            }
+            if i.key_pressed(Key::F11) { actions.push("f11"); }
+            if i.key_pressed(Key::Escape) { actions.push("esc"); }
+            if ctrl && i.key_pressed(Key::ArrowRight) { actions.push("next"); }
+            if ctrl && i.key_pressed(Key::ArrowLeft) { actions.push("prev"); }
+            if ctrl && i.key_pressed(Key::ArrowUp) { actions.push("vol_up"); }
+            if ctrl && i.key_pressed(Key::ArrowDown) { actions.push("vol_down"); }
             if !typing && !ctrl {
-                if i.key_pressed(Key::Space) {
-                    actions.push("toggle");
-                }
-                if i.key_pressed(Key::M) {
-                    actions.push("mute");
-                }
+                if i.key_pressed(Key::Space) { actions.push("toggle"); }
+                if i.key_pressed(Key::M) { actions.push("mute"); }
                 if i.key_pressed(Key::ArrowRight) {
                     actions.push(if shift { "seek_p30" } else { "seek_p5" });
                 }
@@ -581,9 +580,17 @@ impl BeatsApp {
                 }
                 "f11" => {
                     self.fullscreen_np = !self.fullscreen_np;
-                    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen_np));
+                    self.window_fullscreen = self.fullscreen_np;
+                    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.window_fullscreen));
                     if self.fullscreen_np {
                         self.navigate(Page::NowPlaying);
+                    }
+                }
+                "esc" => {
+                    if self.window_fullscreen || self.fullscreen_np {
+                        self.window_fullscreen = false;
+                        self.fullscreen_np = false;
+                        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
                     }
                 }
                 _ => {}
@@ -593,95 +600,121 @@ impl BeatsApp {
 
     fn show_titlebar(&mut self, ctx: &Context) {
         egui::TopBottomPanel::top("beats_titlebar")
-            .exact_height(46.0)
-            .frame(
-                egui::Frame::none()
-                    .fill(BG_BLACK)
-                    .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-                    .inner_margin(egui::Margin::symmetric(14.0, 6.0)),
-            )
+            .exact_height(60.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin {
+                left: 8.0,
+                right: 8.0,
+                top: 8.0,
+                bottom: 4.0,
+            }))
             .show(ctx, |ui| {
-                let bar_resp = ui
-                    .horizontal_centered(|ui| {
-                        // Brand logo + wordmark
-                        if let Some(ref tex) = self.logo_tex {
-                            ui.add(egui::Image::new(tex).max_size(vec2(24.0, 24.0)).rounding(6.0));
-                        }
-                        ui.label(
-                            RichText::new("BEATS")
-                                .monospace()
-                                .strong()
-                                .size(14.0)
-                                .color(ACCENT_WHITE),
-                        );
-                        if self.player.engine.state == PlaybackState::Playing {
-                            ui.label(RichText::new("●").small().color(ACCENT_RED));
-                        }
+                panel_frame(14.0, 8.0).show(ui, |ui| {
+                    let bar_resp = ui
+                        .columns(3, |cols| {
+                            // Left: Brand logo + BEATS + filled solid red dot + scan/download status
+                            cols[0].horizontal_centered(|ui| {
+                                if let Some(ref tex) = self.logo_tex {
+                                    ui.add(egui::Image::new(tex).max_size(vec2(24.0, 24.0)).rounding(6.0));
+                                }
+                                ui.label(
+                                    RichText::new("BEATS")
+                                        .monospace()
+                                        .strong()
+                                        .size(15.0)
+                                        .color(ACCENT_WHITE),
+                                );
+                                paint_red_dot(ui, 4.2);
 
-                        ui.add_space(16.0);
-                        // Global search input
-                        let search_resp = ui.add(
-                            egui::TextEdit::singleline(&mut self.global_search)
-                                .desired_width(280.0)
-                                .hint_text("Search library… (Ctrl+K)"),
-                        );
-                        if self.focus_search {
-                            search_resp.request_focus();
-                            self.focus_search = false;
-                        }
-                        if search_resp.changed() {
-                            if self.page != Page::Search {
-                                self.page = Page::Search;
-                            }
-                            self.refresh_page_data();
-                        }
+                                if let Some(ref status) = self.scan_status {
+                                    ui.add_space(8.0);
+                                    ui.label(RichText::new(status).monospace().small().color(TEXT_SECONDARY));
+                                }
+                                let dl_cnt = self.downloader.active_count();
+                                if dl_cnt > 0 {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(format!("↓ {dl_cnt}"))
+                                            .monospace()
+                                            .small()
+                                            .color(ACCENT_WHITE),
+                                    );
+                                }
+                            });
 
-                        if let Some(ref status) = self.scan_status {
-                            ui.add_space(10.0);
-                            ui.label(RichText::new(status).monospace().small().color(TEXT_SECONDARY));
-                        }
-                        let dl_cnt = self.downloader.active_count();
-                        if dl_cnt > 0 {
-                            ui.add_space(8.0);
-                            ui.label(
-                                RichText::new(format!("↓ {dl_cnt}"))
-                                    .monospace()
-                                    .small()
-                                    .color(ACCENT_WHITE),
-                            );
-                        }
+                            // Center: Larger centered search bar
+                            cols[1].centered_and_justified(|ui| {
+                                let w = ui.available_width().clamp(260.0, 440.0);
+                                let search_resp = ui.add_sized(
+                                    vec2(w, 30.0),
+                                    egui::TextEdit::singleline(&mut self.global_search)
+                                        .hint_text("Search songs, albums, artists… (Ctrl+K)")
+                                        .margin(egui::Margin::symmetric(12.0, 6.0)),
+                                );
+                                if self.focus_search {
+                                    search_resp.request_focus();
+                                    self.focus_search = false;
+                                }
+                                if search_resp.changed() {
+                                    if self.page != Page::Search {
+                                        self.page = Page::Search;
+                                    }
+                                    self.refresh_page_data();
+                                }
+                            });
 
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("✕").on_hover_text("Close").clicked() {
-                                self.player.save_session(&mut self.settings);
-                                ctx.send_viewport_cmd(ViewportCommand::Close);
-                            }
-                            let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                            if ui.small_button(if is_max { "❐" } else { "□" }).clicked() {
-                                ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
-                            }
-                            if ui.small_button("—").clicked() {
-                                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-                            }
-                            ui.add_space(8.0);
-                            if ui.small_button("Mini").on_hover_text("Mini Player (Ctrl+M)").clicked() {
-                                self.compact_mode = CompactMode::Mini;
-                            }
-                            if ui.small_button("Small").on_hover_text("Small Player (Ctrl+Shift+M)").clicked() {
-                                self.compact_mode = CompactMode::Small;
-                            }
-                            let q_btn = ui.small_button(if self.show_queue { "Queue ●" } else { "Queue" });
-                            if q_btn.clicked() {
-                                self.show_queue = !self.show_queue;
-                            }
+                            // Right: Queue, Small, Mini, Min, Max, Red Close box
+                            cols[2].with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if close_button(ui, 26.0).on_hover_text("Close").clicked() {
+                                    self.player.save_session(&mut self.settings);
+                                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                                }
+                                let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                                if window_ctrl_button(ui, true, 26.0).on_hover_text("Maximize").clicked() {
+                                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                                }
+                                if window_ctrl_button(ui, false, 26.0).on_hover_text("Minimize").clicked() {
+                                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                                }
+                                ui.add_space(8.0);
+                                if chip_button(ui, "Mini", self.compact_mode == CompactMode::Mini)
+                                    .on_hover_text("Mini Player (Ctrl+M)")
+                                    .clicked()
+                                {
+                                    self.compact_mode = if self.compact_mode == CompactMode::Mini {
+                                        CompactMode::None
+                                    } else {
+                                        CompactMode::Mini
+                                    };
+                                }
+                                if chip_button(ui, "Small", self.compact_mode == CompactMode::Small)
+                                    .on_hover_text("Small Player (Ctrl+Shift+M)")
+                                    .clicked()
+                                {
+                                    self.compact_mode = if self.compact_mode == CompactMode::Small {
+                                        CompactMode::None
+                                    } else {
+                                        CompactMode::Small
+                                    };
+                                }
+                                if chip_button(ui, "Queue", self.show_queue)
+                                    .on_hover_text("Queue (Ctrl+Q)")
+                                    .clicked()
+                                {
+                                    self.show_queue = !self.show_queue;
+                                }
+                            });
                         });
-                    })
-                    .response;
+                    let _ = bar_resp;
+                });
 
-                if bar_resp.interact(Sense::drag()).dragged() {
+                // Drag window from empty top bar areas
+                let rect = ui.max_rect();
+                let drag_resp = ui.interact(rect, ui.id().with("tb_drag"), Sense::click_and_drag());
+                if drag_resp.dragged() {
                     ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                 }
-                if bar_resp.interact(Sense::click()).double_clicked() {
+                if drag_resp.double_clicked() {
                     let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                     ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
                 }
@@ -689,100 +722,92 @@ impl BeatsApp {
     }
 
     fn show_sidebar(&mut self, ctx: &Context) {
-        let width = if self.settings.sidebar_compact { 64.0 } else { 216.0 };
         egui::SidePanel::left("beats_sidebar")
-            .exact_width(width)
+            .exact_width(228.0)
             .resizable(false)
-            .frame(
-                egui::Frame::none()
-                    .fill(BG_BLACK)
-                    .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-                    .inner_margin(egui::Margin::symmetric(10.0, 12.0)),
-            )
+            .show_separator_line(false)
+            .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin {
+                left: 8.0,
+                right: 4.0,
+                top: 4.0,
+                bottom: 4.0,
+            }))
             .show(ctx, |ui| {
-                ScrollArea::vertical().show(ui, |ui| {
-                    let compact = self.settings.sidebar_compact;
-                    let current_page = self.page.clone();
-                    let nav_item = |ui: &mut Ui, label: &str, short: &str, target: Page| {
-                        let active = current_page == target;
-                        let text = if compact { short } else { label };
-                        let (fill, fg) = if active {
-                            (ACCENT_WHITE, BG_BLACK)
-                        } else {
-                            (BG_BLACK, TEXT_SECONDARY)
+                panel_frame(10.0, 12.0).show(ui, |ui| {
+                    ScrollArea::vertical().show(ui, |ui| {
+                        let current_page = self.page.clone();
+                        let nav_item = |ui: &mut Ui, label: &str, target: Page| {
+                            let active = current_page == target;
+                            let (fill, fg) = if active {
+                                (ACCENT_WHITE, BG_BLACK)
+                            } else {
+                                (SURFACE_CARD, TEXT_SECONDARY)
+                            };
+                            let resp = ui.add_sized(
+                                vec2(ui.available_width(), 30.0),
+                                egui::Button::new(RichText::new(label).color(fg).strong())
+                                    .fill(fill)
+                                    .stroke(Stroke::NONE)
+                                    .rounding(Rounding::same(999.0)),
+                            );
+                            if resp.clicked() {
+                                return Some(target);
+                            }
+                            None
                         };
-                        let resp = ui.add_sized(
-                            vec2(ui.available_width(), 30.0),
-                            egui::Button::new(RichText::new(text).color(fg).strong())
-                                .fill(fill)
-                                .stroke(Stroke::NONE)
-                                .rounding(Rounding::same(8.0)),
-                        );
-                        if resp.clicked() {
-                            return Some(target);
-                        }
-                        None
-                    };
 
-                    let mut next_page = None;
-                    if !compact {
+                        let mut next_page = None;
                         ui.label(RichText::new("LIBRARY").monospace().small().color(TEXT_MUTED));
                         ui.add_space(4.0);
-                    }
-                    for (lbl, sh, pg) in [
-                        ("Home", "HM", Page::Home),
-                        ("Songs", "SG", Page::Songs),
-                        ("Albums", "AL", Page::Albums),
-                        ("Artists", "AR", Page::Artists),
-                        ("Genres", "GN", Page::Genres),
-                        ("Folders", "FD", Page::Folders),
-                    ] {
-                        if let Some(p) = nav_item(ui, lbl, sh, pg) {
-                            next_page = Some(p);
+                        for (lbl, pg) in [
+                            ("Home", Page::Home),
+                            ("Songs", Page::Songs),
+                            ("Albums", Page::Albums),
+                            ("Artists", Page::Artists),
+                            ("Genres", Page::Genres),
+                            ("Folders", Page::Folders),
+                        ] {
+                            if let Some(p) = nav_item(ui, lbl, pg) {
+                                next_page = Some(p);
+                            }
                         }
-                    }
 
-                    ui.add_space(12.0);
-                    if !compact {
+                        ui.add_space(12.0);
                         ui.label(RichText::new("SMART LISTS").monospace().small().color(TEXT_MUTED));
                         ui.add_space(4.0);
-                    }
-                    for (lbl, sh, key) in [
-                        ("Recently Played", "RP", "recent_played"),
-                        ("Most Played", "MP", "most_played"),
-                        ("Recently Added", "RA", "recent_added"),
-                        ("Favorites", "FV", "favorites"),
-                        ("Never Played", "NP", "never_played"),
-                        ("Discovery", "DS", "discovery"),
-                        ("Lossless", "LL", "lossless"),
-                        ("Hi-Res", "HR", "hires"),
-                    ] {
-                        if let Some(p) = nav_item(ui, lbl, sh, Page::Smart(key.into())) {
-                            next_page = Some(p);
+                        for (lbl, key) in [
+                            ("Recently Played", "recent_played"),
+                            ("Most Played", "most_played"),
+                            ("Recently Added", "recent_added"),
+                            ("Favorites", "favorites"),
+                            ("Never Played", "never_played"),
+                            ("Discovery", "discovery"),
+                            ("Lossless", "lossless"),
+                            ("Hi-Res", "hires"),
+                        ] {
+                            if let Some(p) = nav_item(ui, lbl, Page::Smart(key.into())) {
+                                next_page = Some(p);
+                            }
                         }
-                    }
 
-                    ui.add_space(12.0);
-                    if !compact {
+                        ui.add_space(12.0);
                         ui.label(RichText::new("STREAM").monospace().small().color(TEXT_MUTED));
                         ui.add_space(4.0);
-                    }
-                    if let Some(p) = nav_item(ui, "YouTube Music", "YT", Page::Stream { service: "ytmusic".into() }) {
-                        next_page = Some(p);
-                    }
-                    if let Some(p) = nav_item(ui, "Spotify Import", "SP", Page::Stream { service: "spotify".into() }) {
-                        next_page = Some(p);
-                    }
+                        if let Some(p) = nav_item(ui, "YouTube Music", Page::Stream { service: "ytmusic".into() }) {
+                            next_page = Some(p);
+                        }
+                        if let Some(p) = nav_item(ui, "Spotify Import", Page::Stream { service: "spotify".into() }) {
+                            next_page = Some(p);
+                        }
 
-                    ui.add_space(12.0);
-                    if !compact {
+                        ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("PLAYLISTS").monospace().small().color(TEXT_MUTED));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button("+").on_hover_text("New playlist").clicked() {
+                                if chip_button(ui, "+", self.new_playlist_open).on_hover_text("New playlist").clicked() {
                                     self.new_playlist_open = !self.new_playlist_open;
                                 }
-                                if ui.small_button("M3U").on_hover_text("Import M3U/M3U8").clicked() {
+                                if chip_button(ui, "M3U", false).on_hover_text("Import M3U/M3U8").clicked() {
                                     if let Some(p) = rfd::FileDialog::new()
                                         .add_filter("Playlists", &["m3u", "m3u8"])
                                         .pick_file()
@@ -803,10 +828,10 @@ impl BeatsApp {
                             ui.horizontal(|ui| {
                                 let r = ui.add(
                                     egui::TextEdit::singleline(&mut self.new_playlist_name)
-                                        .desired_width(120.0)
+                                        .desired_width(116.0)
                                         .hint_text("Name…"),
                                 );
-                                if ui.small_button("Add").clicked()
+                                if chip_button(ui, "Add", true).clicked()
                                     || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
                                 {
                                     let n = self.new_playlist_name.trim().to_string();
@@ -822,200 +847,211 @@ impl BeatsApp {
                             });
                         }
                         ui.add_space(4.0);
-                    }
-                    let pls = self.playlists_cache.clone();
-                    for pl in pls {
-                        let lbl = format!("{} ({})", pl.name, pl.count);
-                        if let Some(p) = nav_item(ui, &lbl, "PL", Page::Playlist(pl.id)) {
+
+                        let pls = self.playlists_cache.clone();
+                        for pl in pls {
+                            let lbl = format!("{} ({})", pl.name, pl.count);
+                            if let Some(p) = nav_item(ui, &lbl, Page::Playlist(pl.id)) {
+                                next_page = Some(p);
+                            }
+                        }
+
+                        ui.add_space(14.0);
+                        if let Some(p) = nav_item(ui, "Settings", Page::Settings(SettingsTab::Audio)) {
                             next_page = Some(p);
                         }
-                    }
+                        if let Some(p) = nav_item(ui, "About Beats", Page::About) {
+                            next_page = Some(p);
+                        }
 
-                    ui.add_space(16.0);
-                    if let Some(p) = nav_item(ui, "Settings", "ST", Page::Settings(SettingsTab::Audio)) {
-                        next_page = Some(p);
-                    }
-                    if let Some(p) = nav_item(ui, "About Beats", "AB", Page::About) {
-                        next_page = Some(p);
-                    }
-
-                    if let Some(p) = next_page {
-                        self.navigate(p);
-                    }
+                        if let Some(p) = next_page {
+                            self.navigate(p);
+                        }
+                    });
                 });
             });
     }
 
     fn show_player_bar(&mut self, ctx: &Context) {
         egui::TopBottomPanel::bottom("beats_player_bar")
-            .exact_height(82.0)
-            .frame(
-                egui::Frame::none()
-                    .fill(BG_BLACK)
-                    .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-                    .inner_margin(egui::Margin::symmetric(16.0, 10.0)),
-            )
+            .exact_height(96.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin {
+                left: 8.0,
+                right: 8.0,
+                top: 4.0,
+                bottom: 8.0,
+            }))
             .show(ctx, |ui| {
-                let cur = self.player.current.clone();
-                let playing = self.player.engine.state == PlaybackState::Playing;
-                let pos = self.player.engine.position();
-                let dur = cur.as_ref().map(|t| t.duration).unwrap_or(0.0);
+                panel_frame(16.0, 10.0).show(ui, |ui| {
+                    let cur = self.player.current.clone();
+                    let playing = self.player.engine.state == PlaybackState::Playing;
+                    let pos = self.player.engine.position();
+                    let dur = cur
+                        .as_ref()
+                        .map(|t| if t.duration > 0.1 { t.duration } else { self.player.engine.format.duration })
+                        .unwrap_or(0.0);
 
-                ui.columns(3, |cols| {
-                    // Left: Artwork + Title/Artist (click art to toggle Now Playing)
-                    cols[0].horizontal_centered(|ui| {
-                        let tex = cur
-                            .as_ref()
-                            .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
-                        let (rect, resp) = ui.allocate_exact_size(vec2(54.0, 54.0), Sense::click());
-                        let p = ui.painter_at(rect);
-                        p.rect_filled(rect, Rounding::same(8.0), SURFACE_CARD);
-                        p.rect_stroke(rect, Rounding::same(8.0), Stroke::new(1.0_f32, BORDER_HAIRLINE));
-                        if let Some(t) = tex {
-                            p.image(
-                                t.id(),
-                                rect.shrink(1.0),
-                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                                Color32::WHITE,
-                            );
-                        } else {
-                            p.circle_filled(rect.center(), 16.0, ACCENT_WHITE);
-                            p.circle_filled(rect.center(), 5.0, BG_BLACK);
-                            p.circle_filled(rect.center(), 2.0, ACCENT_RED);
-                        }
-                        if resp.clicked() {
-                            if self.page == Page::NowPlaying {
-                                let prev = self.prev_page.clone();
-                                self.navigate(prev);
-                            } else {
-                                self.navigate(Page::NowPlaying);
+                    ui.columns(3, |cols| {
+                        // Left: Artwork + Title/Artist
+                        cols[0].horizontal_centered(|ui| {
+                            let tex = cur
+                                .as_ref()
+                                .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
+                            if paint_cover_thumb(ui, 56.0, tex, 12.0).clicked() {
+                                if self.page == Page::NowPlaying {
+                                    let prev = self.prev_page.clone();
+                                    self.navigate(prev);
+                                } else {
+                                    self.navigate(Page::NowPlaying);
+                                }
                             }
-                        }
-                        ui.add_space(8.0);
-                        ui.vertical(|ui| {
-                            let title = cur.as_ref().map(|t| t.title.as_str()).unwrap_or("No track loaded");
-                            let artist = cur.as_ref().map(|t| t.artist.as_str()).unwrap_or("Add music folders to begin");
-                            ui.label(RichText::new(title).strong().color(TEXT_PRIMARY));
-                            if ui
-                                .add(egui::Label::new(RichText::new(artist).small().color(TEXT_SECONDARY)).sense(Sense::click()))
-                                .clicked()
-                            {
-                                if let Some(ref c) = cur {
-                                    if !c.artist.is_empty() {
-                                        self.navigate(Page::ArtistDetail { name: c.artist.clone() });
+                            ui.add_space(10.0);
+                            ui.vertical(|ui| {
+                                let title = cur.as_ref().map(|t| t.title.as_str()).unwrap_or("No track loaded");
+                                let artist = cur.as_ref().map(|t| t.artist.as_str()).unwrap_or("Add music folders to begin");
+                                ui.add(egui::Label::new(RichText::new(title).strong().color(TEXT_PRIMARY)).truncate());
+                                if ui
+                                    .add(egui::Label::new(RichText::new(artist).small().color(TEXT_SECONDARY)).sense(Sense::click()).truncate())
+                                    .clicked()
+                                {
+                                    if let Some(ref c) = cur {
+                                        if !c.artist.is_empty() {
+                                            self.navigate(Page::ArtistDetail { name: c.artist.clone() });
+                                        }
                                     }
                                 }
-                            }
+                            });
                         });
-                    });
 
-                    // Center: Transport + Scrub bar
-                    cols[1].vertical_centered(|ui| {
-                        ui.horizontal(|ui| {
-                            let sh_col = if self.settings.shuffle { ACCENT_WHITE } else { TEXT_MUTED };
-                            if ui.button(RichText::new("SHF").monospace().small().color(sh_col)).clicked() {
-                                self.player.toggle_shuffle(&mut self.settings);
-                            }
-                            if ui.button("⏮").clicked() {
-                                self.player.prev(&self.settings);
-                            }
-                            if pill_button(ui, if playing { "PAUSE" } else { "PLAY" }, true).clicked() {
-                                self.player.toggle(&self.settings);
-                            }
-                            if ui.button("⏭").clicked() {
-                                self.player.next(&self.settings);
-                            }
-                            let (rep_lbl, rep_col) = match self.settings.repeat.as_str() {
-                                "all" => ("RPT", ACCENT_WHITE),
-                                "one" => ("RPT1", ACCENT_RED),
-                                _ => ("RPT", TEXT_MUTED),
-                            };
-                            if ui.button(RichText::new(rep_lbl).monospace().small().color(rep_col)).clicked() {
-                                self.player.cycle_repeat(&mut self.settings);
-                            }
+                        // Center: Vector Transport + Red-dot Seek Slider (seek only on release/click -> zero distortion!)
+                        cols[1].vertical_centered(|ui| {
+                            ui.horizontal(|ui| {
+                                let row_w = 216.0_f32;
+                                ui.add_space(((ui.available_width() - row_w) * 0.5).max(0.0));
+                                if shuffle_icon_button(ui, self.settings.shuffle, 30.0)
+                                    .on_hover_text("Shuffle (Ctrl+S)")
+                                    .clicked()
+                                {
+                                    self.player.toggle_shuffle(&mut self.settings);
+                                }
+                                if transport_icon_button(ui, false, 30.0).on_hover_text("Previous").clicked() {
+                                    self.player.prev(&self.settings);
+                                }
+                                if pill_button(ui, if playing { "PAUSE" } else { "PLAY" }, true).clicked() {
+                                    self.player.toggle(&self.settings);
+                                }
+                                if transport_icon_button(ui, true, 30.0).on_hover_text("Next").clicked() {
+                                    self.player.next(&self.settings);
+                                }
+                                if repeat_icon_button(ui, &self.settings.repeat, 30.0)
+                                    .on_hover_text("Repeat (Ctrl+R)")
+                                    .clicked()
+                                {
+                                    self.player.cycle_repeat(&mut self.settings);
+                                }
+                            });
+
+                            ui.horizontal(|ui| {
+                                let max_d = (dur as f32).max(1.0);
+                                let mut p_val = self.seek_drag.unwrap_or((pos as f32).clamp(0.0, max_d));
+                                ui.label(RichText::new(fmt_time(p_val as f64)).monospace().small().color(TEXT_SECONDARY));
+                                let sw = (ui.available_width() - 52.0).max(80.0);
+                                let sresp = beats_slider(ui, &mut p_val, 0.0..=max_d, sw);
+                                if sresp.dragged() {
+                                    self.seek_drag = Some(p_val);
+                                }
+                                if sresp.drag_stopped() || (sresp.clicked() && !sresp.dragged()) {
+                                    self.player.seek(p_val as f64, &self.settings);
+                                    self.seek_drag = None;
+                                }
+                                let right_txt = if self.show_remaining {
+                                    format!("-{}", fmt_time((dur - p_val as f64).max(0.0)))
+                                } else {
+                                    fmt_time(dur)
+                                };
+                                if ui
+                                    .add(egui::Label::new(RichText::new(right_txt).monospace().small().color(TEXT_SECONDARY)).sense(Sense::click()))
+                                    .clicked()
+                                {
+                                    self.show_remaining = !self.show_remaining;
+                                }
+                            });
                         });
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(fmt_time(pos)).monospace().small().color(TEXT_SECONDARY));
-                            let mut p_val = pos as f32;
-                            let max_d = (dur as f32).max(1.0);
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut p_val, 0.0..=max_d)
-                                        .show_value(false),
-                                )
-                                .changed()
-                            {
-                                self.player.seek(p_val as f64);
-                            }
-                            let right_txt = if self.show_remaining {
-                                format!("-{}", fmt_time((dur - pos).max(0.0)))
-                            } else {
-                                fmt_time(dur)
-                            };
-                            if ui
-                                .add(egui::Label::new(RichText::new(right_txt).monospace().small().color(TEXT_SECONDARY)).sense(Sense::click()))
+
+                        // Right: Fullscreen toggle, Red-dot Volume Slider, Mute, Sleep Timer, Heart
+                        cols[2].with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if fullscreen_icon_button(ui, self.window_fullscreen, 28.0)
+                                .on_hover_text(if self.window_fullscreen {
+                                    "Exit Fullscreen (Esc)"
+                                } else {
+                                    "Fullscreen (hide taskbar)"
+                                })
                                 .clicked()
                             {
-                                self.show_remaining = !self.show_remaining;
+                                self.window_fullscreen = !self.window_fullscreen;
+                                if !self.window_fullscreen {
+                                    self.fullscreen_np = false;
+                                }
+                                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.window_fullscreen));
                             }
-                        });
-                    });
-
-                    // Right: Fav, Sleep Timer, Volume
-                    cols[2].with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let mut vol = self.settings.volume;
-                        if ui
-                            .add(egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false))
-                            .changed()
-                        {
-                            self.settings.volume = vol;
-                            self.settings.muted = false;
-                            self.player.engine.set_volume(vol);
-                            self.player.engine.set_muted(false);
-                            self.settings.save();
-                        }
-                        let mute_lbl = if self.settings.muted { "MUTE" } else { "VOL" };
-                        if ui.small_button(mute_lbl).clicked() {
-                            self.settings.muted = !self.settings.muted;
-                            self.player.engine.set_muted(self.settings.muted);
-                            self.settings.save();
-                        }
-
-                        // Sleep timer menu
-                        let sleep_lbl = match self.player.sleep_mode {
-                            SleepMode::Off => "Sleep".to_string(),
-                            SleepMode::EndOfTrack => "Sleep: End".to_string(),
-                            SleepMode::Minutes(_) => {
-                                let rem = self.player.sleep_remaining_secs().unwrap_or(0);
-                                format!("Sleep: {}m", (rem + 59) / 60)
+                            let mut vol = if self.settings.muted { 0.0 } else { self.settings.volume };
+                            if beats_slider(ui, &mut vol, 0.0..=1.0, 108.0).changed() {
+                                self.settings.volume = vol;
+                                self.settings.muted = false;
+                                self.player.engine.set_volume(vol);
+                                self.player.engine.set_muted(false);
+                                self.settings.save();
                             }
-                        };
-                        ui.menu_button(sleep_lbl, |ui| {
-                            for m in [15u32, 30, 45, 60, 90] {
-                                if ui.button(format!("{m} minutes")).clicked() {
-                                    self.player.set_sleep(SleepMode::Minutes(m), &self.settings);
-                                    self.toast(format!("Sleep timer set for {m} min"));
+                            let mute_lbl = if self.settings.muted { "MUTE" } else { "VOL" };
+                            if chip_button(ui, mute_lbl, self.settings.muted).clicked() {
+                                self.settings.muted = !self.settings.muted;
+                                self.player.engine.set_muted(self.settings.muted);
+                                self.settings.save();
+                            }
+
+                            let sleep_lbl = match self.player.sleep_mode {
+                                SleepMode::Off => "Sleep".to_string(),
+                                SleepMode::EndOfTrack => "Sleep: End".to_string(),
+                                SleepMode::Minutes(_) => {
+                                    let rem = self.player.sleep_remaining_secs().unwrap_or(0);
+                                    format!("Sleep: {}m", (rem + 59) / 60)
+                                }
+                            };
+                            ui.menu_button(sleep_lbl, |ui| {
+                                for m in [15u32, 30, 45, 60, 90] {
+                                    if ui.button(format!("{m} minutes")).clicked() {
+                                        self.player.set_sleep(SleepMode::Minutes(m), &self.settings);
+                                        self.toast(format!("Sleep timer set for {m} min"));
+                                        ui.close_menu();
+                                    }
+                                }
+                                if ui.button("End of track").clicked() {
+                                    self.player.set_sleep(SleepMode::EndOfTrack, &self.settings);
+                                    self.toast("Sleep timer: end of current track");
                                     ui.close_menu();
                                 }
-                            }
-                            if ui.button("End of track").clicked() {
-                                self.player.set_sleep(SleepMode::EndOfTrack, &self.settings);
-                                self.toast("Sleep timer: end of current track");
-                                ui.close_menu();
-                            }
-                            if self.player.sleep_mode != SleepMode::Off && ui.button("Cancel sleep timer").clicked() {
-                                self.player.set_sleep(SleepMode::Off, &self.settings);
-                                ui.close_menu();
+                                if self.player.sleep_mode != SleepMode::Off && ui.button("Cancel sleep timer").clicked() {
+                                    self.player.set_sleep(SleepMode::Off, &self.settings);
+                                    ui.close_menu();
+                                }
+                            });
+
+                            let fav = cur.as_ref().map(|t| t.favorite).unwrap_or(false);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(if fav { "♥" } else { "♡" })
+                                            .color(if fav { ACCENT_RED } else { TEXT_SECONDARY }),
+                                    )
+                                    .fill(SURFACE_CARD)
+                                    .rounding(Rounding::same(999.0)),
+                                )
+                                .clicked()
+                            {
+                                self.player.toggle_favorite(None);
                             }
                         });
-
-                        let fav = cur.as_ref().map(|t| t.favorite).unwrap_or(false);
-                        if ui
-                            .button(RichText::new(if fav { "♥" } else { "♡" }).color(if fav { ACCENT_RED } else { TEXT_SECONDARY }))
-                            .clicked()
-                        {
-                            self.player.toggle_favorite(None);
-                        }
                     });
                 });
             });
@@ -1026,75 +1062,105 @@ impl BeatsApp {
             return;
         }
         egui::SidePanel::right("beats_queue_panel")
-            .exact_width(300.0)
+            .exact_width(316.0)
             .resizable(false)
-            .frame(
-                egui::Frame::none()
-                    .fill(BG_BLACK)
-                    .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-                    .inner_margin(12.0),
-            )
+            .show_separator_line(false)
+            .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin {
+                left: 4.0,
+                right: 8.0,
+                top: 4.0,
+                bottom: 4.0,
+            }))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("QUEUE").monospace().strong().color(ACCENT_WHITE));
-                    ui.label(
-                        RichText::new(format!("({})", self.player.queue.len()))
-                            .monospace()
-                            .small()
-                            .color(TEXT_SECONDARY),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Clear").clicked() {
-                            self.player.clear_upcoming(&self.settings);
-                        }
-                        if ui.small_button("Shuffle").clicked() {
-                            self.player.shuffle_upcoming(&self.settings);
-                        }
-                        if ui.small_button("+Similar").clicked() {
-                            let n = self.player.add_similar(15, &self.settings);
-                            self.toast(format!("Queued {n} similar tracks"));
+                panel_frame(12.0, 12.0).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("QUEUE").monospace().strong().color(ACCENT_WHITE));
+                        ui.label(
+                            RichText::new(format!("({})", self.player.queue.len()))
+                                .monospace()
+                                .small()
+                                .color(TEXT_SECONDARY),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if chip_button(ui, "Clear", false).clicked() {
+                                self.player.clear_upcoming(&self.settings);
+                            }
+                            if chip_button(ui, "Shuffle", false).clicked() {
+                                self.player.shuffle_upcoming(&self.settings);
+                            }
+                            if chip_button(ui, "+Similar", false).clicked() {
+                                let n = self.player.add_similar(15, &self.settings);
+                                self.toast(format!("Queued {n} similar tracks"));
+                            }
+                        });
+                    });
+                    ui.add_space(10.0);
+                    let tracks = self.lib.get_tracks_by_ids(&self.player.queue);
+                    let cur_idx = self.player.index;
+                    let cur_id = self.player.current.as_ref().map(|t| t.id);
+                    let mut play_i = None;
+                    let mut rem_i = None;
+
+                    ScrollArea::vertical().show_rows(ui, 50.0, tracks.len(), |ui, range| {
+                        for i in range {
+                            let t = &tracks[i];
+                            let is_cur = cur_idx == Some(i) || (cur_idx.is_none() && cur_id == Some(t.id));
+                            let (bg, border) = if is_cur {
+                                (SURFACE_ACTIVE, Stroke::new(1.0_f32, ACCENT_WHITE))
+                            } else {
+                                (SURFACE_CARD, Stroke::NONE)
+                            };
+                            egui::Frame::none()
+                                .fill(bg)
+                                .stroke(border)
+                                .rounding(Rounding::same(10.0))
+                                .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let tex = self.art.get(t, &self.settings.folder_art_names);
+                                        if paint_cover_thumb(ui, 36.0, tex, 7.0).clicked() {
+                                            play_i = Some(i);
+                                        }
+                                        if is_cur {
+                                            paint_red_dot(ui, 3.5);
+                                        }
+                                        let resp = ui
+                                            .vertical(|ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&t.title)
+                                                            .color(if is_cur { ACCENT_WHITE } else { TEXT_PRIMARY })
+                                                            .strong(),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&t.artist).small().color(TEXT_SECONDARY),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            })
+                                            .response;
+                                        if resp.interact(Sense::click()).clicked() {
+                                            play_i = Some(i);
+                                        }
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if close_button(ui, 18.0).clicked() {
+                                                rem_i = Some(i);
+                                            }
+                                        });
+                                    });
+                                });
                         }
                     });
-                });
-                ui.add_space(8.0);
-                let tracks = self.lib.get_tracks_by_ids(&self.player.queue);
-                let cur_idx = self.player.index;
-                let mut play_i = None;
-                let mut rem_i = None;
-                ScrollArea::vertical().show_rows(ui, 42.0, tracks.len(), |ui, range| {
-                    for i in range {
-                        let t = &tracks[i];
-                        let is_cur = cur_idx == Some(i);
-                        ui.horizontal(|ui| {
-                            let col = if is_cur { ACCENT_RED } else { TEXT_MUTED };
-                            ui.label(RichText::new(if is_cur { "●" } else { "·" }).color(col));
-                            let resp = ui
-                                .vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(&t.title)
-                                            .color(if is_cur { ACCENT_WHITE } else { TEXT_PRIMARY })
-                                            .strong(),
-                                    );
-                                    ui.label(RichText::new(&t.artist).small().color(TEXT_SECONDARY));
-                                })
-                                .response;
-                            if resp.interact(Sense::click()).clicked() {
-                                play_i = Some(i);
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button("✕").clicked() {
-                                    rem_i = Some(i);
-                                }
-                            });
-                        });
+                    if let Some(i) = play_i {
+                        self.player.play_index(i, 0.0, true, &self.settings);
+                    }
+                    if let Some(i) = rem_i {
+                        self.player.remove_from_queue(i, &self.settings);
                     }
                 });
-                if let Some(i) = play_i {
-                    self.player.play_index(i, 0.0, true, &self.settings);
-                }
-                if let Some(i) = rem_i {
-                    self.player.remove_from_queue(i, &self.settings);
-                }
             });
     }
 
@@ -1110,10 +1176,13 @@ impl BeatsApp {
                         let ids: Vec<i64> = tracks.iter().map(|t| t.id).collect();
                         self.player.play_tracks(ids, 0, &self.settings);
                     }
-                    if pill_button(ui, "Shuffle", false).clicked() {
-                        self.settings.shuffle = true;
-                        let ids: Vec<i64> = tracks.iter().map(|t| t.id).collect();
-                        self.player.play_tracks(ids, 0, &self.settings);
+                    if pill_button(ui, "Shuffle", self.settings.shuffle).clicked() {
+                        self.settings.shuffle = !self.settings.shuffle;
+                        self.settings.save();
+                        if self.settings.shuffle {
+                            let ids: Vec<i64> = tracks.iter().map(|t| t.id).collect();
+                            self.player.play_tracks(ids, 0, &self.settings);
+                        }
                     }
                 }
                 if let Some(pid) = playlist_id {
@@ -1132,7 +1201,7 @@ impl BeatsApp {
                             self.downloader.enqueue_many(tracks, &self.settings);
                             self.toast("Queued playlist for offline download");
                         }
-                        if ui.small_button("Export M3U").clicked() {
+                        if chip_button(ui, "Export M3U", false).clicked() {
                             if let Some(dest) = rfd::FileDialog::new()
                                 .set_file_name(format!("{}.m3u8", pl.name))
                                 .save_file()
@@ -1143,7 +1212,7 @@ impl BeatsApp {
                                 }
                             }
                         }
-                        if ui.small_button("Delete").clicked() {
+                        if chip_button(ui, "Delete", false).clicked() {
                             self.lib.delete_playlist(pid);
                             self.refresh_caches();
                             self.navigate(Page::Home);
@@ -1158,24 +1227,21 @@ impl BeatsApp {
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.track_filter)
-                    .desired_width(240.0)
+                    .desired_width(260.0)
                     .hint_text("Filter tracks…"),
             );
             if matches!(self.page, Page::Songs) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     for (key, lbl) in [
-                        ("artist", "Artist"),
-                        ("title", "Title"),
-                        ("album", "Album"),
-                        ("added", "Added"),
-                        ("plays", "Plays"),
                         ("year", "Year"),
+                        ("plays", "Plays"),
+                        ("added", "Added"),
+                        ("album", "Album"),
+                        ("title", "Title"),
+                        ("artist", "Artist"),
                     ] {
                         let active = self.sort_order == key;
-                        if ui
-                            .selectable_label(active, RichText::new(lbl).small())
-                            .clicked()
-                        {
+                        if chip_button(ui, lbl, active).clicked() {
                             self.sort_order = key.into();
                             self.refresh_page_data();
                         }
@@ -1211,23 +1277,38 @@ impl BeatsApp {
 
         ScrollArea::vertical()
             .auto_shrink([false, false])
-            .show_rows(ui, 40.0, filtered.len(), |ui, range| {
+            .show_rows(ui, 52.0, filtered.len(), |ui, range| {
                 for row_i in range {
                     let t = filtered[row_i];
                     let is_cur = cur_id == Some(t.id);
-                    let row_bg = if is_cur { SURFACE_HOVER } else { BG_BLACK };
+                    let (row_bg, row_stroke) = if is_cur {
+                        (SURFACE_ACTIVE, Stroke::new(1.0_f32, BORDER_HAIRLINE))
+                    } else {
+                        (SURFACE_CARD, Stroke::NONE)
+                    };
                     let resp = egui::Frame::none()
                         .fill(row_bg)
-                        .rounding(Rounding::same(6.0))
+                        .stroke(row_stroke)
+                        .rounding(Rounding::same(10.0))
                         .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(if is_cur { "●".to_string() } else { format!("{:02}", row_i + 1) })
-                                        .monospace()
-                                        .small()
-                                        .color(if is_cur { ACCENT_RED } else { TEXT_MUTED }),
-                                );
+                                // Index or solid red playing dot
+                                if is_cur {
+                                    paint_red_dot(ui, 4.0);
+                                } else {
+                                    ui.label(
+                                        RichText::new(format!("{:02}", row_i + 1))
+                                            .monospace()
+                                            .small()
+                                            .color(TEXT_MUTED),
+                                    );
+                                }
+                                // Cover art thumbnail for EVERY track row
+                                let tex = self.art.get(t, &self.settings.folder_art_names);
+                                if paint_cover_thumb(ui, 38.0, tex, 8.0).clicked() {
+                                    play_idx = Some(row_i);
+                                }
                                 ui.add_space(6.0);
                                 ui.vertical(|ui| {
                                     ui.label(
@@ -1352,7 +1433,7 @@ impl BeatsApp {
         let stats = self.lib.stats();
         ui.horizontal(|ui| {
             ui.label(RichText::new("BEATS").monospace().size(28.0).strong().color(ACCENT_WHITE));
-            ui.label(RichText::new("●").size(16.0).color(ACCENT_RED));
+            paint_red_dot(ui, 5.5);
         });
         ui.label(RichText::new(APP_TAGLINE).color(TEXT_SECONDARY));
         ui.add_space(14.0);
@@ -1400,8 +1481,8 @@ impl BeatsApp {
             }
         });
 
-        ui.add_space(14.0);
-        // Quick Mixes
+        ui.add_space(16.0);
+        // Quick Mixes (highlights whichever mix is clicked!)
         ui.label(RichText::new("QUICK MIXES").monospace().small().color(TEXT_SECONDARY));
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
@@ -1412,30 +1493,64 @@ impl BeatsApp {
                 ("Lossless Only", "lossless"),
                 ("Hi-Res Only", "hires"),
             ] {
-                if pill_button(ui, lbl, kind == "discovery").clicked() {
+                let is_active = self.active_quick_mix.as_deref() == Some(kind);
+                if pill_button(ui, lbl, is_active).clicked() {
+                    self.active_quick_mix = Some(kind.into());
                     let tracks = self.lib.smart_tracks(kind);
                     let ids: Vec<i64> = tracks.into_iter().map(|t| t.id).collect();
-                    self.player.play_tracks(ids, 0, &self.settings);
+                    if ids.is_empty() {
+                        self.toast(format!("No tracks in {lbl}"));
+                    } else {
+                        self.player.play_tracks(ids, 0, &self.settings);
+                    }
                 }
             }
         });
 
-        ui.add_space(16.0);
-        // Recently played list
+        ui.add_space(18.0);
+        // Recently played list WITH cover artwork thumbnails
         let recent = self.lib.smart_tracks("recent_played");
         if !recent.is_empty() {
             ui.label(RichText::new("RECENTLY PLAYED").monospace().small().color(TEXT_SECONDARY));
-            ui.add_space(6.0);
-            for (i, t) in recent.iter().take(8).enumerate() {
-                ui.horizontal(|ui| {
-                    if ui.small_button("▶").clicked() {
-                        let ids: Vec<i64> = recent.iter().map(|x| x.id).collect();
-                        self.player.play_tracks(ids, i, &self.settings);
-                    }
-                    ui.label(RichText::new(&t.title).strong().color(TEXT_PRIMARY));
-                    ui.label(RichText::new(&t.artist).small().color(TEXT_SECONDARY));
-                });
-            }
+            ui.add_space(8.0);
+            let cur_id = self.player.current.as_ref().map(|t| t.id);
+            ScrollArea::vertical().show(ui, |ui| {
+                for (i, t) in recent.iter().take(12).enumerate() {
+                    let is_cur = cur_id == Some(t.id);
+                    let bg = if is_cur { SURFACE_ACTIVE } else { SURFACE_CARD };
+                    egui::Frame::none()
+                        .fill(bg)
+                        .rounding(Rounding::same(10.0))
+                        .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let tex = self.art.get(t, &self.settings.folder_art_names);
+                                if paint_cover_thumb(ui, 38.0, tex, 8.0).clicked() {
+                                    let ids: Vec<i64> = recent.iter().map(|x| x.id).collect();
+                                    self.player.play_tracks(ids, i, &self.settings);
+                                }
+                                ui.add_space(6.0);
+                                let resp = ui
+                                    .vertical(|ui| {
+                                        ui.label(RichText::new(&t.title).strong().color(TEXT_PRIMARY));
+                                        ui.label(RichText::new(&t.artist).small().color(TEXT_SECONDARY));
+                                    })
+                                    .response;
+                                if resp.interact(Sense::click()).clicked() {
+                                    let ids: Vec<i64> = recent.iter().map(|x| x.id).collect();
+                                    self.player.play_tracks(ids, i, &self.settings);
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(RichText::new(fmt_time(t.duration)).monospace().small().color(TEXT_MUTED));
+                                    if is_cur {
+                                        paint_red_dot(ui, 3.5);
+                                    }
+                                });
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
+            });
         }
     }
 
@@ -1449,16 +1564,20 @@ impl BeatsApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 for (k, lbl) in VISUALIZER_STYLES {
                     let act = self.settings.visualizer_style == *k;
-                    if ui.selectable_label(act, RichText::new(*lbl).small()).clicked() {
+                    if chip_button(ui, lbl, act).clicked() {
                         self.settings.visualizer_style = (*k).into();
                         self.settings.save();
                     }
                 }
-                if ui.small_button(if self.settings.np_lyrics { "Lyrics ●" } else { "Lyrics" }).clicked() {
+                if chip_button(ui, "Visualizer", self.settings.np_visualizer).clicked() {
+                    self.settings.np_visualizer = !self.settings.np_visualizer;
+                    self.settings.save();
+                }
+                if chip_button(ui, "Lyrics", self.settings.np_lyrics).clicked() {
                     self.settings.np_lyrics = !self.settings.np_lyrics;
                     self.settings.save();
                 }
-                if ui.small_button(if self.settings.np_analyzer { "Analyzer ●" } else { "Analyzer" }).clicked() {
+                if chip_button(ui, "Analyzer", self.settings.np_analyzer).clicked() {
                     self.settings.np_analyzer = !self.settings.np_analyzer;
                     self.settings.save();
                 }
@@ -1466,50 +1585,66 @@ impl BeatsApp {
         });
         ui.add_space(10.0);
 
+        let viz_reserve = if self.settings.np_visualizer { 108.0 } else { 0.0 };
+        let content_h = (ui.available_height() - viz_reserve).max(180.0);
         let cols_n = if self.settings.np_lyrics { 2 } else { 1 };
         let mut open_lyr_search = false;
         let mut seek_from_lyr = None;
 
-        ui.columns(cols_n, |cols| {
-            cols[0].vertical_centered(|ui| {
-                let tex = cur
-                    .as_ref()
-                    .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
-                paint_vinyl_hero(ui, 260.0, tex, playing, ui.input(|i| i.time));
-                ui.add_space(12.0);
-                let title = cur.as_ref().map(|t| t.title.as_str()).unwrap_or("Nothing playing");
-                let artist = cur.as_ref().map(|t| t.artist.as_str()).unwrap_or("");
-                let album = cur.as_ref().map(|t| t.album.as_str()).unwrap_or("");
-                ui.label(RichText::new(title).size(22.0).strong().color(ACCENT_WHITE));
-                ui.label(RichText::new(format!("{artist} · {album}")).color(TEXT_SECONDARY));
-                ui.add_space(12.0);
-                if self.settings.np_analyzer {
-                    show_analyzer_card(
-                        ui,
-                        &self.player.engine.analyzer,
-                        &self.fft,
-                        &self.player.engine.format,
-                        cur.as_ref(),
-                    );
-                }
-            });
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), content_h),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ui.columns(cols_n, |cols| {
+                    ScrollArea::vertical()
+                        .id_salt("np_left_scroll")
+                        .max_height(content_h)
+                        .show(&mut cols[0], |ui| {
+                            ui.vertical_centered(|ui| {
+                                let tex = cur
+                                    .as_ref()
+                                    .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
+                                let hero_sz = if self.settings.np_analyzer { 210.0 } else { 260.0 };
+                                paint_vinyl_hero(ui, hero_sz, tex, playing, ui.input(|i| i.time));
+                                ui.add_space(10.0);
+                                let title = cur.as_ref().map(|t| t.title.as_str()).unwrap_or("Nothing playing");
+                                let artist = cur.as_ref().map(|t| t.artist.as_str()).unwrap_or("");
+                                let album = cur.as_ref().map(|t| t.album.as_str()).unwrap_or("");
+                                ui.label(RichText::new(title).size(20.0).strong().color(ACCENT_WHITE));
+                                ui.label(RichText::new(format!("{artist} · {album}")).color(TEXT_SECONDARY));
+                                ui.add_space(10.0);
+                                if self.settings.np_analyzer {
+                                    show_analyzer_card(
+                                        ui,
+                                        &self.player.engine.analyzer,
+                                        &self.fft,
+                                        &self.player.engine.format,
+                                        cur.as_ref(),
+                                    );
+                                }
+                            });
+                        });
 
-            if self.settings.np_lyrics && cols.len() > 1 {
-                seek_from_lyr = show_lyrics_view(
-                    &mut cols[1],
-                    &self.current_lyrics,
-                    self.lyrics_loading,
-                    pos,
-                    self.settings.lyrics_offset,
-                    self.settings.lyrics_size,
-                    self.settings.lyrics_align == "center",
-                    &mut open_lyr_search,
-                );
-            }
-        });
+                    if self.settings.np_lyrics && cols.len() > 1 {
+                        cols[1].allocate_ui(vec2(cols[1].available_width(), content_h), |ui| {
+                            seek_from_lyr = show_lyrics_view(
+                                ui,
+                                &self.current_lyrics,
+                                self.lyrics_loading,
+                                pos,
+                                self.settings.lyrics_offset,
+                                self.settings.lyrics_size,
+                                self.settings.lyrics_align == "center",
+                                &mut open_lyr_search,
+                            );
+                        });
+                    }
+                });
+            },
+        );
 
         if let Some(sec) = seek_from_lyr {
-            self.player.seek(sec);
+            self.player.seek(sec, &self.settings);
         }
         if open_lyr_search {
             if let Some(t) = cur {
@@ -1518,13 +1653,13 @@ impl BeatsApp {
         }
 
         if self.settings.np_visualizer {
-            ui.add_space(12.0);
+            ui.add_space(10.0);
             self.viz.paint(
                 ui,
                 &self.player.engine.analyzer,
                 &self.settings.visualizer_style,
                 self.settings.visualizer_bands,
-                92.0,
+                94.0,
                 playing,
             );
         }
@@ -1611,11 +1746,11 @@ impl BeatsApp {
         ScrollArea::vertical().show(ui, |ui| {
             for item in &results {
                 ui.horizontal(|ui| {
-                    if ui.small_button("▶").clicked() {
+                    if chip_button(ui, "▶", false).clicked() {
                         let ids = self.upsert_stream_items(std::slice::from_ref(item));
                         self.player.play_tracks(ids, 0, &self.settings);
                     }
-                    if ui.small_button("↓").on_hover_text("Download offline").clicked() {
+                    if chip_button(ui, "↓", false).on_hover_text("Download offline").clicked() {
                         let ids = self.upsert_stream_items(std::slice::from_ref(item));
                         if let Some(&id) = ids.first() {
                             if let Some(t) = self.lib.get_track(id) {
@@ -1666,46 +1801,50 @@ impl BeatsApp {
                         .selected_text(cur_dev)
                         .width(340.0)
                         .show_ui(ui, |ui| {
-                            if ui.selectable_label(self.settings.output_device.is_none(), "System Default").clicked() {
+                            if chip_button(ui, "System Default", self.settings.output_device.is_none()).clicked() {
                                 self.settings.output_device = None;
                                 self.player.engine.set_device(None);
                                 changed = true;
                             }
                             for dev in &self.output_devices {
                                 let sel = self.settings.output_device.as_deref() == Some(dev.as_str());
-                                if ui.selectable_label(sel, dev).clicked() {
+                                if chip_button(ui, dev, sel).clicked() {
                                     self.settings.output_device = Some(dev.clone());
                                     self.player.engine.set_device(Some(dev.clone()));
                                     changed = true;
                                 }
                             }
                         });
-                    ui.add_space(8.0);
+                    ui.add_space(10.0);
                     changed |= ui.checkbox(&mut self.settings.gapless, "Gapless playback").changed();
                     ui.horizontal(|ui| {
-                        ui.label("Crossfade (s)");
-                        changed |= ui.add(egui::Slider::new(&mut self.settings.crossfade, 0.0..=12.0)).changed();
+                        ui.label("Crossfade");
+                        changed |= beats_slider(ui, &mut self.settings.crossfade, 0.0..=12.0, 220.0).changed();
+                        ui.label(RichText::new(format!("{:.1} s", self.settings.crossfade)).monospace().small().color(TEXT_SECONDARY));
                     });
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.label("Loudness leveling");
                         for (k, lbl) in [("off", "Off"), ("rg_track", "RG Track"), ("rg_album", "RG Album"), ("smart", "Smart LUFS")] {
-                            if ui.selectable_label(self.settings.leveling == k, lbl).clicked() {
+                            if chip_button(ui, lbl, self.settings.leveling == k).clicked() {
                                 self.settings.leveling = k.into();
                                 changed = true;
                             }
                         }
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     changed |= ui.checkbox(&mut self.settings.limiter, "Soft limiter (prevent clipping)").changed();
                     changed |= ui.checkbox(&mut self.settings.mono, "Downmix to Mono").changed();
                     changed |= ui.checkbox(&mut self.settings.swap_channels, "Swap L / R channels").changed();
                     ui.horizontal(|ui| {
                         ui.label("Stereo width");
-                        changed |= ui.add(egui::Slider::new(&mut self.settings.stereo_width, 0.0..=2.0)).changed();
+                        changed |= beats_slider(ui, &mut self.settings.stereo_width, 0.0..=2.0, 220.0).changed();
+                        ui.label(RichText::new(format!("{:.0}%", self.settings.stereo_width * 100.0)).monospace().small().color(TEXT_SECONDARY));
                     });
                     ui.horizontal(|ui| {
                         ui.label("Balance");
-                        changed |= ui.add(egui::Slider::new(&mut self.settings.balance, -1.0..=1.0)).changed();
+                        changed |= beats_slider(ui, &mut self.settings.balance, -1.0..=1.0, 220.0).changed();
+                        ui.label(RichText::new(format!("{:+.2}", self.settings.balance)).monospace().small().color(TEXT_SECONDARY));
                     });
                 });
             }
@@ -1714,7 +1853,7 @@ impl BeatsApp {
                     ui.horizontal(|ui| {
                         changed |= ui.checkbox(&mut self.settings.eq_enabled, "Enable 10-Band Parametric EQ").changed();
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Reset Flat").clicked() {
+                            if chip_button(ui, "Reset Flat", false).clicked() {
                                 self.settings.eq_gains = [0.0; 10];
                                 self.settings.eq_preamp = 0.0;
                                 self.settings.bass_boost = 0.0;
@@ -1729,7 +1868,7 @@ impl BeatsApp {
 
                     ui.horizontal_wrapped(|ui| {
                         for &(name, gains) in EQ_PRESETS {
-                            if ui.selectable_label(self.settings.eq_preset == name, name).clicked() {
+                            if chip_button(ui, name, self.settings.eq_preset == name).clicked() {
                                 self.settings.eq_preset = name.into();
                                 self.settings.eq_gains = gains;
                                 self.settings.eq_enabled = true;
@@ -1737,29 +1876,26 @@ impl BeatsApp {
                             }
                         }
                     });
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
 
                     ui.columns(10, |cols| {
                         for i in 0..10 {
                             cols[i].vertical_centered(|ui| {
                                 ui.label(RichText::new(format!("{:+.0}", self.settings.eq_gains[i])).monospace().small().color(TEXT_SECONDARY));
-                                changed |= ui
-                                    .add(
-                                        egui::Slider::new(&mut self.settings.eq_gains[i], -12.0..=12.0)
-                                            .vertical()
-                                            .show_value(false),
-                                    )
-                                    .changed();
+                                changed |= beats_vslider(ui, &mut self.settings.eq_gains[i], -12.0..=12.0, 140.0).changed();
                                 ui.label(RichText::new(EQ_LABELS[i]).monospace().small().color(TEXT_PRIMARY));
                             });
                         }
                     });
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        ui.label("Preamp (dB)");
-                        changed |= ui.add(egui::Slider::new(&mut self.settings.eq_preamp, -12.0..=12.0)).changed();
-                        ui.label("Bass Boost (dB)");
-                        changed |= ui.add(egui::Slider::new(&mut self.settings.bass_boost, 0.0..=12.0)).changed();
+                        ui.label("Preamp");
+                        changed |= beats_slider(ui, &mut self.settings.eq_preamp, -12.0..=12.0, 170.0).changed();
+                        ui.label(RichText::new(format!("{:+.1} dB", self.settings.eq_preamp)).monospace().small().color(TEXT_SECONDARY));
+                        ui.add_space(16.0);
+                        ui.label("Bass Boost");
+                        changed |= beats_slider(ui, &mut self.settings.bass_boost, 0.0..=12.0, 170.0).changed();
+                        ui.label(RichText::new(format!("{:+.1} dB", self.settings.bass_boost)).monospace().small().color(TEXT_SECONDARY));
                     });
                 });
             }
@@ -1771,8 +1907,7 @@ impl BeatsApp {
                         changed = true;
                     }
                     changed |= ui.checkbox(&mut self.settings.resume_session, "Resume playback queue on startup").changed();
-                    changed |= ui.checkbox(&mut self.settings.sidebar_compact, "Compact sidebar").changed();
-                    ui.add_space(8.0);
+                    ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if pill_button(ui, "Rescan All Folders", true).clicked() {
                             self.scanner.scan_all();
@@ -1787,24 +1922,28 @@ impl BeatsApp {
             SettingsTab::Lyrics => {
                 card_frame().show(ui, |ui| {
                     changed |= ui.checkbox(&mut self.settings.online_lyrics, "Auto-fetch lyrics online (LRCLIB)").changed();
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label("Font size");
-                        changed |= ui.add(egui::Slider::new(&mut self.settings.lyrics_size, 16.0..=38.0)).changed();
+                        changed |= beats_slider(ui, &mut self.settings.lyrics_size, 16.0..=38.0, 220.0).changed();
+                        ui.label(RichText::new(format!("{:.0} px", self.settings.lyrics_size)).monospace().small().color(TEXT_SECONDARY));
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Sync offset (s)");
-                        changed |= ui.add(egui::Slider::new(&mut self.settings.lyrics_offset, -5.0..=5.0)).changed();
+                        ui.label("Sync offset");
+                        changed |= beats_slider(ui, &mut self.settings.lyrics_offset, -5.0..=5.0, 220.0).changed();
+                        ui.label(RichText::new(format!("{:+.1} s", self.settings.lyrics_offset)).monospace().small().color(TEXT_SECONDARY));
                     });
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label("Save mode:");
                         for (k, lbl) in [("lrc", ".lrc Sidecar"), ("embed", "Embed in File"), ("cache", "Cache Only")] {
-                            if ui.selectable_label(self.settings.lyrics_batch_mode == k, lbl).clicked() {
+                            if chip_button(ui, lbl, self.settings.lyrics_batch_mode == k).clicked() {
                                 self.settings.lyrics_batch_mode = k.into();
                                 changed = true;
                             }
                         }
                     });
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                     if let Some((done, total, found, ref cur)) = self.batch_progress {
                         ui.label(RichText::new(format!("Fetching {done}/{total} ({found} found) — {cur}")).small().color(TEXT_SECONDARY));
                         if pill_button(ui, "Cancel Batch Fetch", false).clicked() {
@@ -1847,21 +1986,23 @@ impl BeatsApp {
                     ui.horizontal(|ui| {
                         ui.label("Download format:");
                         for fmt in ["m4a", "mp3", "opus", "flac", "native"] {
-                            if ui.selectable_label(self.settings.download_format == fmt, fmt.to_uppercase()).clicked() {
+                            if chip_button(ui, &fmt.to_uppercase(), self.settings.download_format == fmt).clicked() {
                                 self.settings.download_format = fmt.into();
                                 changed = true;
                             }
                         }
                     });
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.label("Browser cookies:");
                         for ck in ["none", "chrome", "edge", "firefox", "brave"] {
-                            if ui.selectable_label(self.settings.ytdlp_cookies == ck, ck).clicked() {
+                            if chip_button(ui, ck, self.settings.ytdlp_cookies == ck).clicked() {
                                 self.settings.ytdlp_cookies = ck.into();
                                 changed = true;
                             }
                         }
                     });
+                    ui.add_space(6.0);
                     changed |= ui.checkbox(&mut self.settings.playlist_autodownload, "Auto-download new tracks on playlist sync").changed();
                     ui.add_space(8.0);
                     ui.label(RichText::new("OPTIONAL SPOTIFY API (FOR PLAYLISTS > 100 TRACKS)").monospace().small().color(TEXT_MUTED));
@@ -1941,13 +2082,15 @@ impl eframe::App for BeatsApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         if !self.dwm_applied {
             apply_dark_rounded_frame();
+            self.platform.attach_taskbar_controls();
             self.dwm_applied = true;
         }
+        self.platform
+            .set_taskbar_playing(self.player.engine.state == PlaybackState::Playing);
 
         self.poll_background(ctx);
         self.handle_shortcuts(ctx);
 
-        // Request smooth repaint while playing for visualizer & progress bar
         if self.player.engine.state == PlaybackState::Playing || self.scanner.is_running() {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
@@ -1968,13 +2111,14 @@ impl eframe::App for BeatsApp {
             ctx,
             &mut self.compact_mode,
             &mut self.compact_pinned,
+            &mut self.seek_drag,
             &mut self.player,
             &mut self.settings,
             &mut self.art,
             &mut self.viz,
         );
 
-        // Main window chrome
+        // Main floating curved panels on pure AMOLED #000000
         if !self.fullscreen_np {
             self.show_titlebar(ctx);
             self.show_sidebar(ctx);
@@ -1985,172 +2129,215 @@ impl eframe::App for BeatsApp {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(20.0))
+            .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin {
+                left: if self.fullscreen_np { 8.0 } else { 4.0 },
+                right: if self.show_queue && !self.fullscreen_np { 4.0 } else { 8.0 },
+                top: 4.0,
+                bottom: 4.0,
+            }))
             .show(ctx, |ui| {
-                let page = self.page.clone();
-                match page {
-                    Page::Home => self.show_home(ui),
-                    Page::Songs => {
-                        let list = self.track_cache.clone();
-                        self.show_track_table(ui, ctx, "Songs", &format!("{} tracks", list.len()), &list, None);
-                    }
-                    Page::Albums => {
-                        ui.label(RichText::new("Albums").size(24.0).strong().color(ACCENT_WHITE));
-                        ui.add_space(10.0);
-                        let albums = self.albums_cache.clone();
-                        let mut open_album = None;
-                        ScrollArea::vertical().show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                for a in &albums {
-                                    card_frame().show(ui, |ui| {
-                                        ui.set_width(170.0);
-                                        ui.label(RichText::new(&a.album).strong().color(TEXT_PRIMARY));
-                                        ui.label(RichText::new(&a.album_artist).small().color(TEXT_SECONDARY));
-                                        ui.label(RichText::new(format!("{} tracks", a.track_count)).monospace().small().color(TEXT_MUTED));
-                                        if ui.small_button("Open").clicked() {
+                panel_frame(20.0, 18.0).show(ui, |ui| {
+                    let page = self.page.clone();
+                    match page {
+                        Page::Home => self.show_home(ui),
+                        Page::Songs => {
+                            let list = self.track_cache.clone();
+                            self.show_track_table(ui, ctx, "Songs", &format!("{} tracks", list.len()), &list, None);
+                        }
+                        Page::Albums => {
+                            ui.label(RichText::new("Albums").size(24.0).strong().color(ACCENT_WHITE));
+                            ui.add_space(12.0);
+                            let albums = self.albums_cache.clone();
+                            let mut open_album = None;
+                            ScrollArea::vertical().show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(14.0, 14.0);
+                                    for a in &albums {
+                                        let sample = self.lib.get_track(a.sample_track_id);
+                                        let tex = sample
+                                            .as_ref()
+                                            .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
+                                        let card_resp = card_frame()
+                                            .show(ui, |ui| {
+                                                ui.set_min_size(vec2(176.0, 232.0));
+                                                ui.set_max_size(vec2(176.0, 232.0));
+                                                ui.vertical(|ui| {
+                                                    if paint_cover_thumb(ui, 168.0, tex, 12.0).clicked() {
+                                                        open_album = Some((a.album.clone(), a.album_artist.clone()));
+                                                    }
+                                                    ui.add_space(8.0);
+                                                    ui.add(egui::Label::new(RichText::new(&a.album).strong().color(TEXT_PRIMARY)).truncate());
+                                                    ui.add(egui::Label::new(RichText::new(&a.album_artist).small().color(TEXT_SECONDARY)).truncate());
+                                                    ui.label(
+                                                        RichText::new(format!("{} track{}", a.track_count, if a.track_count == 1 { "" } else { "s" }))
+                                                            .monospace()
+                                                            .small()
+                                                            .color(TEXT_MUTED),
+                                                    );
+                                                });
+                                            })
+                                            .response
+                                            .interact(Sense::click());
+                                        if card_resp.clicked() {
                                             open_album = Some((a.album.clone(), a.album_artist.clone()));
                                         }
-                                    });
-                                }
-                            });
-                        });
-                        if let Some((album, album_artist)) = open_album {
-                            self.navigate(Page::AlbumDetail { album, album_artist });
-                        }
-                    }
-                    Page::AlbumDetail { album, album_artist } => {
-                        let list = self.track_cache.clone();
-                        self.show_track_table(ui, ctx, &album, &album_artist, &list, None);
-                    }
-                    Page::Artists => {
-                        ui.label(RichText::new("Artists").size(24.0).strong().color(ACCENT_WHITE));
-                        ui.add_space(10.0);
-                        let artists = self.artists_cache.clone();
-                        let mut open_artist = None;
-                        ScrollArea::vertical().show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                for a in &artists {
-                                    card_frame().show(ui, |ui| {
-                                        ui.set_width(170.0);
-                                        ui.label(RichText::new(&a.name).strong().color(TEXT_PRIMARY));
-                                        ui.label(
-                                            RichText::new(format!("{} albums · {} tracks", a.album_count, a.track_count))
-                                                .small()
-                                                .color(TEXT_SECONDARY),
-                                        );
-                                        if ui.small_button("Open").clicked() {
-                                            open_artist = Some(a.name.clone());
-                                        }
-                                    });
-                                }
-                            });
-                        });
-                        if let Some(name) = open_artist {
-                            self.navigate(Page::ArtistDetail { name });
-                        }
-                    }
-                    Page::ArtistDetail { name } => {
-                        let list = self.track_cache.clone();
-                        self.show_track_table(ui, ctx, &name, &format!("{} tracks", list.len()), &list, None);
-                    }
-                    Page::Genres => {
-                        ui.label(RichText::new("Genres").size(24.0).strong().color(ACCENT_WHITE));
-                        ui.add_space(10.0);
-                        let genres = self.genres_cache.clone();
-                        let mut open_g = None;
-                        ui.horizontal_wrapped(|ui| {
-                            for g in &genres {
-                                if pill_button(ui, &format!("{} ({})", g.name, g.track_count), false).clicked() {
-                                    open_g = Some(g.name.clone());
-                                }
-                            }
-                        });
-                        if let Some(name) = open_g {
-                            self.navigate(Page::GenreDetail { name });
-                        }
-                    }
-                    Page::GenreDetail { name } => {
-                        let list = self.track_cache.clone();
-                        self.show_track_table(ui, ctx, &name, &format!("{} tracks", list.len()), &list, None);
-                    }
-                    Page::Folders => {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Music Folders").size(24.0).strong().color(ACCENT_WHITE));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if pill_button(ui, "+ Add Folder", true).clicked() {
-                                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                        self.lib.add_folder(&dir.to_string_lossy());
-                                        self.scanner.refresh_watch(self.settings.watch_folders);
-                                        self.scanner.scan_all();
                                     }
-                                }
-                                if pill_button(ui, "Rescan All", false).clicked() {
-                                    self.scanner.scan_all();
-                                }
-                            });
-                        });
-                        ui.add_space(12.0);
-                        for (path, cnt) in self.lib.list_folders() {
-                            card_frame().show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.label(RichText::new(&path).strong().color(TEXT_PRIMARY));
-                                        ui.label(RichText::new(format!("{cnt} tracks")).small().color(TEXT_SECONDARY));
-                                    });
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui.small_button("Remove").clicked() {
-                                            self.lib.remove_folder(&path);
-                                            self.scanner.refresh_watch(self.settings.watch_folders);
-                                            self.refresh_caches();
-                                        }
-                                    });
                                 });
                             });
-                            ui.add_space(6.0);
+                            if let Some((album, album_artist)) = open_album {
+                                self.navigate(Page::AlbumDetail { album, album_artist });
+                            }
                         }
+                        Page::AlbumDetail { album, album_artist } => {
+                            let list = self.track_cache.clone();
+                            self.show_track_table(ui, ctx, &album, &album_artist, &list, None);
+                        }
+                        Page::Artists => {
+                            ui.label(RichText::new("Artists").size(24.0).strong().color(ACCENT_WHITE));
+                            ui.add_space(12.0);
+                            let artists = self.artists_cache.clone();
+                            let mut open_artist = None;
+                            ScrollArea::vertical().show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(14.0, 14.0);
+                                    for a in &artists {
+                                        let sample = self.lib.get_track(a.sample_track_id);
+                                        let tex = sample
+                                            .as_ref()
+                                            .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
+                                        let card_resp = card_frame()
+                                            .show(ui, |ui| {
+                                                ui.set_min_size(vec2(176.0, 224.0));
+                                                ui.set_max_size(vec2(176.0, 224.0));
+                                                ui.vertical_centered(|ui| {
+                                                    if paint_cover_thumb(ui, 148.0, tex, 74.0).clicked() {
+                                                        open_artist = Some(a.name.clone());
+                                                    }
+                                                    ui.add_space(10.0);
+                                                    ui.add(egui::Label::new(RichText::new(&a.name).strong().color(TEXT_PRIMARY)).truncate());
+                                                    ui.label(
+                                                        RichText::new(format!("{} albums · {} tracks", a.album_count, a.track_count))
+                                                            .monospace()
+                                                            .small()
+                                                            .color(TEXT_SECONDARY),
+                                                    );
+                                                });
+                                            })
+                                            .response
+                                            .interact(Sense::click());
+                                        if card_resp.clicked() {
+                                            open_artist = Some(a.name.clone());
+                                        }
+                                    }
+                                });
+                            });
+                            if let Some(name) = open_artist {
+                                self.navigate(Page::ArtistDetail { name });
+                            }
+                        }
+                        Page::ArtistDetail { name } => {
+                            let list = self.track_cache.clone();
+                            self.show_track_table(ui, ctx, &name, &format!("{} tracks", list.len()), &list, None);
+                        }
+                        Page::Genres => {
+                            ui.label(RichText::new("Genres").size(24.0).strong().color(ACCENT_WHITE));
+                            ui.add_space(10.0);
+                            let genres = self.genres_cache.clone();
+                            let mut open_g = None;
+                            ui.horizontal_wrapped(|ui| {
+                                for g in &genres {
+                                    if pill_button(ui, &format!("{} ({})", g.name, g.track_count), false).clicked() {
+                                        open_g = Some(g.name.clone());
+                                    }
+                                }
+                            });
+                            if let Some(name) = open_g {
+                                self.navigate(Page::GenreDetail { name });
+                            }
+                        }
+                        Page::GenreDetail { name } => {
+                            let list = self.track_cache.clone();
+                            self.show_track_table(ui, ctx, &name, &format!("{} tracks", list.len()), &list, None);
+                        }
+                        Page::Folders => {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Music Folders").size(24.0).strong().color(ACCENT_WHITE));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if pill_button(ui, "+ Add Folder", true).clicked() {
+                                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                            self.lib.add_folder(&dir.to_string_lossy());
+                                            self.scanner.refresh_watch(self.settings.watch_folders);
+                                            self.scanner.scan_all();
+                                        }
+                                    }
+                                    if pill_button(ui, "Rescan All", false).clicked() {
+                                        self.scanner.scan_all();
+                                    }
+                                });
+                            });
+                            ui.add_space(12.0);
+                            for (path, cnt) in self.lib.list_folders() {
+                                card_frame().show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(RichText::new(&path).strong().color(TEXT_PRIMARY));
+                                            ui.label(RichText::new(format!("{cnt} tracks")).small().color(TEXT_SECONDARY));
+                                        });
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if chip_button(ui, "Remove", false).clicked() {
+                                                self.lib.remove_folder(&path);
+                                                self.scanner.refresh_watch(self.settings.watch_folders);
+                                                self.refresh_caches();
+                                            }
+                                        });
+                                    });
+                                });
+                                ui.add_space(6.0);
+                            }
+                        }
+                        Page::Smart(kind) => {
+                            let list = self.track_cache.clone();
+                            let heading = match kind.as_str() {
+                                "recent_played" => "Recently Played",
+                                "most_played" => "Most Played",
+                                "recent_added" => "Recently Added",
+                                "favorites" => "Favorites",
+                                "never_played" => "Never Played",
+                                "discovery" => "Random Discovery",
+                                "lossless" => "Lossless",
+                                "hires" => "Hi-Res Audio",
+                                _ => "Smart List",
+                            };
+                            self.show_track_table(ui, ctx, heading, &format!("{} tracks", list.len()), &list, None);
+                        }
+                        Page::Playlist(pid) => {
+                            let list = self.track_cache.clone();
+                            let name = self
+                                .playlists_cache
+                                .iter()
+                                .find(|p| p.id == pid)
+                                .map(|p| p.name.clone())
+                                .unwrap_or_else(|| "Playlist".into());
+                            self.show_track_table(ui, ctx, &name, &format!("{} tracks", list.len()), &list, Some(pid));
+                        }
+                        Page::Search => {
+                            let list = self.track_cache.clone();
+                            let sub = format!("Results for '{}'", self.global_search.trim());
+                            self.show_track_table(ui, ctx, "Search", &sub, &list, None);
+                        }
+                        Page::Stream { service } => self.show_stream_page(ui, &service),
+                        Page::NowPlaying => self.show_now_playing(ui),
+                        Page::Settings(tab) => self.show_settings(ui, tab),
+                        Page::About => self.show_about(ui),
                     }
-                    Page::Smart(kind) => {
-                        let list = self.track_cache.clone();
-                        let heading = match kind.as_str() {
-                            "recent_played" => "Recently Played",
-                            "most_played" => "Most Played",
-                            "recent_added" => "Recently Added",
-                            "favorites" => "Favorites",
-                            "never_played" => "Never Played",
-                            "discovery" => "Random Discovery",
-                            "lossless" => "Lossless",
-                            "hires" => "Hi-Res Audio",
-                            _ => "Smart List",
-                        };
-                        self.show_track_table(ui, ctx, heading, &format!("{} tracks", list.len()), &list, None);
-                    }
-                    Page::Playlist(pid) => {
-                        let list = self.track_cache.clone();
-                        let name = self
-                            .playlists_cache
-                            .iter()
-                            .find(|p| p.id == pid)
-                            .map(|p| p.name.clone())
-                            .unwrap_or_else(|| "Playlist".into());
-                        self.show_track_table(ui, ctx, &name, &format!("{} tracks", list.len()), &list, Some(pid));
-                    }
-                    Page::Search => {
-                        let list = self.track_cache.clone();
-                        let sub = format!("Results for '{}'", self.global_search.trim());
-                        self.show_track_table(ui, ctx, "Search", &sub, &list, None);
-                    }
-                    Page::Stream { service } => self.show_stream_page(ui, &service),
-                    Page::NowPlaying => self.show_now_playing(ui),
-                    Page::Settings(tab) => self.show_settings(ui, tab),
-                    Page::About => self.show_about(ui),
-                }
+                });
             });
 
         // Floating toast banner
         if let Some((ref msg, until)) = self.toast {
             if Instant::now() < until {
                 egui::Area::new(egui::Id::new("beats_toast"))
-                    .anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -96.0))
+                    .anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -106.0))
                     .show(ctx, |ui| {
                         egui::Frame::none()
                             .fill(ACCENT_WHITE)

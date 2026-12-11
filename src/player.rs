@@ -187,39 +187,54 @@ impl Player {
     }
 
     pub fn toggle(&mut self, s: &Settings) {
-        if self.current.is_none() && !self.queue.is_empty() {
+        if self.queue.is_empty() {
+            return;
+        }
+        if self.current.is_none() {
             self.play_index(0, 0.0, true, s);
+        } else if self.engine.state == PlaybackState::Stopped {
+            let idx = self.index.unwrap_or(0).min(self.queue.len() - 1);
+            self.play_index(idx, 0.0, true, s);
         } else {
             self.engine.toggle();
         }
     }
 
     pub fn next(&mut self, s: &Settings) {
-        if let Some(ni) = self.peek_next_index(s) {
-            self.play_index(ni, 0.0, true, s);
-        } else {
-            self.engine.stop();
+        if self.queue.is_empty() {
+            return;
         }
+        let next_idx = match self.index {
+            Some(idx) => (idx + 1) % self.queue.len(),
+            None => 0,
+        };
+        self.play_index(next_idx, 0.0, true, s);
     }
 
     pub fn prev(&mut self, s: &Settings) {
-        if self.engine.position() > 3.0 {
+        if self.queue.is_empty() {
+            return;
+        }
+        if self.engine.state != PlaybackState::Stopped && self.engine.position() > 3.0 {
             self.engine.seek(0.0);
             return;
         }
-        if let Some(idx) = self.index {
-            if idx > 0 {
-                self.play_index(idx - 1, 0.0, true, s);
-            } else if s.repeat == "all" && !self.queue.is_empty() {
-                self.play_index(self.queue.len() - 1, 0.0, true, s);
-            } else {
-                self.engine.seek(0.0);
-            }
-        }
+        let prev_idx = match self.index {
+            Some(idx) if idx > 0 => idx - 1,
+            _ => self.queue.len() - 1,
+        };
+        self.play_index(prev_idx, 0.0, true, s);
     }
 
-    pub fn seek(&self, sec: f64) {
-        self.engine.seek(sec.max(0.0));
+    pub fn seek(&mut self, sec: f64, s: &Settings) {
+        let target = sec.max(0.0);
+        if self.engine.state == PlaybackState::Stopped {
+            if let Some(idx) = self.index {
+                self.play_index(idx, target, true, s);
+                return;
+            }
+        }
+        self.engine.seek(target);
     }
 
     pub fn seek_rel(&self, delta: f64) {
@@ -395,6 +410,15 @@ impl Player {
                             }
                             if summary.dr.is_some() {
                                 cur.dr = summary.dr;
+                            }
+                        }
+                    }
+                }
+                EngineEvent::FormatChanged(fmt) => {
+                    if fmt.duration > 0.5 {
+                        if let Some(ref mut cur) = self.current {
+                            if cur.duration <= 0.1 {
+                                cur.duration = fmt.duration;
                             }
                         }
                     }

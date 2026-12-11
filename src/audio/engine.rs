@@ -522,6 +522,9 @@ fn producer_loop(
                         g.queue.clear();
                         g.played_frames = 0;
                     }
+                    if let Ok(mut bp) = base_pos_bits.lock() {
+                        *bp = 0.0;
+                    }
                     if let Ok(mut r) = analyzer.ring.lock() {
                         r.clear();
                     }
@@ -664,6 +667,14 @@ fn producer_loop(
         }
 
         if frames.is_empty() {
+            // If there is no gapless/crossfade next track queued, wait for remaining buffer to finish playing
+            if next_dec.is_none() && !(gapless && next_src_hint.is_some()) {
+                let rem = playback_buf.lock().map(|g| g.queue.len()).unwrap_or(0);
+                if rem > 0 {
+                    thread::sleep(Duration::from_millis(12));
+                    continue;
+                }
+            }
             // Track finished! Emit loudness analysis if valid
             if let Some(finished_src) = active_src.take() {
                 if let Ok(l) = analyzer.loudness.lock() {
