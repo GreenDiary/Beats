@@ -13,12 +13,12 @@ use crate::library::streaming::{
 };
 use crate::platform::windows::{apply_dark_rounded_frame, restore_and_focus_window, set_borderless_fullscreen, trim_working_set, PlatformBridge, PlatformEvent};
 use crate::player::{Player, SleepMode};
-use crate::ui::art::ArtCache;
+use crate::ui::art::{export_smtc_cover, ArtCache};
 use crate::ui::lyrics_search::LyricsSearchState;
 use crate::ui::mini::{show_compact_viewport, CompactMode};
 use crate::ui::style::{
     apply_amoled_style, beats_slider, beats_vslider, card_frame, chip_button, close_button,
-    fmt_duration_long, fmt_time, fullscreen_icon_button, install_system_fallback_fonts, paint_nothing_wordmark, paint_red_dot, paint_red_rect, panel_frame, pill_button, play_pause_icon_button, repeat_icon_button,
+    fmt_duration_long, fmt_time, fullscreen_icon_button, install_system_fallback_fonts, nothing_nav_button, paint_nothing_text, paint_nothing_wordmark, paint_red_dot, paint_red_rect, panel_frame, pill_button, play_pause_icon_button, repeat_icon_button,
     shuffle_icon_button, transport_icon_button, window_ctrl_button, ACCENT_RED, ACCENT_WHITE,
     BG_BLACK, BORDER_HAIRLINE, SURFACE_ACTIVE, SURFACE_CARD, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY,
@@ -168,6 +168,11 @@ pub struct BeatsApp {
     bg_rx: Receiver<BgResult>,
     dwm_applied: bool,
     was_minimized: bool,
+    app_icon: Option<std::sync::Arc<egui::IconData>>,
+    smtc_cover_track_id: Option<i64>,
+    smtc_cover_url: Option<String>,
+    smtc_cover_tx: mpsc::Sender<(i64, Option<String>)>,
+    smtc_cover_rx: mpsc::Receiver<(i64, Option<String>)>,
     last_fs_scan: Instant,
 }
 
@@ -194,6 +199,12 @@ impl BeatsApp {
         let downloader = Downloader::new(lib.clone());
         let platform = PlatformBridge::new(&cc.egui_ctx, &logo_rgba, lw, lh);
         let (bg_tx, bg_rx) = mpsc::channel();
+        let (smtc_cover_tx, smtc_cover_rx) = mpsc::channel();
+        let app_icon = Some(std::sync::Arc::new(egui::IconData {
+            rgba: logo_rgba,
+            width: lw,
+            height: lh,
+        }));
 
         let mut app = Self {
             settings,
@@ -245,6 +256,11 @@ impl BeatsApp {
             bg_rx,
             dwm_applied: false,
             was_minimized: false,
+            app_icon,
+            smtc_cover_track_id: None,
+            smtc_cover_url: None,
+            smtc_cover_tx,
+            smtc_cover_rx,
             last_fs_scan: Instant::now(),
         };
         app.refresh_caches();
@@ -647,7 +663,10 @@ impl BeatsApp {
                     ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
                 }
 
-                panel_frame(14.0, 8.0).show(ui, |ui| {
+                egui::Frame::none()
+                    .fill(BG_BLACK)
+                    .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                    .show(ui, |ui| {
                     ui.columns(3, |cols| {
                             // Left: Live scan / download status only (no duplicate brand header)
                             cols[0].horizontal_centered(|ui| {
@@ -756,19 +775,7 @@ impl BeatsApp {
                         let current_page = self.page.clone();
                         let nav_item = |ui: &mut Ui, label: &str, target: Page| {
                             let active = current_page == target;
-                            let (fill, fg) = if active {
-                                (ACCENT_WHITE, BG_BLACK)
-                            } else {
-                                (SURFACE_CARD, TEXT_SECONDARY)
-                            };
-                            let resp = ui.add_sized(
-                                vec2(ui.available_width(), 30.0),
-                                egui::Button::new(RichText::new(label).color(fg).strong())
-                                    .fill(fill)
-                                    .stroke(Stroke::NONE)
-                                    .rounding(Rounding::same(999.0)),
-                            );
-                            if resp.clicked() {
+                            if nothing_nav_button(ui, label, active).clicked() {
                                 return Some(target);
                             }
                             None
@@ -1188,7 +1195,7 @@ impl BeatsApp {
     fn show_track_table(&mut self, ui: &mut Ui, ctx: &Context, title: &str, subtitle: &str, tracks: &[Track], playlist_id: Option<i64>) {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(RichText::new(title).size(24.0).strong().color(ACCENT_WHITE));
+                paint_nothing_text(ui, title, 18.0, ACCENT_WHITE);
                 ui.label(RichText::new(subtitle).small().color(TEXT_SECONDARY));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1582,7 +1589,7 @@ impl BeatsApp {
         let pos = self.player.engine.position();
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new("NOW PLAYING").monospace().strong().color(ACCENT_WHITE));
+            paint_nothing_text(ui, "NOW PLAYING", 13.0, ACCENT_WHITE);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if chip_button(ui, "Lyrics", self.settings.np_lyrics).clicked() {
                     self.settings.np_lyrics = !self.settings.np_lyrics;
@@ -1671,7 +1678,7 @@ impl BeatsApp {
         } else {
             "YOUTUBE MUSIC & STREAMING"
         };
-        ui.label(RichText::new(heading).monospace().size(20.0).strong().color(ACCENT_WHITE));
+        paint_nothing_text(ui, heading, 16.0, ACCENT_WHITE);
         ui.label(
             RichText::new("Search YouTube Music or paste any Spotify / YouTube track, album, or playlist link.")
                 .small()
@@ -1770,6 +1777,8 @@ impl BeatsApp {
     }
 
     fn show_settings(&mut self, ui: &mut Ui, tab: SettingsTab) {
+        paint_nothing_text(ui, "Settings", 18.0, ACCENT_WHITE);
+        ui.add_space(10.0);
         ui.horizontal(|ui| {
             for (t, lbl) in [
                 (SettingsTab::Audio, "Audio"),
@@ -2094,7 +2103,13 @@ impl BeatsApp {
                 ui.add(egui::Image::new(tex).max_size(vec2(96.0, 96.0)).rounding(20.0));
             }
             ui.add_space(12.0);
-            ui.label(RichText::new(APP_NAME).monospace().size(30.0).strong().color(ACCENT_WHITE));
+            ui.horizontal(|ui| {
+                let ww = 160.0_f32;
+                ui.add_space(((ui.available_width() - ww) * 0.5).max(0.0));
+                paint_nothing_wordmark(ui, APP_NAME, 4.2);
+                ui.add_space(6.0);
+                paint_red_rect(ui, 10.0, 10.0);
+            });
             ui.label(RichText::new(format!("v{APP_VERSION} · {APP_TAGLINE}")).color(TEXT_SECONDARY));
             ui.add_space(14.0);
             ui.label(
@@ -2123,6 +2138,28 @@ impl eframe::App for BeatsApp {
         self.poll_background(ctx);
         self.handle_shortcuts(ctx);
 
+        while let Ok((tid, url)) = self.smtc_cover_rx.try_recv() {
+            if self.smtc_cover_track_id == Some(tid) {
+                self.smtc_cover_url = url;
+            }
+        }
+        if let Some(ref cur) = self.player.current {
+            if self.smtc_cover_track_id != Some(cur.id) {
+                self.smtc_cover_track_id = Some(cur.id);
+                self.smtc_cover_url = None;
+                let track_clone = cur.clone();
+                let names = self.settings.folder_art_names.clone();
+                let tx = self.smtc_cover_tx.clone();
+                std::thread::spawn(move || {
+                    let url = export_smtc_cover(&track_clone, &names);
+                    let _ = tx.send((track_clone.id, url));
+                });
+            }
+        } else if self.smtc_cover_track_id.is_some() {
+            self.smtc_cover_track_id = None;
+            self.smtc_cover_url = None;
+        }
+
         let playing = self.player.engine.state == PlaybackState::Playing;
         let stopped = self.player.engine.state == PlaybackState::Stopped;
         {
@@ -2133,6 +2170,7 @@ impl eframe::App for BeatsApp {
                 cur.map(|t| t.title.as_str()),
                 cur.map(|t| t.artist.as_str()),
                 cur.map(|t| t.album.as_str()),
+                self.smtc_cover_url.as_deref(),
                 cur.map(|t| if t.duration > 0.1 { t.duration } else { self.player.engine.format.duration }),
             );
         }
@@ -2157,6 +2195,7 @@ impl eframe::App for BeatsApp {
             &mut self.player,
             &mut self.settings,
             &mut self.art,
+            self.app_icon.clone(),
         );
 
         // Low-RAM idle / minimized handling: release unused cover textures & trim Windows working set
@@ -2207,7 +2246,7 @@ impl eframe::App for BeatsApp {
                             self.show_track_table(ui, ctx, "Songs", &format!("{} tracks", list.len()), &list, None);
                         }
                         Page::Albums => {
-                            ui.label(RichText::new("Albums").size(24.0).strong().color(ACCENT_WHITE));
+                            paint_nothing_text(ui, "Albums", 18.0, ACCENT_WHITE);
                             ui.add_space(12.0);
                             let albums = self.albums_cache.clone();
                             let mut open_album = None;
@@ -2255,7 +2294,7 @@ impl eframe::App for BeatsApp {
                             self.show_track_table(ui, ctx, &album, &album_artist, &list, None);
                         }
                         Page::Artists => {
-                            ui.label(RichText::new("Artists").size(24.0).strong().color(ACCENT_WHITE));
+                            paint_nothing_text(ui, "Artists", 18.0, ACCENT_WHITE);
                             ui.add_space(12.0);
                             let artists = self.artists_cache.clone();
                             let mut open_artist = None;
@@ -2302,7 +2341,7 @@ impl eframe::App for BeatsApp {
                             self.show_track_table(ui, ctx, &name, &format!("{} tracks", list.len()), &list, None);
                         }
                         Page::Genres => {
-                            ui.label(RichText::new("Genres").size(24.0).strong().color(ACCENT_WHITE));
+                            paint_nothing_text(ui, "Genres", 18.0, ACCENT_WHITE);
                             ui.add_space(10.0);
                             let genres = self.genres_cache.clone();
                             let mut open_g = None;
@@ -2323,7 +2362,7 @@ impl eframe::App for BeatsApp {
                         }
                         Page::Folders => {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("Music Folders").size(24.0).strong().color(ACCENT_WHITE));
+                                paint_nothing_text(ui, "Folders", 18.0, ACCENT_WHITE);
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if pill_button(ui, "+ Add Folder", true).clicked() {
                                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
@@ -2450,6 +2489,10 @@ impl eframe::App for BeatsApp {
                 self.toast = None;
             }
         }
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        egui::Rgba::TRANSPARENT.to_array()
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

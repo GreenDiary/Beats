@@ -23,7 +23,7 @@ mod imp {
     use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, PlatformConfig};
     use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
-    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, Ordering};
     use std::sync::{Mutex, OnceLock};
     use std::time::Duration;
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
@@ -32,7 +32,8 @@ mod imp {
     use windows_sys::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
     use windows_sys::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        CreateRoundRectRgn, GetMonitorInfoW, MonitorFromWindow, SetWindowRgn, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST,
     };
     use windows_sys::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
@@ -42,11 +43,13 @@ mod imp {
     use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, ChangeWindowMessageFilterEx, CreateIcon, DestroyIcon, EnumWindows,
-        GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible, LoadImageW,
-        PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
-        SetWindowPos, ShowWindow, GWLP_WNDPROC, HICON, HWND_TOP, ICON_BIG, ICON_SMALL, IMAGE_ICON,
-        LR_DEFAULTSIZE, LR_SHARED, MSGFLT_ALLOW, SWP_FRAMECHANGED, SWP_NOZORDER, SWP_SHOWWINDOW,
-        SW_RESTORE, WM_CLOSE, WM_COMMAND, WM_SETICON, WNDPROC,
+        FindWindowW, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
+        IsWindowVisible, IsZoomed, LoadImageW, PostMessageW, RegisterWindowMessageW, SendMessageW,
+        SetForegroundWindow, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow,
+        GWLP_WNDPROC, GWL_STYLE, HICON, HWND_TOP, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED,
+        MSGFLT_ALLOW, SWP_FRAMECHANGED, SWP_NOOWNERZORDER, SWP_NOZORDER, SWP_SHOWWINDOW,
+        SW_MAXIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE, WM_COMMAND, WM_SETICON, WNDPROC,
+        WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
     };
 
     #[link(name = "kernel32")]
@@ -105,7 +108,7 @@ mod imp {
         activate_tab: usize,
         set_active_alt: usize,
         // ITaskbarList2 (8)
-        mark_fullscreen_window: usize,
+        mark_fullscreen_window: unsafe extern "system" fn(*mut c_void, HWND, BOOL) -> HRESULT,
         // ITaskbarList3 (9..16)
         set_progress_value: usize,
         set_progress_state: usize,
@@ -141,6 +144,8 @@ mod imp {
     static SUBCLASSED_HWND: AtomicIsize = AtomicIsize::new(0);
     static NEEDS_TASKBAR_REATTACH: AtomicBool = AtomicBool::new(false);
     static SAVED_WINDOW_RECT: OnceLock<Mutex<Option<RECT>>> = OnceLock::new();
+    static SAVED_WINDOW_STYLE: AtomicI32 = AtomicI32::new(0);
+    static SAVED_WAS_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 
     fn events_queue() -> &'static Mutex<Vec<PlatformEvent>> {
         SHARED_EVENTS.get_or_init(|| Mutex::new(Vec::new()))
@@ -448,22 +453,42 @@ mod imp {
             if self.last_playing == Some(playing) {
                 return;
             }
-            self.last_playing = Some(playing);
             unsafe {
-                let btn = ThumbButton {
-                    dw_mask: THB_ICON | THB_TOOLTIP | THB_FLAGS,
-                    i_id: BTN_PLAY_ID,
-                    i_bitmap: 0,
-                    h_icon: if playing { self.ico_pause } else { self.ico_play },
-                    sz_tip: make_tip(if playing { "Pause" } else { "Play" }),
-                    dw_flags: THBF_ENABLED,
-                };
-                let _ = ((*(*self.tbl).vtbl).thumb_bar_update_buttons)(
+                let buttons = [
+                    ThumbButton {
+                        dw_mask: THB_ICON | THB_TOOLTIP | THB_FLAGS,
+                        i_id: BTN_PREV_ID,
+                        i_bitmap: 0,
+                        h_icon: self.ico_prev,
+                        sz_tip: make_tip("Previous Track"),
+                        dw_flags: THBF_ENABLED,
+                    },
+                    ThumbButton {
+                        dw_mask: THB_ICON | THB_TOOLTIP | THB_FLAGS,
+                        i_id: BTN_PLAY_ID,
+                        i_bitmap: 0,
+                        h_icon: if playing { self.ico_pause } else { self.ico_play },
+                        sz_tip: make_tip(if playing { "Pause" } else { "Play" }),
+                        dw_flags: THBF_ENABLED,
+                    },
+                    ThumbButton {
+                        dw_mask: THB_ICON | THB_TOOLTIP | THB_FLAGS,
+                        i_id: BTN_NEXT_ID,
+                        i_bitmap: 0,
+                        h_icon: self.ico_next,
+                        sz_tip: make_tip("Next Track"),
+                        dw_flags: THBF_ENABLED,
+                    },
+                ];
+                let hr = ((*(*self.tbl).vtbl).thumb_bar_update_buttons)(
                     self.tbl as *mut c_void,
                     self.hwnd,
-                    1,
-                    &btn,
+                    buttons.len() as u32,
+                    buttons.as_ptr(),
                 );
+                if hr >= 0 {
+                    self.last_playing = Some(playing);
+                }
             }
         }
     }
@@ -527,16 +552,77 @@ mod imp {
                 &border_color as *const u32 as *const _,
                 std::mem::size_of::<u32>() as u32,
             );
-            // Sync taskbar & alt-tab window icon directly from embedded .exe icon resource (#1)
-            let hmod = GetModuleHandleW(std::ptr::null());
-            let icon_res = 1usize as *const u16;
-            let big = LoadImageW(hmod, icon_res, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED);
-            if !big.is_null() {
-                SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, big as LPARAM);
-                SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, big as LPARAM);
-            }
+            sync_hwnd_icon(hwnd);
         }
         true
+    }
+
+    unsafe fn sync_hwnd_icon(hwnd: HWND) {
+        let hmod = GetModuleHandleW(std::ptr::null());
+        let icon_res = 1usize as *const u16;
+        let big = LoadImageW(hmod, icon_res, IMAGE_ICON, 48, 48, LR_SHARED);
+        if !big.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, big as LPARAM);
+        }
+        let small = LoadImageW(hmod, icon_res, IMAGE_ICON, 16, 16, LR_SHARED);
+        if !small.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, small as LPARAM);
+        } else if !big.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, big as LPARAM);
+        }
+    }
+
+    /// Clip a secondary viewport (Mini / Small player) to a crisp native rounded rectangle so no square
+    /// black OS corners ever peek outside the card border.
+    pub fn apply_rounded_window_region(window_title: &str, radius_px: i32) {
+        let wide: Vec<u16> = OsStr::new(window_title)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
+            if hwnd.is_null() {
+                return;
+            }
+            let round: i32 = 2; // DWMWCP_ROUND
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                33,
+                &round as *const i32 as *const _,
+                std::mem::size_of::<i32>() as u32,
+            );
+            sync_hwnd_icon(hwnd);
+            let mut rc: RECT = std::mem::zeroed();
+            if GetWindowRect(hwnd, &mut rc) != 0 {
+                let w = rc.right - rc.left;
+                let h = rc.bottom - rc.top;
+                if w > 40 && h > 40 {
+                    let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius_px * 2, radius_px * 2);
+                    if !rgn.is_null() {
+                        let _ = SetWindowRgn(hwnd, rgn, 1);
+                    }
+                }
+            }
+        }
+    }
+
+    unsafe fn mark_taskbar_fullscreen(hwnd: HWND, enable: bool) {
+        let _ = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        let mut raw: *mut c_void = std::ptr::null_mut();
+        let hr = CoCreateInstance(
+            &CLSID_TASKBAR_LIST,
+            std::ptr::null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_ITASKBAR_LIST3,
+            &mut raw,
+        );
+        if hr >= 0 && !raw.is_null() {
+            let tbl = raw as *mut ITaskbarList3;
+            if ((*(*tbl).vtbl).hr_init)(raw) >= 0 {
+                let _ = ((*(*tbl).vtbl).mark_fullscreen_window)(raw, hwnd, if enable { 1 } else { 0 });
+            }
+            ((*(*tbl).vtbl).release)(raw);
+        }
     }
 
     /// True borderless edge-to-edge fullscreen stretching over the entire monitor & hiding Windows taskbar.
@@ -547,6 +633,11 @@ mod imp {
         }
         unsafe {
             if enable {
+                let was_max = IsZoomed(hwnd) != 0;
+                SAVED_WAS_MAXIMIZED.store(was_max, Ordering::Relaxed);
+                if was_max {
+                    let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+                }
                 let mut cur: RECT = std::mem::zeroed();
                 if GetWindowRect(hwnd, &mut cur) != 0 {
                     if let Ok(mut saved) = saved_rect_store().lock() {
@@ -555,6 +646,13 @@ mod imp {
                         }
                     }
                 }
+                let style = GetWindowLongW(hwnd, GWL_STYLE);
+                if SAVED_WINDOW_STYLE.load(Ordering::Relaxed) == 0 {
+                    SAVED_WINDOW_STYLE.store(style, Ordering::Relaxed);
+                }
+                let strip = (WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX) as i32;
+                let _ = SetWindowLongW(hwnd, GWL_STYLE, style & !strip);
+
                 let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
                 let mut mi: MONITORINFO = std::mem::zeroed();
                 mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
@@ -567,20 +665,31 @@ mod imp {
                         r.top,
                         r.right - r.left,
                         r.bottom - r.top,
-                        SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                        SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
                     );
                 }
-            } else if let Ok(mut saved) = saved_rect_store().lock() {
-                if let Some(r) = saved.take() {
-                    let _ = SetWindowPos(
-                        hwnd,
-                        std::ptr::null_mut(),
-                        r.left,
-                        r.top,
-                        (r.right - r.left).max(960),
-                        (r.bottom - r.top).max(620),
-                        SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
-                    );
+                mark_taskbar_fullscreen(hwnd, true);
+            } else {
+                mark_taskbar_fullscreen(hwnd, false);
+                let orig_style = SAVED_WINDOW_STYLE.swap(0, Ordering::Relaxed);
+                if orig_style != 0 {
+                    let _ = SetWindowLongW(hwnd, GWL_STYLE, orig_style);
+                }
+                if let Ok(mut saved) = saved_rect_store().lock() {
+                    if let Some(r) = saved.take() {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            std::ptr::null_mut(),
+                            r.left,
+                            r.top,
+                            (r.right - r.left).max(960),
+                            (r.bottom - r.top).max(620),
+                            SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                        );
+                    }
+                }
+                if SAVED_WAS_MAXIMIZED.swap(false, Ordering::Relaxed) {
+                    let _ = ShowWindow(hwnd, SW_MAXIMIZE);
                 }
             }
         }
@@ -768,6 +877,7 @@ mod imp {
             title: Option<&str>,
             artist: Option<&str>,
             album: Option<&str>,
+            cover_url: Option<&str>,
             duration_secs: Option<f64>,
         ) {
             if NEEDS_TASKBAR_REATTACH.swap(false, Ordering::Relaxed) {
@@ -782,10 +892,11 @@ mod imp {
 
             if let Some(ref mut smtc) = self.smtc {
                 let key = format!(
-                    "{}|{}|{}",
+                    "{}|{}|{}|{}",
                     title.unwrap_or(""),
                     artist.unwrap_or(""),
-                    album.unwrap_or("")
+                    album.unwrap_or(""),
+                    cover_url.unwrap_or("")
                 );
                 if key != self.last_smtc_key && title.is_some() {
                     self.last_smtc_key = key;
@@ -793,7 +904,7 @@ mod imp {
                         title,
                         artist,
                         album,
-                        cover_url: None,
+                        cover_url,
                         duration: duration_secs
                             .filter(|&d| d > 0.5)
                             .map(Duration::from_secs_f64),
@@ -838,6 +949,7 @@ mod imp {
     pub fn apply_dark_rounded_frame() -> bool {
         true
     }
+    pub fn apply_rounded_window_region(_window_title: &str, _radius_px: i32) {}
     pub fn set_borderless_fullscreen(_enable: bool) {}
     pub fn restore_and_focus_window() {}
     pub fn trim_working_set() {}
@@ -863,6 +975,6 @@ mod imp {
 }
 
 pub use imp::{
-    apply_dark_rounded_frame, restore_and_focus_window, set_app_id, set_borderless_fullscreen,
-    trim_working_set, PlatformBridge,
+    apply_dark_rounded_frame, apply_rounded_window_region, restore_and_focus_window, set_app_id,
+    set_borderless_fullscreen, trim_working_set, PlatformBridge,
 };

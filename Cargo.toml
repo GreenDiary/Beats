@@ -2,7 +2,7 @@
 name = "beats"
 version = "1.0.0"
 edition = "2021"
-description = "Beats — Pure-black AMOLED music player for Windows 11."
+description = "Beats"
 authors = ["GreenDiary"]
 license = "MIT"
 repository = "https://github.com/GreenDiary/Beats"

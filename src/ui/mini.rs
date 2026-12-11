@@ -1,18 +1,21 @@
 //! Redesigned Always-on-top Mini Player (Ctrl+M) and Small Player (Ctrl+Shift+M) native viewports
-//! matching the reference UI layouts in pure AMOLED #000000 + #FFFFFF + #D71921 red accents.
+//! strictly matching the reference UI layouts in pure AMOLED #000000 + #FFFFFF + #D71921 red accents,
+//! with native Win32 rounded window regions and zero clipped controls.
 use crate::audio::engine::PlaybackState;
 use crate::config::Settings;
+use crate::platform::windows::apply_rounded_window_region;
 use crate::player::Player;
 use crate::ui::art::ArtCache;
 use crate::ui::style::{
-    beats_slider, beats_slider_colored, chip_button, close_button, fmt_time,
+    beats_slider, beats_slider_colored, chip_button, close_button, fmt_time, paint_nothing_text,
     play_pause_icon_button, transport_icon_button, ACCENT_RED, ACCENT_WHITE, BG_BLACK,
     BORDER_HAIRLINE, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use egui::{
-    pos2, vec2, Align, Context, Layout, Rect, Rounding, Sense, Stroke, TextureHandle, Ui,
-    ViewportBuilder, ViewportCommand, ViewportId,
+    pos2, vec2, Align, Color32, Context, IconData, Layout, Rect, Rounding, Sense, Stroke,
+    TextureHandle, Ui, ViewportBuilder, ViewportCommand, ViewportId,
 };
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompactMode {
@@ -21,7 +24,8 @@ pub enum CompactMode {
     Small,
 }
 
-fn paint_art_box(ui: &mut Ui, size: egui::Vec2, tex: Option<&TextureHandle>, rounding: f32) {
+fn paint_art_square(ui: &mut Ui, side: f32, tex: Option<&TextureHandle>, rounding: f32) {
+    let size = vec2(side, side);
     if let Some(t) = tex {
         let resp = ui.add(
             egui::Image::new(t)
@@ -38,9 +42,12 @@ fn paint_art_box(ui: &mut Ui, size: egui::Vec2, tex: Option<&TextureHandle>, rou
         let p = ui.painter_at(rect);
         p.rect_filled(rect, Rounding::same(rounding), BG_BLACK);
         p.rect_stroke(rect, Rounding::same(rounding), Stroke::new(1.0_f32, BORDER_HAIRLINE));
-        let r = size.x.min(size.y) * 0.24;
-        p.circle_filled(rect.center(), r, ACCENT_RED);
-        p.circle_filled(rect.center(), r * 0.32, BG_BLACK);
+        let box_s = side * 0.28;
+        p.rect_filled(
+            Rect::from_center_size(rect.center(), vec2(box_s, box_s)),
+            Rounding::same(6.0),
+            ACCENT_RED,
+        );
     }
 }
 
@@ -100,309 +107,328 @@ pub fn show_compact_viewport(
     player: &mut Player,
     settings: &mut Settings,
     art: &mut ArtCache,
+    app_icon: Option<Arc<IconData>>,
 ) {
     if *mode == CompactMode::None {
         return;
     }
     let is_mini = *mode == CompactMode::Mini;
-    let size = if is_mini { [440.0, 168.0] } else { [312.0, 480.0] };
+    let win_title = if is_mini { "Beats Mini" } else { "Beats Player" };
+    let size = if is_mini { [468.0, 192.0] } else { [326.0, 548.0] };
+    let frame_round: f32 = if is_mini { 26.0 } else { 22.0 };
+    let vp_id = if is_mini {
+        ViewportId::from_hash_of("beats_mini_player")
+    } else {
+        ViewportId::from_hash_of("beats_small_player")
+    };
+
     let mut builder = ViewportBuilder::default()
-        .with_title(if is_mini { "Beats Mini" } else { "Beats Player" })
+        .with_title(win_title)
         .with_inner_size(size)
+        .with_min_inner_size(size)
+        .with_max_inner_size(size)
         .with_decorations(false)
         .with_transparent(true)
         .with_resizable(false);
+    if let Some(ico) = app_icon {
+        builder = builder.with_icon(ico);
+    }
     if *pinned {
         builder = builder.with_always_on_top();
     }
 
-    ctx.show_viewport_immediate(
-        ViewportId::from_hash_of("beats_compact_player"),
-        builder,
-        |vctx, _| {
-            if vctx.input(|i| i.viewport().close_requested()) {
-                *mode = CompactMode::None;
-            }
-            let frame_border = if is_mini {
-                Stroke::new(1.6_f32, ACCENT_RED)
-            } else {
-                Stroke::new(1.0_f32, BORDER_HAIRLINE)
-            };
-            let frame_round = if is_mini { 26.0 } else { 22.0 };
+    ctx.show_viewport_immediate(vp_id, builder, |vctx, _| {
+        if vctx.input(|i| i.viewport().close_requested()) {
+            *mode = CompactMode::None;
+        }
 
-            egui::CentralPanel::default()
-                .frame(
-                    egui::Frame::none()
-                        .fill(BG_BLACK)
-                        .stroke(frame_border)
-                        .rounding(Rounding::same(frame_round))
-                        .inner_margin(14.0),
-                )
-                .show(vctx, |ui| {
-                    // Register background drag FIRST so interactive controls win hit-testing
-                    let bg_drag = ui.interact(
-                        ui.max_rect(),
-                        ui.id().with("compact_bg_drag"),
-                        Sense::drag(),
-                    );
-                    if bg_drag.dragged() {
-                        vctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                    }
+        // Clip native OS window region to match the rounded card radius (scaled by DPI)
+        let ppp = vctx.pixels_per_point();
+        let region_r = (frame_round * ppp).round() as i32;
+        apply_rounded_window_region(win_title, region_r);
 
-                    let cur = player.current.clone();
-                    let playing = player.engine.state == PlaybackState::Playing;
-                    let pos = player.engine.position();
-                    let dur = cur
-                        .as_ref()
-                        .map(|t| if t.duration > 0.1 { t.duration } else { player.engine.format.duration })
-                        .unwrap_or(0.0);
-                    let title = cur.as_ref().map(|t| t.title.as_str()).unwrap_or("Nothing playing");
-                    let artist = cur.as_ref().map(|t| t.artist.as_str()).unwrap_or("Beats");
-                    let tex = cur
-                        .as_ref()
-                        .and_then(|t| art.get(t, &settings.folder_art_names));
+        let frame_border = if is_mini {
+            Stroke::new(1.8_f32, ACCENT_RED)
+        } else {
+            Stroke::new(1.2_f32, BORDER_HAIRLINE)
+        };
 
-                    if is_mini {
-                        // Reference Mini Player: rounded square art left | title+wave, vector transport, sleek progress right
-                        ui.horizontal(|ui| {
-                            paint_art_box(ui, vec2(134.0, 134.0), tex, 18.0);
-                            ui.add_space(12.0);
-                            ui.vertical(|ui| {
-                                // Top row: Title/Artist + animated waveform + PIN + hover-red Close
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.set_max_width(142.0);
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(title)
-                                                    .size(14.5)
-                                                    .strong()
-                                                    .color(TEXT_PRIMARY),
-                                            )
-                                            .truncate(),
-                                        );
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(artist)
-                                                    .small()
-                                                    .color(TEXT_SECONDARY),
-                                            )
-                                            .truncate(),
-                                        );
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(Color32::TRANSPARENT))
+            .show(vctx, |ui| {
+                egui::Frame::none()
+                    .fill(BG_BLACK)
+                    .stroke(frame_border)
+                    .rounding(Rounding::same(frame_round))
+                    .inner_margin(egui::Margin::same(16.0))
+                    .show(ui, |ui| {
+                        // Register background drag FIRST so interactive controls win hit-testing
+                        let bg_drag = ui.interact(
+                            ui.max_rect(),
+                            ui.id().with("compact_bg_drag"),
+                            Sense::drag(),
+                        );
+                        if bg_drag.dragged() {
+                            vctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                        }
+
+                        let cur = player.current.clone();
+                        let playing = player.engine.state == PlaybackState::Playing;
+                        let pos = player.engine.position();
+                        let dur = cur
+                            .as_ref()
+                            .map(|t| if t.duration > 0.1 { t.duration } else { player.engine.format.duration })
+                            .unwrap_or(0.0);
+                        let title = cur.as_ref().map(|t| t.title.as_str()).unwrap_or("Nothing playing");
+                        let artist = cur.as_ref().map(|t| t.artist.as_str()).unwrap_or("Beats");
+                        let tex = cur
+                            .as_ref()
+                            .and_then(|t| art.get(t, &settings.folder_art_names));
+
+                        if is_mini {
+                            // Reference Mini Player: centered square art left | title+wave, vector transport, progress right
+                            ui.horizontal_centered(|ui| {
+                                paint_art_square(ui, 148.0, tex, 18.0);
+                                ui.add_space(14.0);
+                                ui.vertical(|ui| {
+                                    ui.set_min_height(148.0);
+                                    // Top row: Title/Artist + animated waveform + PIN + hover-red Close
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.set_max_width(146.0);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(title)
+                                                        .size(14.5)
+                                                        .strong()
+                                                        .color(TEXT_PRIMARY),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(artist)
+                                                        .small()
+                                                        .color(TEXT_SECONDARY),
+                                                )
+                                                .truncate(),
+                                            );
+                                        });
+                                        ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                                            if close_button(ui, 22.0).clicked() {
+                                                *mode = CompactMode::None;
+                                            }
+                                            if chip_button(ui, if *pinned { "PIN" } else { "Pin" }, *pinned)
+                                                .clicked()
+                                            {
+                                                *pinned = !*pinned;
+                                                vctx.send_viewport_cmd(ViewportCommand::WindowLevel(
+                                                    if *pinned {
+                                                        egui::WindowLevel::AlwaysOnTop
+                                                    } else {
+                                                        egui::WindowLevel::Normal
+                                                    },
+                                                ));
+                                            }
+                                            paint_mini_waveform(ui, playing, vctx.input(|i| i.time));
+                                        });
                                     });
-                                    ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-                                        if close_button(ui, 22.0).clicked() {
-                                            *mode = CompactMode::None;
+
+                                    ui.add_space(10.0);
+
+                                    // Center row: Prev, big white circular vector Play/Pause, Next
+                                    ui.horizontal(|ui| {
+                                        let row_w = 126.0_f32;
+                                        ui.add_space(((ui.available_width() - row_w) * 0.5).max(0.0));
+                                        if transport_icon_button(ui, false, 30.0).clicked() {
+                                            player.prev(settings);
                                         }
-                                        if chip_button(ui, if *pinned { "PIN" } else { "Pin" }, *pinned)
-                                            .clicked()
-                                        {
-                                            *pinned = !*pinned;
-                                            vctx.send_viewport_cmd(ViewportCommand::WindowLevel(
-                                                if *pinned {
-                                                    egui::WindowLevel::AlwaysOnTop
-                                                } else {
-                                                    egui::WindowLevel::Normal
-                                                },
-                                            ));
+                                        ui.add_space(6.0);
+                                        if play_pause_icon_button(ui, playing, 42.0).clicked() {
+                                            player.toggle(settings);
                                         }
-                                        paint_mini_waveform(ui, playing, vctx.input(|i| i.time));
+                                        ui.add_space(6.0);
+                                        if transport_icon_button(ui, true, 30.0).clicked() {
+                                            player.next(settings);
+                                        }
                                     });
-                                });
 
-                                ui.add_space(10.0);
+                                    ui.add_space(8.0);
 
-                                // Center row: Prev, big white circular vector Play/Pause, Next
-                                ui.horizontal(|ui| {
-                                    let row_w = 128.0_f32;
-                                    ui.add_space(((ui.available_width() - row_w) * 0.5).max(0.0));
-                                    if transport_icon_button(ui, false, 30.0).clicked() {
-                                        player.prev(settings);
+                                    // Bottom row: full-width progress slider + elapsed / -remaining (zero clipping)
+                                    let max_d = (dur as f32).max(1.0);
+                                    let mut p_val = seek_drag.unwrap_or((pos as f32).clamp(0.0, max_d));
+                                    let sw = ui.available_width().max(120.0);
+                                    let sresp = beats_slider(ui, &mut p_val, 0.0..=max_d, sw);
+                                    if sresp.dragged() {
+                                        *seek_drag = Some(p_val);
                                     }
-                                    ui.add_space(6.0);
-                                    if play_pause_icon_button(ui, playing, 42.0).clicked() {
-                                        player.toggle(settings);
+                                    if sresp.drag_stopped() || (sresp.clicked() && !sresp.dragged()) {
+                                        player.seek(p_val as f64, settings);
+                                        *seek_drag = None;
                                     }
-                                    ui.add_space(6.0);
-                                    if transport_icon_button(ui, true, 30.0).clicked() {
-                                        player.next(settings);
-                                    }
-                                });
-
-                                ui.add_space(6.0);
-
-                                // Bottom row: full-width sleek progress slider + elapsed / -remaining
-                                let max_d = (dur as f32).max(1.0);
-                                let mut p_val = seek_drag.unwrap_or((pos as f32).clamp(0.0, max_d));
-                                let sw = ui.available_width().max(120.0);
-                                let sresp = beats_slider(ui, &mut p_val, 0.0..=max_d, sw);
-                                if sresp.dragged() {
-                                    *seek_drag = Some(p_val);
-                                }
-                                if sresp.drag_stopped() || (sresp.clicked() && !sresp.dragged()) {
-                                    player.seek(p_val as f64, settings);
-                                    *seek_drag = None;
-                                }
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(fmt_time(p_val as f64))
-                                            .monospace()
-                                            .small()
-                                            .color(TEXT_SECONDARY),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        let rem = (dur - p_val as f64).max(0.0);
+                                    ui.add_space(2.0);
+                                    ui.horizontal(|ui| {
                                         ui.label(
-                                            egui::RichText::new(format!("-{}", fmt_time(rem)))
+                                            egui::RichText::new(fmt_time(p_val as f64))
                                                 .monospace()
                                                 .small()
                                                 .color(TEXT_SECONDARY),
                                         );
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            let rem = (dur - p_val as f64).max(0.0);
+                                            ui.label(
+                                                egui::RichText::new(format!("-{}", fmt_time(rem)))
+                                                    .monospace()
+                                                    .small()
+                                                    .color(TEXT_SECONDARY),
+                                            );
+                                        });
                                     });
                                 });
                             });
-                        });
-                    } else {
-                        // Reference Small Player: subtle top controls, tall rounded art, artist/title + heart,
-                        // red progress slider, centered vector transport, red volume slider
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new("BEATS")
-                                    .monospace()
-                                    .small()
-                                    .color(TEXT_SECONDARY),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if close_button(ui, 22.0).clicked() {
-                                    *mode = CompactMode::None;
-                                }
-                                if chip_button(ui, if *pinned { "PINNED" } else { "PIN" }, *pinned)
-                                    .clicked()
-                                {
-                                    *pinned = !*pinned;
-                                    vctx.send_viewport_cmd(ViewportCommand::WindowLevel(if *pinned {
-                                        egui::WindowLevel::AlwaysOnTop
-                                    } else {
-                                        egui::WindowLevel::Normal
-                                    }));
-                                }
+                        } else {
+                            // Reference Small Player: subtle top bar, symmetrical centered square art,
+                            // artist/title + heart, red progress bar, centered transport, red volume bar
+                            let inner_w = ui.available_width();
+                            ui.horizontal(|ui| {
+                                paint_nothing_text(ui, "BEATS", 9.0, TEXT_SECONDARY);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if close_button(ui, 22.0).clicked() {
+                                        *mode = CompactMode::None;
+                                    }
+                                    if chip_button(ui, if *pinned { "PINNED" } else { "PIN" }, *pinned)
+                                        .clicked()
+                                    {
+                                        *pinned = !*pinned;
+                                        vctx.send_viewport_cmd(ViewportCommand::WindowLevel(if *pinned {
+                                            egui::WindowLevel::AlwaysOnTop
+                                        } else {
+                                            egui::WindowLevel::Normal
+                                        }));
+                                    }
+                                });
                             });
-                        });
 
-                        ui.add_space(6.0);
-                        let art_w = ui.available_width();
-                        paint_art_box(ui, vec2(art_w, 240.0), tex, 16.0);
-                        ui.add_space(12.0);
+                            ui.add_space(10.0);
 
-                        // Artist (small muted) above Title (bold larger) + Heart on right
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.set_max_width(art_w - 42.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(artist)
-                                            .small()
-                                            .color(TEXT_SECONDARY),
-                                    )
-                                    .truncate(),
-                                );
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(title)
-                                            .size(17.5)
-                                            .strong()
-                                            .color(TEXT_PRIMARY),
-                                    )
-                                    .truncate(),
-                                );
+                            // Pixel-symmetrical centered square cover art
+                            ui.vertical_centered(|ui| {
+                                paint_art_square(ui, 260.0, tex, 18.0);
                             });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let fav = cur.as_ref().map(|t| t.favorite).unwrap_or(false);
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new(if fav { "♥" } else { "♡" })
-                                                .size(15.0)
-                                                .color(if fav { ACCENT_RED } else { TEXT_SECONDARY }),
+
+                            ui.add_space(14.0);
+
+                            // Artist (small muted) above Title (bold white) + Heart on right
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_max_width((inner_w - 44.0).max(120.0));
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(artist)
+                                                .small()
+                                                .color(TEXT_SECONDARY),
                                         )
-                                        .fill(BG_BLACK)
-                                        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-                                        .rounding(Rounding::same(999.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    player.toggle_favorite(None);
-                                }
+                                        .truncate(),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(title)
+                                                .size(17.0)
+                                                .strong()
+                                                .color(TEXT_PRIMARY),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let fav = cur.as_ref().map(|t| t.favorite).unwrap_or(false);
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new(if fav { "♥" } else { "♡" })
+                                                    .size(15.0)
+                                                    .color(if fav { ACCENT_RED } else { TEXT_SECONDARY }),
+                                            )
+                                            .fill(BG_BLACK)
+                                            .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
+                                            .rounding(Rounding::same(999.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        player.toggle_favorite(None);
+                                    }
+                                });
                             });
-                        });
 
-                        ui.add_space(10.0);
+                            ui.add_space(12.0);
 
-                        // Red-fill progress slider + timestamps underneath
-                        let max_d = (dur as f32).max(1.0);
-                        let mut p_val = seek_drag.unwrap_or((pos as f32).clamp(0.0, max_d));
-                        let sresp = beats_slider_colored(ui, &mut p_val, 0.0..=max_d, art_w, ACCENT_RED);
-                        if sresp.dragged() {
-                            *seek_drag = Some(p_val);
-                        }
-                        if sresp.drag_stopped() || (sresp.clicked() && !sresp.dragged()) {
-                            player.seek(p_val as f64, settings);
-                            *seek_drag = None;
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(fmt_time(p_val as f64))
-                                    .monospace()
-                                    .small()
-                                    .color(TEXT_SECONDARY),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            // Red-fill progress slider + timestamps underneath
+                            let max_d = (dur as f32).max(1.0);
+                            let mut p_val = seek_drag.unwrap_or((pos as f32).clamp(0.0, max_d));
+                            let sresp = beats_slider_colored(ui, &mut p_val, 0.0..=max_d, inner_w, ACCENT_RED);
+                            if sresp.dragged() {
+                                *seek_drag = Some(p_val);
+                            }
+                            if sresp.drag_stopped() || (sresp.clicked() && !sresp.dragged()) {
+                                player.seek(p_val as f64, settings);
+                                *seek_drag = None;
+                            }
+                            ui.add_space(2.0);
+                            ui.horizontal(|ui| {
                                 ui.label(
-                                    egui::RichText::new(fmt_time(dur))
+                                    egui::RichText::new(fmt_time(p_val as f64))
                                         .monospace()
                                         .small()
                                         .color(TEXT_SECONDARY),
                                 );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        egui::RichText::new(fmt_time(dur))
+                                            .monospace()
+                                            .small()
+                                            .color(TEXT_SECONDARY),
+                                    );
+                                });
                             });
-                        });
 
-                        ui.add_space(10.0);
+                            ui.add_space(12.0);
 
-                        // Centered vector transport: Prev, Play/Pause, Next
-                        ui.horizontal(|ui| {
-                            let row_w = 136.0_f32;
-                            ui.add_space(((ui.available_width() - row_w) * 0.5).max(0.0));
-                            if transport_icon_button(ui, false, 34.0).clicked() {
-                                player.prev(settings);
-                            }
-                            ui.add_space(8.0);
-                            if play_pause_icon_button(ui, playing, 44.0).clicked() {
-                                player.toggle(settings);
-                            }
-                            ui.add_space(8.0);
-                            if transport_icon_button(ui, true, 34.0).clicked() {
-                                player.next(settings);
-                            }
-                        });
+                            // Centered vector transport: Prev, Play/Pause, Next
+                            ui.horizontal(|ui| {
+                                let row_w = 136.0_f32;
+                                ui.add_space(((ui.available_width() - row_w) * 0.5).max(0.0));
+                                if transport_icon_button(ui, false, 34.0).clicked() {
+                                    player.prev(settings);
+                                }
+                                ui.add_space(8.0);
+                                if play_pause_icon_button(ui, playing, 44.0).clicked() {
+                                    player.toggle(settings);
+                                }
+                                ui.add_space(8.0);
+                                if transport_icon_button(ui, true, 34.0).clicked() {
+                                    player.next(settings);
+                                }
+                            });
 
-                        ui.add_space(12.0);
+                            ui.add_space(14.0);
 
-                        // Bottom red-fill volume bar with speaker icons
-                        ui.horizontal(|ui| {
-                            paint_speaker_icon(ui, false);
-                            let mut vol = if settings.muted { 0.0 } else { settings.volume };
-                            let vw = (ui.available_width() - 26.0).max(80.0);
-                            if beats_slider_colored(ui, &mut vol, 0.0..=1.0, vw, ACCENT_RED).changed() {
-                                settings.volume = vol;
-                                settings.muted = false;
-                                player.engine.set_volume(vol);
-                                player.engine.set_muted(false);
-                                settings.save();
-                            }
-                            paint_speaker_icon(ui, true);
-                        });
-                    }
-                });
-        },
-    );
+                            // Bottom red-fill volume bar with speaker icons
+                            ui.horizontal(|ui| {
+                                paint_speaker_icon(ui, false);
+                                let mut vol = if settings.muted { 0.0 } else { settings.volume };
+                                let vw = (ui.available_width() - 26.0).max(80.0);
+                                if beats_slider_colored(ui, &mut vol, 0.0..=1.0, vw, ACCENT_RED).changed() {
+                                    settings.volume = vol;
+                                    settings.muted = false;
+                                    player.engine.set_volume(vol);
+                                    player.engine.set_muted(false);
+                                    settings.save();
+                                }
+                                paint_speaker_icon(ui, true);
+                            });
+                        }
+                    });
+            });
+    });
 }

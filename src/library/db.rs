@@ -57,15 +57,6 @@ pub struct Track {
 }
 
 impl Track {
-    pub fn display_album_artist(&self) -> &str {
-        if !self.albumartist.trim().is_empty() {
-            self.albumartist.trim()
-        } else if !self.artist.trim().is_empty() {
-            self.artist.trim()
-        } else {
-            "Unknown Artist"
-        }
-    }
 
     pub fn is_hires(&self) -> bool {
         self.lossless && (self.samplerate > 48000 || self.bitdepth > 16)
@@ -705,14 +696,6 @@ impl Library {
         Ok(conn.last_insert_rowid())
     }
 
-    pub fn rename_playlist(&self, id: i64, name: &str) {
-        if let Ok(conn) = self.conn.lock() {
-            let _ = conn.execute(
-                "UPDATE playlists SET name = ?2 WHERE id = ?1",
-                params![id, name],
-            );
-        }
-    }
 
     pub fn delete_playlist(&self, id: i64) {
         if let Ok(conn) = self.conn.lock() {

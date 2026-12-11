@@ -74,53 +74,6 @@ impl SpectrumAnalyzer {
         Self { n, win, fft }
     }
 
-    pub fn compute_bands(&self, ring: &AudioRing, sr: u32, nb: usize) -> Vec<f32> {
-        let nb = nb.max(8);
-        let frames = ring.latest(self.n);
-        if frames.len() < self.n {
-            return vec![0.0; nb];
-        }
-        let mut buf: Vec<Complex<f32>> = frames
-            .iter()
-            .zip(self.win.iter())
-            .map(|(f, &w)| Complex::new((f[0] + f[1]) * 0.5 * w, 0.0))
-            .collect();
-        self.fft.process(&mut buf);
-
-        let half = self.n / 2;
-        let scale = self.n as f32 / 4.0;
-        let mut mag2 = Vec::with_capacity(half);
-        for c in &buf[..half] {
-            let m = c.norm() / scale;
-            mag2.push(m * m);
-        }
-
-        let sr_f = sr.max(8000) as f32;
-        let nyq = sr_f * 0.5;
-        let f_min = 20.0_f32;
-        let f_max = 20000.0_f32.min(nyq * 0.98);
-        let log_min = f_min.ln();
-        let log_max = f_max.ln();
-        let binw = sr_f / self.n as f32;
-
-        let mut bands = Vec::with_capacity(nb);
-        for i in 0..nb {
-            let e0 = (log_min + (i as f32 / nb as f32) * (log_max - log_min)).exp();
-            let e1 = (log_min + ((i + 1) as f32 / nb as f32) * (log_max - log_min)).exp();
-            let lo = ((e0 / binw) as usize).clamp(1, half - 1);
-            let hi = ((e1 / binw) as usize).clamp(lo + 1, half);
-            let mut sum = 0.0_f32;
-            for &p in &mag2[lo..hi] {
-                sum += p;
-            }
-            let pw = sum / (hi - lo) as f32;
-            let center = (e0 * e1).sqrt();
-            let tilt = 4.5 * (center / 1000.0).log2();
-            let db = 10.0 * (pw + 1e-12).log10() + tilt;
-            bands.push(((db + 72.0) / 66.0).clamp(0.0, 1.0));
-        }
-        bands
-    }
 
     pub fn levels(&self, ring: &AudioRing) -> ([f32; 2], [f32; 2]) {
         let frames = ring.latest(2048);

@@ -107,3 +107,27 @@ pub fn decode_square_thumb(raw: &[u8], max_dim: u32) -> Option<ColorImage> {
         resized.as_raw(),
     ))
 }
+
+/// Extract/fetch the active track's cover art and write a lightweight 300x300 JPEG to a single
+/// overwritten temp file so Windows SMTC can display live Now Playing artwork with minimal footprint.
+pub fn export_smtc_cover(track: &Track, folder_art_names: &str) -> Option<String> {
+    let bytes = if track.source == "local" && !track.path.is_empty() {
+        let p = Path::new(&track.path);
+        get_embedded_art(p).or_else(|| {
+            find_folder_art(p, folder_art_names).and_then(|fp| std::fs::read(fp).ok())
+        })
+    } else {
+        track.thumb.as_deref().and_then(|u| {
+            reqwest::blocking::get(u)
+                .ok()
+                .and_then(|r| r.bytes().ok())
+                .map(|b| b.to_vec())
+        })
+    }?;
+    let img = image::load_from_memory(&bytes).ok()?;
+    let resized = img.thumbnail(300, 300).to_rgb8();
+    let out_path = std::env::temp_dir().join("beats_smtc_cover.jpg");
+    resized.save_with_format(&out_path, image::ImageFormat::Jpeg).ok()?;
+    let s = out_path.to_string_lossy().replace('\\', "/");
+    Some(format!("file:///{s}"))
+}

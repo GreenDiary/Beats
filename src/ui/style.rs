@@ -184,56 +184,177 @@ pub fn chip_button(ui: &mut Ui, text: &str, selected: bool) -> Response {
     ui.add(btn)
 }
 
-/// Solid filled red hardware dot (for active playback indicators).
+/// Signature rounded-rectangle red hardware indicator (Nothing-inspired accent everywhere).
 pub fn paint_red_dot(ui: &mut Ui, radius: f32) {
-    let d = radius * 2.0 + 4.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(d, d), Sense::hover());
-    ui.painter().circle_filled(rect.center(), radius, ACCENT_RED);
+    let side = (radius * 2.0).max(6.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(side + 4.0, side + 4.0), Sense::hover());
+    let r = Rect::from_center_size(rect.center(), vec2(side, side));
+    ui.painter().rect_filled(r, Rounding::same((side * 0.28).clamp(1.6, 3.0)), ACCENT_RED);
 }
 
-/// Signature rectangular red indicator block (Nothing-inspired branding accent).
+/// Signature rounded-rectangle red indicator block (Nothing-inspired branding accent).
 pub fn paint_red_rect(ui: &mut Ui, w: f32, h: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(w + 4.0, h + 4.0), Sense::hover());
     let r = Rect::from_center_size(rect.center(), vec2(w, h));
-    ui.painter().rect_filled(r, Rounding::same(2.0), ACCENT_RED);
+    ui.painter().rect_filled(r, Rounding::same(2.2), ACCENT_RED);
+}
+
+fn nothing_glyph_5x7(ch: char) -> [&'static str; 7] {
+    match ch.to_ascii_uppercase() {
+        'A' => [".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
+        'B' => ["####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."],
+        'C' => [".####", "#....", "#....", "#....", "#....", "#....", ".####"],
+        'D' => ["####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."],
+        'E' => ["#####", "#....", "#....", "####.", "#....", "#....", "#####"],
+        'F' => ["#####", "#....", "#....", "####.", "#....", "#....", "#...."],
+        'G' => [".####", "#....", "#....", "#..##", "#...#", "#...#", ".####"],
+        'H' => ["#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
+        'I' => [".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."],
+        'J' => ["..###", "...#.", "...#.", "...#.", "#..#.", "#..#.", ".##.."],
+        'K' => ["#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"],
+        'L' => ["#....", "#....", "#....", "#....", "#....", "#....", "#####"],
+        'M' => ["#...#", "##.##", "#.#.#", "#...#", "#...#", "#...#", "#...#"],
+        'N' => ["#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#"],
+        'O' => [".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
+        'P' => ["####.", "#...#", "#...#", "####.", "#....", "#....", "#...."],
+        'Q' => [".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#"],
+        'R' => ["####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"],
+        'S' => [".####", "#....", "#....", ".###.", "....#", "....#", "####."],
+        'T' => ["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."],
+        'U' => ["#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
+        'V' => ["#...#", "#...#", "#...#", "#...#", ".#.#.", ".#.#.", "..#.."],
+        'W' => ["#...#", "#...#", "#...#", "#...#", "#.#.#", "##.##", "#...#"],
+        'X' => ["#...#", ".#.#.", "..#..", "..#..", "..#..", ".#.#.", "#...#"],
+        'Y' => ["#...#", ".#.#.", "..#..", "..#..", "..#..", "..#..", "..#.."],
+        'Z' => ["#####", "....#", "...#.", "..#..", ".#...", "#....", "#####"],
+        '0' => [".###.", "#..##", "#.#.#", "#.#.#", "##..#", "#...#", ".###."],
+        '1' => ["..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."],
+        '2' => [".###.", "#...#", "....#", "..##.", ".#...", "#....", "#####"],
+        '3' => ["####.", "....#", "....#", ".###.", "....#", "....#", "####."],
+        '4' => ["#...#", "#...#", "#...#", "#####", "....#", "....#", "....#"],
+        '5' => ["#####", "#....", "####.", "....#", "....#", "#...#", ".###."],
+        '6' => [".###.", "#....", "####.", "#...#", "#...#", "#...#", ".###."],
+        '7' => ["#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."],
+        '8' => [".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."],
+        '9' => [".###.", "#...#", "#...#", ".####", "....#", "....#", ".###."],
+        '-' => [".....", ".....", ".....", ".###.", ".....", ".....", "....."],
+        '.' => [".....", ".....", ".....", ".....", ".....", "..#..", "..#.."],
+        ':' => [".....", "..#..", ".....", ".....", ".....", "..#..", "....."],
+        '/' => ["....#", "...#.", "...#.", "..#..", ".#...", ".#...", "#...."],
+        '+' => [".....", "..#..", "..#..", "#####", "..#..", "..#..", "....."],
+        '&' => [".##..", "#..#.", ".##..", ".#.#.", "#..#.", "#..#.", ".##.#"],
+        ''' => ["..#..", "..#..", ".....", ".....", ".....", ".....", "....."],
+        '(' => ["...#.", "..#..", ".#...", ".#...", ".#...", "..#..", "...#."],
+        ')' => [".#...", "..#..", "...#.", "...#.", "...#.", "..#..", ".#..."],
+        _ => [".....", ".....", ".....", ".....", ".....", ".....", "....."],
+    }
+}
+
+fn paint_nothing_glyphs_at(
+    painter: &egui::Painter,
+    origin: Pos2,
+    text: &str,
+    dot_pitch: f32,
+    color: Color32,
+) {
+    let char_w = 5.0 * dot_pitch;
+    let gap = dot_pitch * 1.35;
+    let r = (dot_pitch * 0.39).max(0.72);
+    let mut x = origin.x;
+    for ch in text.chars() {
+        if ch == ' ' {
+            x += dot_pitch * 3.4;
+            continue;
+        }
+        let g = nothing_glyph_5x7(ch);
+        for (row, line) in g.iter().enumerate() {
+            for (col, b) in line.bytes().enumerate() {
+                if b == b'#' {
+                    let cx = x + (col as f32 + 0.5) * dot_pitch;
+                    let cy = origin.y + (row as f32 + 0.5) * dot_pitch;
+                    painter.circle_filled(pos2(cx, cy), r, color);
+                }
+            }
+        }
+        x += char_w + gap;
+    }
+}
+
+fn measure_nothing_width(text: &str, dot_pitch: f32) -> f32 {
+    let char_w = 5.0 * dot_pitch;
+    let gap = dot_pitch * 1.35;
+    let mut w = 0.0_f32;
+    let mut first = true;
+    for ch in text.chars() {
+        if ch == ' ' {
+            w += dot_pitch * 3.4;
+            first = true;
+            continue;
+        }
+        if !first {
+            w += gap;
+        }
+        w += char_w;
+        first = false;
+    }
+    w
+}
+
+/// Paint any ASCII heading or label in authentic Nothing OS 5x7 dot-matrix typography at exact `height_px`.
+/// Falls back cleanly to standard Unicode text for non-ASCII playlist titles.
+pub fn paint_nothing_text(ui: &mut Ui, text: &str, height_px: f32, color: Color32) {
+    if !text.is_ascii() {
+        ui.label(egui::RichText::new(text).size(height_px * 1.15).strong().color(color));
+        return;
+    }
+    let dot_pitch = (height_px / 7.0).max(1.25);
+    let w = measure_nothing_width(text, dot_pitch).max(4.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, height_px), Sense::hover());
+    paint_nothing_glyphs_at(ui.painter(), rect.min, text, dot_pitch, color);
 }
 
 /// Nothing-inspired 5x7 dot-matrix LED wordmark painted cleanly in vector circles.
 pub fn paint_nothing_wordmark(ui: &mut Ui, text: &str, dot_pitch: f32) {
-    fn glyph_5x7(ch: char) -> [&'static str; 7] {
-        match ch.to_ascii_uppercase() {
-            'B' => ["####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."],
-            'E' => ["#####", "#....", "#....", "####.", "#....", "#....", "#####"],
-            'A' => [".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
-            'T' => ["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."],
-            'S' => [".####", "#....", "#....", ".###.", "....#", "....#", "####."],
-            _ => [".....", ".....", ".....", ".....", ".....", ".....", "....."],
-        }
-    }
-    let chars: Vec<char> = text.chars().collect();
-    if chars.is_empty() {
-        return;
-    }
-    let char_w = 5.0 * dot_pitch;
-    let gap = dot_pitch * 2.0;
-    let total_w = chars.len() as f32 * char_w + (chars.len().saturating_sub(1)) as f32 * gap;
-    let total_h = 7.0 * dot_pitch;
-    let (rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
+    paint_nothing_text(ui, text, dot_pitch * 7.0, ACCENT_WHITE);
+}
+
+/// Sidebar pill button rendered in compact Nothing OS dot-matrix font without increasing size.
+pub fn nothing_nav_button(ui: &mut Ui, label: &str, active: bool) -> Response {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
+    let (fill, fg) = if active {
+        (ACCENT_WHITE, BG_BLACK)
+    } else if resp.hovered() {
+        (SURFACE_HOVER, ACCENT_WHITE)
+    } else {
+        (BG_BLACK, TEXT_SECONDARY)
+    };
     let p = ui.painter();
-    let r = (dot_pitch * 0.36).max(1.2);
-    for (ci, &ch) in chars.iter().enumerate() {
-        let g = glyph_5x7(ch);
-        let ox = rect.left() + ci as f32 * (char_w + gap);
-        for (row, line) in g.iter().enumerate() {
-            for (col, b) in line.bytes().enumerate() {
-                if b == b'#' {
-                    let cx = ox + (col as f32 + 0.5) * dot_pitch;
-                    let cy = rect.top() + (row as f32 + 0.5) * dot_pitch;
-                    p.circle_filled(pos2(cx, cy), r, ACCENT_WHITE);
-                }
-            }
+    p.rect_filled(rect, Rounding::same(999.0), fill);
+    if !label.is_ascii() {
+        p.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(13.0),
+            fg,
+        );
+    } else {
+        let mut h = 9.8_f32;
+        let mut pitch = h / 7.0;
+        let max_w = (w - 22.0).max(40.0);
+        let measured = measure_nothing_width(label, pitch);
+        if measured > max_w {
+            let scale = max_w / measured;
+            pitch = (pitch * scale).max(1.0);
+            h = pitch * 7.0;
         }
+        let tw = measure_nothing_width(label, pitch);
+        let ox = rect.center().x - tw * 0.5;
+        let oy = rect.center().y - h * 0.5;
+        paint_nothing_glyphs_at(p, pos2(ox, oy), label, pitch, fg);
     }
+    resp
 }
 
 /// Close button: pure black with subtle border by default, solid RED only on hover.
