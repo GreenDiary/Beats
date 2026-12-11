@@ -1,0 +1,481 @@
+//! High-level Player controller: queue, shuffle/repeat, ReplayGain leveling, sleep timer, session.
+use crate::audio::dsp::DspParams;
+use crate::audio::engine::{AudioEngine, EngineEvent, PlaybackState, TrackSource};
+use crate::config::{SessionState, Settings};
+use crate::library::db::{Library, Track};
+use crate::library::streaming::resolve_stream_url;
+use rand::seq::SliceRandom;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SleepMode {
+    Off,
+    Minutes(u32),
+    EndOfTrack,
+}
+
+pub struct Player {
+    pub lib: Library,
+    pub engine: AudioEngine,
+    pub queue: Vec<i64>,
+    pub orig_queue: Vec<i64>,
+    pub index: Option<usize>,
+    pub current: Option<Track>,
+    pub counted_play: bool,
+    pub sleep_mode: SleepMode,
+    sleep_deadline: Option<Instant>,
+    sleep_orig_vol: Option<f32>,
+    cookies: Arc<Mutex<String>>,
+}
+
+impl Player {
+    pub fn new(lib: Library, settings: &Settings) -> Self {
+        let cookies = Arc::new(Mutex::new(settings.ytdlp_cookies.clone()));
+        let cookies_c = Arc::clone(&cookies);
+        let resolver = Arc::new(move |src: &TrackSource| {
+            let ck = cookies_c.lock().map(|g| g.clone()).unwrap_or_default();
+            resolve_stream_url(&src.source_kind, src.url.as_deref(), &src.artist, &src.title, &ck)
+        });
+
+        let dsp = dsp_from_settings(settings);
+        let engine = AudioEngine::new(
+            dsp,
+            settings.volume,
+            settings.muted,
+            settings.crossfade,
+            settings.gapless,
+            settings.output_device.clone(),
+            settings.fade_pause_ms,
+            resolver,
+        );
+
+        Self {
+            lib,
+            engine,
+            queue: Vec::new(),
+            orig_queue: Vec::new(),
+            index: None,
+            current: None,
+            counted_play: false,
+            sleep_mode: SleepMode::Off,
+            sleep_deadline: None,
+            sleep_orig_vol: None,
+            cookies,
+        }
+    }
+
+    pub fn sync_settings(&self, s: &Settings) {
+        self.engine.update_dsp(dsp_from_settings(s));
+        self.engine.set_volume(s.volume);
+        self.engine.set_muted(s.muted);
+        self.engine.set_crossfade(s.crossfade);
+        self.engine.set_gapless(s.gapless);
+        if let Ok(mut ck) = self.cookies.lock() {
+            *ck = s.ytdlp_cookies.clone();
+        }
+    }
+
+    pub fn gain_for(&self, t: &Track, s: &Settings) -> f32 {
+        let db = match s.leveling.as_str() {
+            "rg_track" => t.rg_track.or(t.rg_album).unwrap_or(0.0) + s.leveling_preamp as f64,
+            "rg_album" => t.rg_album.or(t.rg_track).unwrap_or(0.0) + s.leveling_preamp as f64,
+            "smart" => {
+                if let Some(lufs) = t.lufs {
+                    (s.leveling_target as f64 - lufs).clamp(-12.0, 12.0) + s.leveling_preamp as f64
+                } else {
+                    t.rg_track.unwrap_or(0.0) + s.leveling_preamp as f64
+                }
+            }
+            _ => return 1.0,
+        };
+        10.0_f64.powf(db / 20.0) as f32
+    }
+
+    fn make_source(&self, t: &Track, qindex: usize, s: &Settings) -> TrackSource {
+        TrackSource {
+            track_id: t.id,
+            queue_index: qindex,
+            path: t.path.clone(),
+            source_kind: t.source.clone(),
+            url: t.url.clone(),
+            title: t.title.clone(),
+            artist: t.artist.clone(),
+            duration: t.duration,
+            gain_linear: self.gain_for(t, s),
+        }
+    }
+
+    fn peek_next_index(&self, s: &Settings) -> Option<usize> {
+        let idx = self.index?;
+        if self.queue.is_empty() {
+            return None;
+        }
+        match s.repeat.as_str() {
+            "one" => Some(idx),
+            "all" => Some((idx + 1) % self.queue.len()),
+            _ => {
+                if idx + 1 < self.queue.len() {
+                    Some(idx + 1)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    pub fn sync_next_hint(&self, s: &Settings) {
+        if self.sleep_mode == SleepMode::EndOfTrack {
+            self.engine.set_next_track(None);
+            return;
+        }
+        let next_src = self
+            .peek_next_index(s)
+            .and_then(|ni| self.queue.get(ni).copied().map(|id| (ni, id)))
+            .and_then(|(ni, id)| self.lib.get_track(id).map(|t| self.make_source(&t, ni, s)));
+        self.engine.set_next_track(next_src);
+    }
+
+    pub fn play_tracks(&mut self, ids: Vec<i64>, start: usize, s: &Settings) {
+        if ids.is_empty() {
+            return;
+        }
+        let start = start.min(ids.len() - 1);
+        self.orig_queue = ids.clone();
+        if s.shuffle && ids.len() > 1 {
+            let chosen = ids[start];
+            let mut rest: Vec<i64> = ids
+                .into_iter()
+                .enumerate()
+                .filter(|&(i, _)| i != start)
+                .map(|(_, id)| id)
+                .collect();
+            rest.shuffle(&mut rand::thread_rng());
+            self.queue = std::iter::once(chosen).chain(rest).collect();
+            self.play_index(0, 0.0, true, s);
+        } else {
+            self.queue = ids;
+            self.play_index(start, 0.0, true, s);
+        }
+    }
+
+    pub fn play_index(&mut self, idx: usize, start_sec: f64, autoplay: bool, s: &Settings) {
+        let Some(&tid) = self.queue.get(idx) else {
+            return;
+        };
+        let Some(track) = self.lib.get_track(tid) else {
+            return;
+        };
+        self.maybe_record_skip(s);
+        self.index = Some(idx);
+        self.current = Some(track.clone());
+        self.counted_play = false;
+        let src = self.make_source(&track, idx, s);
+        self.engine.load(src, start_sec, autoplay);
+        self.sync_next_hint(s);
+    }
+
+    fn maybe_record_skip(&self, s: &Settings) {
+        if let Some(ref cur) = self.current {
+            if !self.counted_play && cur.duration > 10.0 {
+                let pos = self.engine.position();
+                if pos > 3.0 && pos < cur.duration * s.play_count_threshold as f64 {
+                    self.lib.record_skip(cur.id);
+                }
+            }
+        }
+    }
+
+    pub fn toggle(&mut self, s: &Settings) {
+        if self.current.is_none() && !self.queue.is_empty() {
+            self.play_index(0, 0.0, true, s);
+        } else {
+            self.engine.toggle();
+        }
+    }
+
+    pub fn next(&mut self, s: &Settings) {
+        if let Some(ni) = self.peek_next_index(s) {
+            self.play_index(ni, 0.0, true, s);
+        } else {
+            self.engine.stop();
+        }
+    }
+
+    pub fn prev(&mut self, s: &Settings) {
+        if self.engine.position() > 3.0 {
+            self.engine.seek(0.0);
+            return;
+        }
+        if let Some(idx) = self.index {
+            if idx > 0 {
+                self.play_index(idx - 1, 0.0, true, s);
+            } else if s.repeat == "all" && !self.queue.is_empty() {
+                self.play_index(self.queue.len() - 1, 0.0, true, s);
+            } else {
+                self.engine.seek(0.0);
+            }
+        }
+    }
+
+    pub fn seek(&self, sec: f64) {
+        self.engine.seek(sec.max(0.0));
+    }
+
+    pub fn seek_rel(&self, delta: f64) {
+        let dur = self.current.as_ref().map(|t| t.duration).unwrap_or(0.0);
+        let target = (self.engine.position() + delta).clamp(0.0, dur.max(0.0));
+        self.engine.seek(target);
+    }
+
+    pub fn toggle_shuffle(&mut self, s: &mut Settings) {
+        s.shuffle = !s.shuffle;
+        s.save();
+        if self.queue.len() <= 1 {
+            return;
+        }
+        let cur_id = self.current.as_ref().map(|t| t.id);
+        if s.shuffle {
+            let mut rest: Vec<i64> = self
+                .queue
+                .iter()
+                .copied()
+                .filter(|&id| Some(id) != cur_id)
+                .collect();
+            rest.shuffle(&mut rand::thread_rng());
+            if let Some(cid) = cur_id {
+                self.queue = std::iter::once(cid).chain(rest).collect();
+                self.index = Some(0);
+            } else {
+                self.queue = rest;
+            }
+        } else if !self.orig_queue.is_empty() {
+            self.queue = self.orig_queue.clone();
+            if let Some(cid) = cur_id {
+                self.index = self.queue.iter().position(|&id| id == cid);
+            }
+        }
+        self.sync_next_hint(s);
+    }
+
+    pub fn cycle_repeat(&mut self, s: &mut Settings) {
+        s.repeat = match s.repeat.as_str() {
+            "off" => "all".into(),
+            "all" => "one".into(),
+            _ => "off".into(),
+        };
+        s.save();
+        self.sync_next_hint(s);
+    }
+
+    pub fn add_to_queue(&mut self, ids: &[i64], s: &Settings) {
+        self.queue.extend_from_slice(ids);
+        self.orig_queue.extend_from_slice(ids);
+        self.sync_next_hint(s);
+    }
+
+    pub fn play_next(&mut self, ids: &[i64], s: &Settings) {
+        let pos = self.index.map(|i| i + 1).unwrap_or(0).min(self.queue.len());
+        for (offset, &id) in ids.iter().enumerate() {
+            self.queue.insert(pos + offset, id);
+        }
+        self.sync_next_hint(s);
+    }
+
+    pub fn remove_from_queue(&mut self, pos: usize, s: &Settings) {
+        if pos >= self.queue.len() {
+            return;
+        }
+        self.queue.remove(pos);
+        if let Some(idx) = self.index {
+            if pos < idx {
+                self.index = Some(idx - 1);
+            } else if pos == idx {
+                self.index = None;
+            }
+        }
+        self.sync_next_hint(s);
+    }
+
+    pub fn clear_upcoming(&mut self, s: &Settings) {
+        if let Some(idx) = self.index {
+            self.queue.truncate(idx + 1);
+        } else {
+            self.queue.clear();
+        }
+        self.sync_next_hint(s);
+    }
+
+    pub fn shuffle_upcoming(&mut self, s: &Settings) {
+        if let Some(idx) = self.index {
+            if idx + 1 < self.queue.len() {
+                self.queue[idx + 1..].shuffle(&mut rand::thread_rng());
+                self.sync_next_hint(s);
+            }
+        }
+    }
+
+    pub fn add_similar(&mut self, count: usize, s: &Settings) -> usize {
+        let Some(ref cur) = self.current else {
+            return 0;
+        };
+        let sims = self.lib.similar_tracks(cur, count);
+        let ids: Vec<i64> = sims.into_iter().map(|t| t.id).collect();
+        let n = ids.len();
+        self.add_to_queue(&ids, s);
+        n
+    }
+
+    pub fn toggle_favorite(&mut self, tid: Option<i64>) -> Option<bool> {
+        let id = tid.or_else(|| self.current.as_ref().map(|t| t.id))?;
+        let t = self.lib.get_track(id)?;
+        let next = !t.favorite;
+        self.lib.set_favorite(id, next);
+        if let Some(ref mut cur) = self.current {
+            if cur.id == id {
+                cur.favorite = next;
+            }
+        }
+        Some(next)
+    }
+
+    pub fn set_sleep(&mut self, mode: SleepMode, s: &Settings) {
+        self.sleep_mode = mode;
+        self.sleep_orig_vol = None;
+        match mode {
+            SleepMode::Off => self.sleep_deadline = None,
+            SleepMode::Minutes(m) => {
+                self.sleep_deadline = Some(Instant::now() + Duration::from_secs(m as u64 * 60));
+            }
+            SleepMode::EndOfTrack => {
+                self.sleep_deadline = None;
+            }
+        }
+        self.sync_next_hint(s);
+    }
+
+    pub fn sleep_remaining_secs(&self) -> Option<u64> {
+        self.sleep_deadline
+            .map(|d| d.saturating_duration_since(Instant::now()).as_secs())
+    }
+
+    /// Tick called every UI frame: polls engine events, updates play count threshold & sleep fade.
+    pub fn tick(&mut self, s: &Settings) -> Vec<String> {
+        let mut notices = Vec::new();
+        let events = self.engine.poll_events();
+        for ev in events {
+            match ev {
+                EngineEvent::TrackStarted(src) => {
+                    self.index = Some(src.queue_index);
+                    self.current = self.lib.get_track(src.track_id);
+                    self.counted_play = false;
+                    self.sync_next_hint(s);
+                }
+                EngineEvent::TrackEnded(_) => {
+                    if self.sleep_mode == SleepMode::EndOfTrack {
+                        self.sleep_mode = SleepMode::Off;
+                        self.engine.stop();
+                        notices.push("Sleep timer paused playback".into());
+                    } else if let Some(ni) = self.peek_next_index(s) {
+                        self.play_index(ni, 0.0, true, s);
+                    } else {
+                        self.engine.stop();
+                    }
+                }
+                EngineEvent::AnalysisDone(tid, summary) => {
+                    self.lib
+                        .save_analysis(tid, summary.lufs, summary.peak_db, summary.dr);
+                    if let Some(ref mut cur) = self.current {
+                        if cur.id == tid {
+                            if summary.lufs.is_some() {
+                                cur.lufs = summary.lufs;
+                            }
+                            if summary.peak_db.is_some() {
+                                cur.peak = summary.peak_db;
+                            }
+                            if summary.dr.is_some() {
+                                cur.dr = summary.dr;
+                            }
+                        }
+                    }
+                }
+                EngineEvent::Error(msg) => {
+                    notices.push(format!("Playback error: {msg}"));
+                }
+                _ => {}
+            }
+        }
+
+        // Play count threshold check
+        if self.engine.state == PlaybackState::Playing && !self.counted_play {
+            if let Some(ref mut cur) = self.current {
+                let dur = cur.duration.max(1.0);
+                if self.engine.position() >= dur * s.play_count_threshold as f64 {
+                    self.counted_play = true;
+                    cur.play_count += 1;
+                    self.lib.record_play(cur.id);
+                }
+            }
+        }
+
+        // Sleep timer countdown with 15-second linear fade-out
+        if let Some(deadline) = self.sleep_deadline {
+            let now = Instant::now();
+            if now >= deadline {
+                self.sleep_deadline = None;
+                self.sleep_mode = SleepMode::Off;
+                self.engine.pause();
+                if let Some(orig) = self.sleep_orig_vol.take() {
+                    self.engine.set_volume(orig);
+                }
+                notices.push("Sleep timer paused playback".into());
+            } else {
+                let rem = deadline.duration_since(now).as_secs_f32();
+                if rem < 15.0 {
+                    let orig = *self.sleep_orig_vol.get_or_insert(s.volume);
+                    self.engine.set_volume(orig * (rem / 15.0).clamp(0.0, 1.0));
+                }
+            }
+        }
+
+        notices
+    }
+
+    pub fn save_session(&self, s: &mut Settings) {
+        if let Some(idx) = self.index {
+            s.session = Some(SessionState {
+                queue: self.queue.clone(),
+                index: idx,
+                position: self.engine.position(),
+            });
+            s.save();
+        }
+    }
+
+    pub fn restore_session(&mut self, s: &Settings) {
+        if !s.resume_session {
+            return;
+        }
+        if let Some(ref sess) = s.session {
+            if !sess.queue.is_empty() && sess.index < sess.queue.len() {
+                self.queue = sess.queue.clone();
+                self.orig_queue = sess.queue.clone();
+                self.play_index(sess.index, sess.position, false, s);
+            }
+        }
+    }
+}
+
+pub fn dsp_from_settings(s: &Settings) -> DspParams {
+    DspParams {
+        eq_enabled: s.eq_enabled,
+        eq_gains: s.eq_gains,
+        eq_preamp: s.eq_preamp,
+        bass_boost: s.bass_boost,
+        swap_channels: s.swap_channels,
+        mono: s.mono,
+        stereo_width: s.stereo_width,
+        balance: s.balance,
+        limiter: s.limiter,
+    }
+}

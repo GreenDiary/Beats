@@ -1,0 +1,766 @@
+//! Threaded audio engine powered by rodio (WASAPI Shared via cpal) + Symphonia,
+//! with a clean `AudioBackend` trait hook for future WASAPI Exclusive mode.
+use crate::audio::analyzer::{AnalysisSummary, SharedAnalyzer};
+use crate::audio::decoder::{open_decoder, AudioDecoder, StreamFormat};
+use crate::audio::dsp::{DspChain, DspParams, LinearResampler};
+use cpal::traits::{DeviceTrait, HostTrait};
+use rodio::{OutputStream, OutputStreamHandle, Sink, Source};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+const BLOCK_FRAMES: usize = 2048;
+const MAX_QUEUED_FRAMES: usize = 48000 / 2; // ~0.5s buffer
+
+#[derive(Debug, Clone)]
+pub struct TrackSource {
+    pub track_id: i64,
+    pub queue_index: usize,
+    pub path: String,
+    pub source_kind: String, // "local" | "youtube" | "spotify"
+    pub url: Option<String>,
+    pub title: String,
+    pub artist: String,
+    pub duration: f64,
+    pub gain_linear: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackState {
+    Stopped,
+    Buffering,
+    Playing,
+    Paused,
+}
+
+#[derive(Debug, Clone)]
+pub enum EngineEvent {
+    StateChanged(PlaybackState),
+    TrackStarted(TrackSource),
+    TrackEnded(TrackSource),
+    AnalysisDone(i64, AnalysisSummary),
+    FormatChanged(StreamFormat),
+    Error(String),
+}
+
+/// Extensible backend trait: v1 implements RodioWasapiSharedBackend;
+/// a future `WasapiExclusiveBackend` can implement this exact trait.
+pub trait AudioBackend {
+    fn open_stream(
+        &mut self,
+        device_name: Option<&str>,
+        sample_rate: u32,
+        source: BeatsAudioSource,
+    ) -> Result<(), String>;
+    fn stop_stream(&mut self);
+}
+
+pub struct RodioWasapiSharedBackend {
+    _stream: Option<OutputStream>,
+    _handle: Option<OutputStreamHandle>,
+    sink: Option<Sink>,
+}
+
+impl RodioWasapiSharedBackend {
+    pub fn new() -> Self {
+        Self {
+            _stream: None,
+            _handle: None,
+            sink: None,
+        }
+    }
+}
+
+impl AudioBackend for RodioWasapiSharedBackend {
+    fn open_stream(
+        &mut self,
+        device_name: Option<&str>,
+        _sample_rate: u32,
+        source: BeatsAudioSource,
+    ) -> Result<(), String> {
+        self.stop_stream();
+        let host = cpal::default_host();
+        let chosen = if let Some(name) = device_name {
+            host.output_devices()
+                .ok()
+                .and_then(|mut devs| devs.find(|d| d.name().ok().as_deref() == Some(name)))
+        } else {
+            None
+        };
+
+        let (stream, handle) = match chosen {
+            Some(dev) => OutputStream::try_from_device(&dev)
+                .map_err(|e| format!("failed to open device: {e}"))?,
+            None => OutputStream::try_default()
+                .map_err(|e| format!("failed to open default audio output: {e}"))?,
+        };
+        let sink = Sink::try_new(&handle).map_err(|e| format!("failed to create sink: {e}"))?;
+        sink.append(source);
+        sink.play();
+        self._stream = Some(stream);
+        self._handle = Some(handle);
+        self.sink = Some(sink);
+        Ok(())
+    }
+
+    fn stop_stream(&mut self) {
+        if let Some(s) = self.sink.take() {
+            s.stop();
+        }
+        self._handle = None;
+        self._stream = None;
+    }
+}
+
+pub fn list_output_devices() -> Vec<String> {
+    let host = cpal::default_host();
+    let mut names = Vec::new();
+    if let Ok(devs) = host.output_devices() {
+        for d in devs {
+            if let Ok(n) = d.name() {
+                if !names.contains(&n) {
+                    names.push(n);
+                }
+            }
+        }
+    }
+    names
+}
+
+struct SharedPlaybackBuf {
+    queue: VecDeque<[f32; 2]>,
+    played_frames: u64,
+    fade_gain: f32,
+}
+
+/// Custom `rodio::Source<Item = f32>` pulling DSP-processed stereo frames from the engine thread.
+pub struct BeatsAudioSource {
+    buf: Arc<Mutex<SharedPlaybackBuf>>,
+    analyzer: Arc<SharedAnalyzer>,
+    sample_rate: u32,
+    paused: Arc<AtomicBool>,
+    volume_bits: Arc<AtomicU32>,
+    muted: Arc<AtomicBool>,
+    fade_step: f32,
+    pending_r: Option<f32>,
+    tap_accum: Vec<[f32; 2]>,
+}
+
+impl BeatsAudioSource {
+    fn new(
+        buf: Arc<Mutex<SharedPlaybackBuf>>,
+        analyzer: Arc<SharedAnalyzer>,
+        sample_rate: u32,
+        paused: Arc<AtomicBool>,
+        volume_bits: Arc<AtomicU32>,
+        muted: Arc<AtomicBool>,
+        fade_pause_ms: u32,
+    ) -> Self {
+        let fade_samples = ((sample_rate as f32) * (fade_pause_ms.max(10) as f32 / 1000.0)).max(1.0);
+        Self {
+            buf,
+            analyzer,
+            sample_rate,
+            paused,
+            volume_bits,
+            muted,
+            fade_step: 1.0 / fade_samples,
+            pending_r: None,
+            tap_accum: Vec::with_capacity(256),
+        }
+    }
+}
+
+impl Iterator for BeatsAudioSource {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(r) = self.pending_r.take() {
+            return Some(r);
+        }
+
+        let is_paused = self.paused.load(Ordering::Relaxed);
+        let vol = if self.muted.load(Ordering::Relaxed) {
+            0.0
+        } else {
+            f32::from_bits(self.volume_bits.load(Ordering::Relaxed))
+        };
+
+        let mut frame = [0.0_f32, 0.0_f32];
+        if let Ok(mut guard) = self.buf.lock() {
+            if is_paused {
+                guard.fade_gain = (guard.fade_gain - self.fade_step).max(0.0);
+                if guard.fade_gain > 0.0 {
+                    if let Some(f) = guard.queue.pop_front() {
+                        frame = [f[0] * guard.fade_gain, f[1] * guard.fade_gain];
+                        guard.played_frames += 1;
+                    }
+                }
+            } else {
+                guard.fade_gain = (guard.fade_gain + self.fade_step).min(1.0);
+                if let Some(f) = guard.queue.pop_front() {
+                    frame = [f[0] * guard.fade_gain, f[1] * guard.fade_gain];
+                    guard.played_frames += 1;
+                }
+            }
+        }
+
+        self.tap_accum.push(frame);
+        if self.tap_accum.len() >= 256 {
+            if let Ok(mut ring) = self.analyzer.ring.lock() {
+                ring.push(&self.tap_accum);
+            }
+            self.tap_accum.clear();
+        }
+
+        let l = frame[0] * vol;
+        let r = frame[1] * vol;
+        self.pending_r = Some(r);
+        Some(l)
+    }
+}
+
+impl Source for BeatsAudioSource {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> u16 {
+        2
+    }
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+enum EngineCmd {
+    Load {
+        src: TrackSource,
+        start_sec: f64,
+        autoplay: bool,
+    },
+    Seek(f64),
+    Stop,
+    UpdateDsp(DspParams),
+    SetCrossfade(f32),
+    SetGapless(bool),
+    SetDevice(Option<String>),
+    SetNextTrack(Option<TrackSource>),
+    Shutdown,
+}
+
+pub type StreamResolver = Arc<dyn Fn(&TrackSource) -> Result<(String, HashMap<String, String>), String> + Send + Sync>;
+
+pub struct AudioEngine {
+    cmd_tx: Sender<EngineCmd>,
+    events_rx: Receiver<EngineEvent>,
+    pub analyzer: Arc<SharedAnalyzer>,
+    paused: Arc<AtomicBool>,
+    volume_bits: Arc<AtomicU32>,
+    muted: Arc<AtomicBool>,
+    playback_buf: Arc<Mutex<SharedPlaybackBuf>>,
+    current_sr: Arc<AtomicU32>,
+    base_pos_bits: Arc<Mutex<f64>>,
+    pub state: PlaybackState,
+    pub format: StreamFormat,
+}
+
+impl AudioEngine {
+    pub fn new(
+        dsp_params: DspParams,
+        volume: f32,
+        muted: bool,
+        crossfade: f32,
+        gapless: bool,
+        device_name: Option<String>,
+        fade_pause_ms: u32,
+        resolver: StreamResolver,
+    ) -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::channel::<EngineCmd>();
+        let (ev_tx, events_rx) = mpsc::channel::<EngineEvent>();
+        let analyzer = Arc::new(SharedAnalyzer::new());
+        let paused = Arc::new(AtomicBool::new(true));
+        let volume_bits = Arc::new(AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()));
+        let muted_flag = Arc::new(AtomicBool::new(muted));
+        let playback_buf = Arc::new(Mutex::new(SharedPlaybackBuf {
+            queue: VecDeque::with_capacity(MAX_QUEUED_FRAMES),
+            played_frames: 0,
+            fade_gain: 0.0,
+        }));
+        let current_sr = Arc::new(AtomicU32::new(48000));
+        let base_pos_bits = Arc::new(Mutex::new(0.0_f64));
+
+        let analyzer_t = Arc::clone(&analyzer);
+        let paused_t = Arc::clone(&paused);
+        let vol_t = Arc::clone(&volume_bits);
+        let muted_t = Arc::clone(&muted_flag);
+        let buf_t = Arc::clone(&playback_buf);
+        let sr_t = Arc::clone(&current_sr);
+        let base_pos_t = Arc::clone(&base_pos_bits);
+
+        thread::Builder::new()
+            .name("beats-audio".into())
+            .spawn(move || {
+                producer_loop(
+                    cmd_rx,
+                    ev_tx,
+                    dsp_params,
+                    crossfade,
+                    gapless,
+                    device_name,
+                    fade_pause_ms,
+                    resolver,
+                    analyzer_t,
+                    paused_t,
+                    vol_t,
+                    muted_t,
+                    buf_t,
+                    sr_t,
+                    base_pos_t,
+                );
+            })
+            .expect("spawn audio producer thread");
+
+        Self {
+            cmd_tx,
+            events_rx,
+            analyzer,
+            paused,
+            volume_bits,
+            muted: muted_flag,
+            playback_buf,
+            current_sr,
+            base_pos_bits,
+            state: PlaybackState::Stopped,
+            format: StreamFormat::default(),
+        }
+    }
+
+    pub fn load(&mut self, src: TrackSource, start_sec: f64, autoplay: bool) {
+        self.state = PlaybackState::Buffering;
+        let _ = self.cmd_tx.send(EngineCmd::Load {
+            src,
+            start_sec,
+            autoplay,
+        });
+    }
+
+    pub fn seek(&self, seconds: f64) {
+        let _ = self.cmd_tx.send(EngineCmd::Seek(seconds));
+    }
+
+    pub fn play(&mut self) {
+        self.paused.store(false, Ordering::Relaxed);
+        if self.state == PlaybackState::Paused {
+            self.state = PlaybackState::Playing;
+        }
+    }
+
+    pub fn pause(&mut self) {
+        self.paused.store(true, Ordering::Relaxed);
+        if self.state == PlaybackState::Playing {
+            self.state = PlaybackState::Paused;
+        }
+    }
+
+    pub fn toggle(&mut self) {
+        if self.paused.load(Ordering::Relaxed) {
+            self.play();
+        } else {
+            self.pause();
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.paused.store(true, Ordering::Relaxed);
+        self.state = PlaybackState::Stopped;
+        let _ = self.cmd_tx.send(EngineCmd::Stop);
+    }
+
+    pub fn set_volume(&self, v: f32) {
+        self.volume_bits
+            .store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn set_muted(&self, m: bool) {
+        self.muted.store(m, Ordering::Relaxed);
+    }
+
+    pub fn update_dsp(&self, params: DspParams) {
+        let _ = self.cmd_tx.send(EngineCmd::UpdateDsp(params));
+    }
+
+    pub fn set_crossfade(&self, sec: f32) {
+        let _ = self.cmd_tx.send(EngineCmd::SetCrossfade(sec));
+    }
+
+    pub fn set_gapless(&self, enabled: bool) {
+        let _ = self.cmd_tx.send(EngineCmd::SetGapless(enabled));
+    }
+
+    pub fn set_device(&self, dev: Option<String>) {
+        let _ = self.cmd_tx.send(EngineCmd::SetDevice(dev));
+    }
+
+    pub fn set_next_track(&self, next: Option<TrackSource>) {
+        let _ = self.cmd_tx.send(EngineCmd::SetNextTrack(next));
+    }
+
+    pub fn position(&self) -> f64 {
+        let sr = self.current_sr.load(Ordering::Relaxed).max(1) as f64;
+        let base = self.base_pos_bits.lock().map(|g| *g).unwrap_or(0.0);
+        let played = self
+            .playback_buf
+            .lock()
+            .map(|g| g.played_frames)
+            .unwrap_or(0);
+        base + played as f64 / sr
+    }
+
+    pub fn poll_events(&mut self) -> Vec<EngineEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.events_rx.try_recv() {
+            match &ev {
+                EngineEvent::StateChanged(s) => self.state = *s,
+                EngineEvent::FormatChanged(f) => self.format = f.clone(),
+                _ => {}
+            }
+            out.push(ev);
+        }
+        out
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.cmd_tx.send(EngineCmd::Shutdown);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn producer_loop(
+    cmd_rx: Receiver<EngineCmd>,
+    ev_tx: Sender<EngineEvent>,
+    dsp_params: DspParams,
+    mut crossfade: f32,
+    mut gapless: bool,
+    mut device_name: Option<String>,
+    fade_pause_ms: u32,
+    resolver: StreamResolver,
+    analyzer: Arc<SharedAnalyzer>,
+    paused: Arc<AtomicBool>,
+    volume_bits: Arc<AtomicU32>,
+    muted: Arc<AtomicBool>,
+    playback_buf: Arc<Mutex<SharedPlaybackBuf>>,
+    current_sr: Arc<AtomicU32>,
+    base_pos_bits: Arc<Mutex<f64>>,
+) {
+    let mut backend: Box<dyn AudioBackend> = Box::new(RodioWasapiSharedBackend::new());
+    let mut dsp = DspChain::new(dsp_params);
+    let mut active_dec: Option<Box<dyn AudioDecoder>> = None;
+    let mut active_src: Option<TrackSource> = None;
+    let mut next_src_hint: Option<TrackSource> = None;
+    let mut next_dec: Option<(Box<dyn AudioDecoder>, TrackSource, Option<LinearResampler>)> = None;
+    let mut xf_total: usize = 0;
+    let mut xf_pos: usize = 0;
+    let mut stream_sr: u32 = 0;
+    let mut stream_open = false;
+
+    let open_src = |src: &TrackSource, start_sec: f64| -> Result<Box<dyn AudioDecoder>, String> {
+        if src.source_kind == "local" {
+            open_decoder(&src.path, HashMap::new(), start_sec, src.duration)
+        } else {
+            let (url, headers) = resolver(src)?;
+            open_decoder(&url, headers, start_sec, src.duration)
+        }
+    };
+
+    loop {
+        // Drain pending commands
+        let mut should_exit = false;
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                EngineCmd::Shutdown => {
+                    should_exit = true;
+                    break;
+                }
+                EngineCmd::UpdateDsp(p) => dsp.update_params(p),
+                EngineCmd::SetCrossfade(c) => crossfade = c.max(0.0),
+                EngineCmd::SetGapless(g) => gapless = g,
+                EngineCmd::SetNextTrack(n) => {
+                    next_src_hint = n;
+                    next_dec = None;
+                }
+                EngineCmd::SetDevice(dev) => {
+                    device_name = dev;
+                    if stream_open && stream_sr > 0 {
+                        let source = BeatsAudioSource::new(
+                            Arc::clone(&playback_buf),
+                            Arc::clone(&analyzer),
+                            stream_sr,
+                            Arc::clone(&paused),
+                            Arc::clone(&volume_bits),
+                            Arc::clone(&muted),
+                            fade_pause_ms,
+                        );
+                        if let Err(e) = backend.open_stream(device_name.as_deref(), stream_sr, source) {
+                            let _ = ev_tx.send(EngineEvent::Error(e));
+                        }
+                    }
+                }
+                EngineCmd::Stop => {
+                    active_dec = None;
+                    active_src = None;
+                    next_dec = None;
+                    xf_total = 0;
+                    xf_pos = 0;
+                    paused.store(true, Ordering::Relaxed);
+                    if let Ok(mut g) = playback_buf.lock() {
+                        g.queue.clear();
+                        g.played_frames = 0;
+                    }
+                    if let Ok(mut r) = analyzer.ring.lock() {
+                        r.clear();
+                    }
+                    let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Stopped));
+                }
+                EngineCmd::Seek(sec) => {
+                    if let Some(ref mut dec) = active_dec {
+                        if let Ok(()) = dec.seek(sec) {
+                            if let Ok(mut g) = playback_buf.lock() {
+                                g.queue.clear();
+                                g.played_frames = 0;
+                            }
+                            if let Ok(mut bp) = base_pos_bits.lock() {
+                                *bp = sec.max(0.0);
+                            }
+                            if let Ok(mut l) = analyzer.loudness.lock() {
+                                l.invalidate();
+                            }
+                            dsp.reset();
+                            next_dec = None;
+                            xf_total = 0;
+                            xf_pos = 0;
+                        }
+                    }
+                }
+                EngineCmd::Load {
+                    src,
+                    start_sec,
+                    autoplay,
+                } => {
+                    let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Buffering));
+                    next_dec = None;
+                    xf_total = 0;
+                    xf_pos = 0;
+                    if let Ok(mut g) = playback_buf.lock() {
+                        g.queue.clear();
+                        g.played_frames = 0;
+                    }
+                    match open_src(&src, start_sec) {
+                        Ok(dec) => {
+                            let fmt = dec.format();
+                            let sr = fmt.sample_rate.max(8000);
+                            if !stream_open || sr != stream_sr {
+                                stream_sr = sr;
+                                current_sr.store(sr, Ordering::Relaxed);
+                                if let Ok(mut asr) = analyzer.sample_rate.lock() {
+                                    *asr = sr;
+                                }
+                                let source = BeatsAudioSource::new(
+                                    Arc::clone(&playback_buf),
+                                    Arc::clone(&analyzer),
+                                    sr,
+                                    Arc::clone(&paused),
+                                    Arc::clone(&volume_bits),
+                                    Arc::clone(&muted),
+                                    fade_pause_ms,
+                                );
+                                if let Err(e) =
+                                    backend.open_stream(device_name.as_deref(), sr, source)
+                                {
+                                    let _ = ev_tx.send(EngineEvent::Error(e));
+                                    active_dec = None;
+                                    continue;
+                                }
+                                stream_open = true;
+                            }
+                            if let Ok(mut bp) = base_pos_bits.lock() {
+                                *bp = start_sec.max(0.0);
+                            }
+                            if let Ok(mut l) = analyzer.loudness.lock() {
+                                l.reset(sr);
+                                if start_sec > 0.5 {
+                                    l.invalidate();
+                                }
+                            }
+                            dsp.reset();
+                            let _ = ev_tx.send(EngineEvent::FormatChanged(fmt));
+                            let _ = ev_tx.send(EngineEvent::TrackStarted(src.clone()));
+                            active_dec = Some(dec);
+                            active_src = Some(src);
+                            paused.store(!autoplay, Ordering::Relaxed);
+                            let _ = ev_tx.send(EngineEvent::StateChanged(if autoplay {
+                                PlaybackState::Playing
+                            } else {
+                                PlaybackState::Paused
+                            }));
+                        }
+                        Err(e) => {
+                            active_dec = None;
+                            active_src = None;
+                            let _ = ev_tx.send(EngineEvent::Error(e));
+                            let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Stopped));
+                        }
+                    }
+                }
+            }
+        }
+        if should_exit {
+            backend.stop_stream();
+            break;
+        }
+
+        // Check buffer headroom
+        let queued = playback_buf.lock().map(|g| g.queue.len()).unwrap_or(0);
+        if active_dec.is_none() || queued >= MAX_QUEUED_FRAMES {
+            thread::sleep(Duration::from_millis(8));
+            continue;
+        }
+
+        let gain = active_src.as_ref().map(|s| s.gain_linear).unwrap_or(1.0);
+        let mut frames = active_dec
+            .as_mut()
+            .map(|d| d.read_frames(BLOCK_FRAMES))
+            .unwrap_or_default();
+
+        // Check if we should begin crossfade
+        if crossfade > 0.1 && next_dec.is_none() && next_src_hint.is_some() {
+            if let Some(ref src) = active_src {
+                let dur = src.duration;
+                let sr = stream_sr.max(1) as f64;
+                let base = base_pos_bits.lock().map(|g| *g).unwrap_or(0.0);
+                let played = playback_buf.lock().map(|g| g.played_frames).unwrap_or(0);
+                let pos = base + (played + queued as u64) as f64 / sr;
+                if dur > crossfade as f64 + 1.0 && dur - pos <= crossfade as f64 {
+                    if let Some(ns) = next_src_hint.clone() {
+                        if let Ok(nd) = open_src(&ns, 0.0) {
+                            let nsr = nd.format().sample_rate.max(8000);
+                            let resamp = if nsr != stream_sr {
+                                Some(LinearResampler::new(nsr, stream_sr))
+                            } else {
+                                None
+                            };
+                            xf_total = (crossfade * stream_sr as f32) as usize;
+                            xf_pos = 0;
+                            next_dec = Some((nd, ns, resamp));
+                        }
+                    }
+                }
+            }
+        }
+
+        if frames.is_empty() {
+            // Track finished! Emit loudness analysis if valid
+            if let Some(finished_src) = active_src.take() {
+                if let Ok(l) = analyzer.loudness.lock() {
+                    if l.valid {
+                        let _ = ev_tx.send(EngineEvent::AnalysisDone(
+                            finished_src.track_id,
+                            l.summary(),
+                        ));
+                    }
+                }
+                // Gapless or crossfade handoff
+                if let Some((nd, ns, _)) = next_dec.take() {
+                    let fmt = nd.format();
+                    active_dec = Some(nd);
+                    active_src = Some(ns.clone());
+                    xf_total = 0;
+                    xf_pos = 0;
+                    if let Ok(mut bp) = base_pos_bits.lock() {
+                        *bp = 0.0;
+                    }
+                    if let Ok(mut g) = playback_buf.lock() {
+                        g.played_frames = 0;
+                    }
+                    if let Ok(mut l) = analyzer.loudness.lock() {
+                        l.reset(stream_sr);
+                    }
+                    let _ = ev_tx.send(EngineEvent::FormatChanged(fmt));
+                    let _ = ev_tx.send(EngineEvent::TrackStarted(ns));
+                    continue;
+                } else if gapless {
+                    if let Some(ns) = next_src_hint.take() {
+                        if let Ok(nd) = open_src(&ns, 0.0) {
+                            let fmt = nd.format();
+                            let nsr = fmt.sample_rate.max(8000);
+                            if nsr == stream_sr {
+                                active_dec = Some(nd);
+                                active_src = Some(ns.clone());
+                                if let Ok(mut bp) = base_pos_bits.lock() {
+                                    *bp = 0.0;
+                                }
+                                if let Ok(mut g) = playback_buf.lock() {
+                                    g.played_frames = 0;
+                                }
+                                if let Ok(mut l) = analyzer.loudness.lock() {
+                                    l.reset(stream_sr);
+                                }
+                                let _ = ev_tx.send(EngineEvent::FormatChanged(fmt));
+                                let _ = ev_tx.send(EngineEvent::TrackStarted(ns));
+                                continue;
+                            }
+                        }
+                    }
+                }
+                active_dec = None;
+                let _ = ev_tx.send(EngineEvent::TrackEnded(finished_src));
+            }
+            continue;
+        }
+
+        // Apply leveling gain
+        if (gain - 1.0).abs() > 0.001 {
+            for f in &mut frames {
+                f[0] *= gain;
+                f[1] *= gain;
+            }
+        }
+
+        // Mix crossfade if active
+        if let Some((ref mut nd, ref ns, ref mut resamp)) = next_dec {
+            let raw_next = nd.read_frames(frames.len());
+            let mut next_frames = if let Some(rs) = resamp.as_mut() {
+                rs.process(&raw_next)
+            } else {
+                raw_next
+            };
+            let ng = ns.gain_linear;
+            for (i, f) in frames.iter_mut().enumerate() {
+                let t = ((xf_pos + i) as f32 / xf_total.max(1) as f32).clamp(0.0, 1.0);
+                let out_g = (1.0 - t).sqrt();
+                let in_g = t.sqrt();
+                let nf = next_frames.get_mut(i).copied().unwrap_or([0.0, 0.0]);
+                f[0] = f[0] * out_g + nf[0] * ng * in_g;
+                f[1] = f[1] * out_g + nf[1] * ng * in_g;
+            }
+            xf_pos += frames.len();
+        }
+
+        // Feed loudness meter (pre-DSP or post-gain)
+        if let Ok(mut l) = analyzer.loudness.lock() {
+            l.push(&frames);
+        }
+
+        // Apply 10-band EQ + stereo tools + soft limiter
+        dsp.process(&mut frames, stream_sr);
+
+        if let Ok(mut g) = playback_buf.lock() {
+            g.queue.extend(frames);
+        }
+    }
+}

@@ -1,0 +1,56 @@
+[package]
+name = "beats"
+version = "1.0.0"
+edition = "2021"
+description = "Beats — Pure-black AMOLED, lossless-friendly desktop music player for Windows 11."
+authors = ["GreenDiary"]
+license = "MIT"
+repository = "https://github.com/GreenDiary/Beats"
+
+[[bin]]
+name = "Beats"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow"] }
+egui = "0.29"
+rodio = { version = "0.19", default-features = false }
+cpal = "0.15"
+symphonia = { version = "0.5", features = ["all"] }
+rustfft = "6"
+rusqlite = { version = "0.32", features = ["bundled"] }
+lofty = "0.21"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "ico"] }
+notify = "6"
+walkdir = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+urlencoding = "2"
+rand = "0.8"
+rfd = "0.15"
+arboard = "3"
+open = "5"
+directories = "5"
+regex = "1"
+log = "0.4"
+env_logger = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+global-hotkey = "0.6"
+tray-icon = "0.19"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_Shell",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

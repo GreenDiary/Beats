@@ -1,0 +1,845 @@
+//! SQLite-backed music library with WAL mode, smart lists, playlists, and M3U/M3U8 support.
+use crate::config::data_dir;
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn now_ts() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Track {
+    pub id: i64,
+    pub path: String,
+    pub source: String, // "local" | "youtube" | "spotify"
+    pub url: Option<String>,
+    pub thumb: Option<String>,
+    pub title: String,
+    pub artist: String,
+    pub albumartist: String,
+    pub album: String,
+    pub genre: String,
+    pub year: i32,
+    pub track: i32,
+    pub tracktotal: i32,
+    pub disc: i32,
+    pub disctotal: i32,
+    pub composer: String,
+    pub comment: String,
+    pub duration: f64,
+    pub bitrate: i32,
+    pub samplerate: i32,
+    pub bitdepth: i32,
+    pub channels: i32,
+    pub codec: String,
+    pub lossless: bool,
+    pub filesize: i64,
+    pub mtime: f64,
+    pub added: f64,
+    pub play_count: i32,
+    pub skip_count: i32,
+    pub last_played: Option<f64>,
+    pub favorite: bool,
+    pub rating: i32,
+    pub has_art: bool,
+    pub rg_track: Option<f64>,
+    pub rg_album: Option<f64>,
+    pub lufs: Option<f64>,
+    pub peak: Option<f64>,
+    pub dr: Option<f64>,
+    pub folder: String,
+}
+
+impl Track {
+    pub fn display_album_artist(&self) -> &str {
+        if !self.albumartist.trim().is_empty() {
+            self.albumartist.trim()
+        } else if !self.artist.trim().is_empty() {
+            self.artist.trim()
+        } else {
+            "Unknown Artist"
+        }
+    }
+
+    pub fn is_hires(&self) -> bool {
+        self.lossless && (self.samplerate > 48000 || self.bitdepth > 16)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Playlist {
+    pub id: i64,
+    pub name: String,
+    pub created: f64,
+    pub description: String,
+    pub origin: Option<String>,
+    pub link: Option<String>,
+    pub thumb: Option<String>,
+    pub synced: Option<f64>,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct AlbumSummary {
+    pub album: String,
+    pub album_artist: String,
+    pub year: i32,
+    pub track_count: usize,
+    pub sample_track_id: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ArtistSummary {
+    pub name: String,
+    pub track_count: usize,
+    pub album_count: usize,
+    pub sample_track_id: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct GenreSummary {
+    pub name: String,
+    pub track_count: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LibraryStats {
+    pub total_tracks: usize,
+    pub total_albums: usize,
+    pub total_artists: usize,
+    pub total_duration: f64,
+    pub lossless_count: usize,
+    pub total_plays: i64,
+}
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS tracks(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path TEXT UNIQUE NOT NULL,
+  source TEXT DEFAULT 'local',
+  url TEXT, thumb TEXT,
+  title TEXT, artist TEXT, albumartist TEXT, album TEXT, genre TEXT,
+  year INTEGER DEFAULT 0, track INTEGER DEFAULT 0, tracktotal INTEGER DEFAULT 0,
+  disc INTEGER DEFAULT 0, disctotal INTEGER DEFAULT 0, composer TEXT, comment TEXT,
+  duration REAL DEFAULT 0, bitrate INTEGER DEFAULT 0, samplerate INTEGER DEFAULT 0,
+  bitdepth INTEGER DEFAULT 0, channels INTEGER DEFAULT 0, codec TEXT, lossless INTEGER DEFAULT 0,
+  filesize INTEGER DEFAULT 0, mtime REAL DEFAULT 0, added REAL DEFAULT 0,
+  play_count INTEGER DEFAULT 0, skip_count INTEGER DEFAULT 0, last_played REAL,
+  favorite INTEGER DEFAULT 0, rating INTEGER DEFAULT 0,
+  has_art INTEGER DEFAULT 0, rg_track REAL, rg_album REAL,
+  lufs REAL, peak REAL, dr REAL, folder TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_album ON tracks(album, albumartist);
+CREATE INDEX IF NOT EXISTS ix_artist ON tracks(artist);
+CREATE TABLE IF NOT EXISTS folders(path TEXT PRIMARY KEY, added REAL);
+CREATE TABLE IF NOT EXISTS playlists(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT,
+  created REAL,
+  description TEXT DEFAULT '',
+  smart TEXT,
+  origin TEXT,
+  link TEXT,
+  thumb TEXT,
+  synced REAL
+);
+CREATE TABLE IF NOT EXISTS playlist_items(playlist_id INTEGER, track_id INTEGER, pos INTEGER);
+CREATE TABLE IF NOT EXISTS history(track_id INTEGER, ts REAL);
+"#;
+
+fn row_to_track(r: &Row<'_>) -> rusqlite::Result<Track> {
+    Ok(Track {
+        id: r.get("id")?,
+        path: r.get::<_, Option<String>>("path")?.unwrap_or_default(),
+        source: r
+            .get::<_, Option<String>>("source")?
+            .unwrap_or_else(|| "local".into()),
+        url: r.get("url")?,
+        thumb: r.get("thumb")?,
+        title: r.get::<_, Option<String>>("title")?.unwrap_or_default(),
+        artist: r.get::<_, Option<String>>("artist")?.unwrap_or_default(),
+        albumartist: r.get::<_, Option<String>>("albumartist")?.unwrap_or_default(),
+        album: r.get::<_, Option<String>>("album")?.unwrap_or_default(),
+        genre: r.get::<_, Option<String>>("genre")?.unwrap_or_default(),
+        year: r.get::<_, Option<i32>>("year")?.unwrap_or(0),
+        track: r.get::<_, Option<i32>>("track")?.unwrap_or(0),
+        tracktotal: r.get::<_, Option<i32>>("tracktotal")?.unwrap_or(0),
+        disc: r.get::<_, Option<i32>>("disc")?.unwrap_or(0),
+        disctotal: r.get::<_, Option<i32>>("disctotal")?.unwrap_or(0),
+        composer: r.get::<_, Option<String>>("composer")?.unwrap_or_default(),
+        comment: r.get::<_, Option<String>>("comment")?.unwrap_or_default(),
+        duration: r.get::<_, Option<f64>>("duration")?.unwrap_or(0.0),
+        bitrate: r.get::<_, Option<i32>>("bitrate")?.unwrap_or(0),
+        samplerate: r.get::<_, Option<i32>>("samplerate")?.unwrap_or(0),
+        bitdepth: r.get::<_, Option<i32>>("bitdepth")?.unwrap_or(0),
+        channels: r.get::<_, Option<i32>>("channels")?.unwrap_or(0),
+        codec: r.get::<_, Option<String>>("codec")?.unwrap_or_default(),
+        lossless: r.get::<_, Option<i32>>("lossless")?.unwrap_or(0) != 0,
+        filesize: r.get::<_, Option<i64>>("filesize")?.unwrap_or(0),
+        mtime: r.get::<_, Option<f64>>("mtime")?.unwrap_or(0.0),
+        added: r.get::<_, Option<f64>>("added")?.unwrap_or(0.0),
+        play_count: r.get::<_, Option<i32>>("play_count")?.unwrap_or(0),
+        skip_count: r.get::<_, Option<i32>>("skip_count")?.unwrap_or(0),
+        last_played: r.get("last_played")?,
+        favorite: r.get::<_, Option<i32>>("favorite")?.unwrap_or(0) != 0,
+        rating: r.get::<_, Option<i32>>("rating")?.unwrap_or(0),
+        has_art: r.get::<_, Option<i32>>("has_art")?.unwrap_or(0) != 0,
+        rg_track: r.get("rg_track")?,
+        rg_album: r.get("rg_album")?,
+        lufs: r.get("lufs")?,
+        peak: r.get("peak")?,
+        dr: r.get("dr")?,
+        folder: r.get::<_, Option<String>>("folder")?.unwrap_or_default(),
+    })
+}
+
+#[derive(Clone)]
+pub struct Library {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl Library {
+    pub fn open_default() -> Result<Self, String> {
+        let path = data_dir().join("library.db");
+        Self::open(&path)
+    }
+
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let conn = Connection::open(path).map_err(|e| format!("db open failed: {e}"))?;
+        let _ = conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
+        conn.execute_batch(SCHEMA)
+            .map_err(|e| format!("db schema failed: {e}"))?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    pub fn upsert_track(&self, t: &Track) -> Result<i64, String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let added = if t.added > 0.0 { t.added } else { now_ts() };
+        conn.execute(
+            r#"
+            INSERT INTO tracks (
+                path, source, url, thumb, title, artist, albumartist, album, genre,
+                year, track, tracktotal, disc, disctotal, composer, comment,
+                duration, bitrate, samplerate, bitdepth, channels, codec, lossless,
+                filesize, mtime, added, has_art, rg_track, rg_album, folder
+            ) VALUES (
+                ?1,?2,?3,?4,?5,?6,?7,?8,?9,
+                ?10,?11,?12,?13,?14,?15,?16,
+                ?17,?18,?19,?20,?21,?22,?23,
+                ?24,?25,?26,?27,?28,?29,?30
+            )
+            ON CONFLICT(path) DO UPDATE SET
+                source=excluded.source,
+                url=COALESCE(excluded.url, tracks.url),
+                thumb=COALESCE(excluded.thumb, tracks.thumb),
+                title=excluded.title,
+                artist=excluded.artist,
+                albumartist=excluded.albumartist,
+                album=excluded.album,
+                genre=excluded.genre,
+                year=excluded.year,
+                track=excluded.track,
+                tracktotal=excluded.tracktotal,
+                disc=excluded.disc,
+                disctotal=excluded.disctotal,
+                composer=excluded.composer,
+                comment=excluded.comment,
+                duration=excluded.duration,
+                bitrate=excluded.bitrate,
+                samplerate=excluded.samplerate,
+                bitdepth=excluded.bitdepth,
+                channels=excluded.channels,
+                codec=excluded.codec,
+                lossless=excluded.lossless,
+                filesize=excluded.filesize,
+                mtime=excluded.mtime,
+                has_art=excluded.has_art,
+                rg_track=COALESCE(excluded.rg_track, tracks.rg_track),
+                rg_album=COALESCE(excluded.rg_album, tracks.rg_album),
+                folder=excluded.folder
+            "#,
+            params![
+                t.path,
+                t.source,
+                t.url,
+                t.thumb,
+                t.title,
+                t.artist,
+                t.albumartist,
+                t.album,
+                t.genre,
+                t.year,
+                t.track,
+                t.tracktotal,
+                t.disc,
+                t.disctotal,
+                t.composer,
+                t.comment,
+                t.duration,
+                t.bitrate,
+                t.samplerate,
+                t.bitdepth,
+                t.channels,
+                t.codec,
+                if t.lossless { 1 } else { 0 },
+                t.filesize,
+                t.mtime,
+                added,
+                if t.has_art { 1 } else { 0 },
+                t.rg_track,
+                t.rg_album,
+                t.folder
+            ],
+        )
+        .map_err(|e| format!("upsert failed: {e}"))?;
+
+        let id: i64 = conn
+            .query_row("SELECT id FROM tracks WHERE path = ?1", params![t.path], |r| {
+                r.get(0)
+            })
+            .map_err(|e| format!("select id failed: {e}"))?;
+        Ok(id)
+    }
+
+    pub fn get_track(&self, id: i64) -> Option<Track> {
+        let conn = self.conn.lock().ok()?;
+        conn.query_row("SELECT * FROM tracks WHERE id = ?1", params![id], row_to_track)
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn get_track_by_path(&self, path: &str) -> Option<Track> {
+        let conn = self.conn.lock().ok()?;
+        conn.query_row(
+            "SELECT * FROM tracks WHERE path = ?1",
+            params![path],
+            row_to_track,
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    pub fn get_tracks_by_ids(&self, ids: &[i64]) -> Vec<Track> {
+        ids.iter().filter_map(|&id| self.get_track(id)).collect()
+    }
+
+    pub fn all_tracks(&self, order: &str) -> Vec<Track> {
+        let ord = match order {
+            "title" => "title COLLATE NOCASE",
+            "album" => "album COLLATE NOCASE, disc, track",
+            "added" => "added DESC",
+            "duration" => "duration DESC",
+            "plays" => "play_count DESC",
+            "year" => "year DESC, album COLLATE NOCASE, disc, track",
+            _ => "COALESCE(NULLIF(albumartist,''),artist) COLLATE NOCASE, album COLLATE NOCASE, disc, track",
+        };
+        let sql = format!("SELECT * FROM tracks WHERE source = 'local' ORDER BY {ord}");
+        self.query_tracks(&sql, [])
+    }
+
+    pub fn smart_tracks(&self, kind: &str) -> Vec<Track> {
+        let sql = match kind {
+            "recent_played" => {
+                "SELECT * FROM tracks WHERE last_played IS NOT NULL ORDER BY last_played DESC LIMIT 100"
+            }
+            "most_played" => {
+                "SELECT * FROM tracks WHERE play_count > 0 ORDER BY play_count DESC, last_played DESC LIMIT 100"
+            }
+            "recent_added" => "SELECT * FROM tracks WHERE source='local' ORDER BY added DESC LIMIT 100",
+            "favorites" => "SELECT * FROM tracks WHERE favorite = 1 ORDER BY added DESC",
+            "never_played" => {
+                "SELECT * FROM tracks WHERE source='local' AND play_count = 0 ORDER BY added DESC LIMIT 200"
+            }
+            "discovery" => "SELECT * FROM tracks WHERE source='local' ORDER BY RANDOM() LIMIT 50",
+            "lossless" => {
+                "SELECT * FROM tracks WHERE lossless = 1 ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, track"
+            }
+            "hires" => {
+                "SELECT * FROM tracks WHERE lossless = 1 AND (samplerate > 48000 OR bitdepth > 16) ORDER BY samplerate DESC, bitdepth DESC"
+            }
+            _ => "SELECT * FROM tracks WHERE source='local' ORDER BY added DESC",
+        };
+        self.query_tracks(sql, [])
+    }
+
+    pub fn search_tracks(&self, query: &str) -> Vec<Track> {
+        let q = format!("%{}%", query.trim());
+        self.query_tracks(
+            "SELECT * FROM tracks WHERE title LIKE ?1 OR artist LIKE ?1 OR album LIKE ?1 OR genre LIKE ?1 ORDER BY play_count DESC, title COLLATE NOCASE LIMIT 300",
+            params![q],
+        )
+    }
+
+    pub fn album_tracks(&self, album: &str, album_artist: &str) -> Vec<Track> {
+        self.query_tracks(
+            "SELECT * FROM tracks WHERE album = ?1 AND (albumartist = ?2 OR (albumartist = '' AND artist = ?2)) ORDER BY disc, track, title COLLATE NOCASE",
+            params![album, album_artist],
+        )
+    }
+
+    pub fn artist_tracks(&self, artist: &str) -> Vec<Track> {
+        self.query_tracks(
+            "SELECT * FROM tracks WHERE artist = ?1 OR albumartist = ?1 ORDER BY year DESC, album COLLATE NOCASE, disc, track",
+            params![artist],
+        )
+    }
+
+    pub fn genre_tracks(&self, genre: &str) -> Vec<Track> {
+        self.query_tracks(
+            "SELECT * FROM tracks WHERE genre = ?1 ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, track",
+            params![genre],
+        )
+    }
+
+    fn query_tracks<P: rusqlite::Params>(&self, sql: &str, params: P) -> Vec<Track> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(sql) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(params, row_to_track) else {
+            return Vec::new();
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
+    pub fn list_albums(&self) -> Vec<AlbumSummary> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            r#"
+            SELECT album,
+                   COALESCE(NULLIF(albumartist,''), artist, 'Unknown Artist') AS aa,
+                   MAX(year) AS yr,
+                   COUNT(*) AS cnt,
+                   MIN(id) AS sid
+            FROM tracks
+            WHERE source = 'local' AND album != ''
+            GROUP BY album, aa
+            ORDER BY album COLLATE NOCASE
+            "#,
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            Ok(AlbumSummary {
+                album: r.get(0)?,
+                album_artist: r.get(1)?,
+                year: r.get::<_, Option<i32>>(2)?.unwrap_or(0),
+                track_count: r.get::<_, i64>(3)? as usize,
+                sample_track_id: r.get(4)?,
+            })
+        }) else {
+            return Vec::new();
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
+    pub fn list_artists(&self) -> Vec<ArtistSummary> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            r#"
+            SELECT COALESCE(NULLIF(albumartist,''), artist, 'Unknown Artist') AS aa,
+                   COUNT(*) AS cnt,
+                   COUNT(DISTINCT album) AS albs,
+                   MIN(id) AS sid
+            FROM tracks
+            WHERE source = 'local'
+            GROUP BY aa
+            ORDER BY aa COLLATE NOCASE
+            "#,
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            Ok(ArtistSummary {
+                name: r.get(0)?,
+                track_count: r.get::<_, i64>(1)? as usize,
+                album_count: r.get::<_, i64>(2)? as usize,
+                sample_track_id: r.get(3)?,
+            })
+        }) else {
+            return Vec::new();
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
+    pub fn list_genres(&self) -> Vec<GenreSummary> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT genre, COUNT(*) FROM tracks WHERE source='local' AND genre != '' GROUP BY genre ORDER BY COUNT(*) DESC, genre COLLATE NOCASE",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            Ok(GenreSummary {
+                name: r.get(0)?,
+                track_count: r.get::<_, i64>(1)? as usize,
+            })
+        }) else {
+            return Vec::new();
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
+    pub fn stats(&self) -> LibraryStats {
+        let Ok(conn) = self.conn.lock() else {
+            return LibraryStats::default();
+        };
+        conn.query_row(
+            r#"
+            SELECT COUNT(*),
+                   COUNT(DISTINCT album),
+                   COUNT(DISTINCT COALESCE(NULLIF(albumartist,''), artist)),
+                   COALESCE(SUM(duration), 0.0),
+                   COALESCE(SUM(lossless), 0),
+                   COALESCE(SUM(play_count), 0)
+            FROM tracks WHERE source='local'
+            "#,
+            [],
+            |r| {
+                Ok(LibraryStats {
+                    total_tracks: r.get::<_, i64>(0)? as usize,
+                    total_albums: r.get::<_, i64>(1)? as usize,
+                    total_artists: r.get::<_, i64>(2)? as usize,
+                    total_duration: r.get(3)?,
+                    lossless_count: r.get::<_, i64>(4)? as usize,
+                    total_plays: r.get(5)?,
+                })
+            },
+        )
+        .unwrap_or_default()
+    }
+
+    // ── Folders
+    pub fn list_folders(&self) -> Vec<(String, usize)> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT f.path, (SELECT COUNT(*) FROM tracks t WHERE t.folder = f.path) FROM folders f ORDER BY f.added",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
+        }) else {
+            return Vec::new();
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
+    pub fn add_folder(&self, path: &str) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO folders(path, added) VALUES (?1, ?2)",
+                params![path, now_ts()],
+            );
+        }
+    }
+
+    pub fn remove_folder(&self, path: &str) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute("DELETE FROM folders WHERE path = ?1", params![path]);
+            let _ = conn.execute(
+                "DELETE FROM tracks WHERE source = 'local' AND folder = ?1",
+                params![path],
+            );
+        }
+    }
+
+    pub fn prune_missing_in_folder(&self, folder: &str, seen_paths: &std::collections::HashSet<String>) {
+        if let Ok(conn) = self.conn.lock() {
+            let existing: Vec<(i64, String)> = conn
+                .prepare("SELECT id, path FROM tracks WHERE source='local' AND folder=?1")
+                .and_then(|mut s| {
+                    s.query_map(params![folder], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .map(|rows| rows.filter_map(|x| x.ok()).collect())
+                })
+                .unwrap_or_default();
+            for (id, p) in existing {
+                if !seen_paths.contains(&p) {
+                    let _ = conn.execute("DELETE FROM tracks WHERE id = ?1", params![id]);
+                    let _ = conn.execute("DELETE FROM playlist_items WHERE track_id = ?1", params![id]);
+                }
+            }
+        }
+    }
+
+    pub fn folder_mtimes(&self, folder: &str) -> std::collections::HashMap<String, f64> {
+        let mut map = std::collections::HashMap::new();
+        if let Ok(conn) = self.conn.lock() {
+            if let Ok(mut stmt) =
+                conn.prepare("SELECT path, mtime FROM tracks WHERE source='local' AND folder=?1")
+            {
+                if let Ok(rows) = stmt.query_map(params![folder], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+                }) {
+                    for r in rows.flatten() {
+                        map.insert(r.0, r.1);
+                    }
+                }
+            }
+        }
+        map
+    }
+
+    // ── Playback stats & analysis
+    pub fn record_play(&self, track_id: i64) {
+        if let Ok(conn) = self.conn.lock() {
+            let ts = now_ts();
+            let _ = conn.execute(
+                "UPDATE tracks SET play_count = play_count + 1, last_played = ?2 WHERE id = ?1",
+                params![track_id, ts],
+            );
+            let _ = conn.execute(
+                "INSERT INTO history(track_id, ts) VALUES (?1, ?2)",
+                params![track_id, ts],
+            );
+        }
+    }
+
+    pub fn record_skip(&self, track_id: i64) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute(
+                "UPDATE tracks SET skip_count = skip_count + 1 WHERE id = ?1",
+                params![track_id],
+            );
+        }
+    }
+
+    pub fn set_favorite(&self, track_id: i64, fav: bool) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute(
+                "UPDATE tracks SET favorite = ?2 WHERE id = ?1",
+                params![track_id, if fav { 1 } else { 0 }],
+            );
+        }
+    }
+
+    pub fn save_analysis(&self, track_id: i64, lufs: Option<f64>, peak: Option<f64>, dr: Option<f64>) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute(
+                "UPDATE tracks SET lufs = COALESCE(?2, lufs), peak = COALESCE(?3, peak), dr = COALESCE(?4, dr) WHERE id = ?1",
+                params![track_id, lufs, peak, dr],
+            );
+        }
+    }
+
+    pub fn reset_stats(&self) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute(
+                "UPDATE tracks SET play_count = 0, skip_count = 0, last_played = NULL",
+                [],
+            );
+            let _ = conn.execute("DELETE FROM history", []);
+        }
+    }
+
+    // ── Playlists
+    pub fn list_playlists(&self) -> Vec<Playlist> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            r#"
+            SELECT p.id, p.name, p.created, COALESCE(p.description,''), p.origin, p.link, p.thumb, p.synced,
+                   (SELECT COUNT(*) FROM playlist_items pi WHERE pi.playlist_id = p.id)
+            FROM playlists p
+            ORDER BY p.created DESC
+            "#,
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            Ok(Playlist {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                created: r.get::<_, Option<f64>>(2)?.unwrap_or(0.0),
+                description: r.get(3)?,
+                origin: r.get(4)?,
+                link: r.get(5)?,
+                thumb: r.get(6)?,
+                synced: r.get(7)?,
+                count: r.get::<_, i64>(8)? as usize,
+            })
+        }) else {
+            return Vec::new();
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
+    pub fn create_playlist(
+        &self,
+        name: &str,
+        origin: Option<&str>,
+        link: Option<&str>,
+        thumb: Option<&str>,
+    ) -> Result<i64, String> {
+        let conn = self.conn.lock().map_err(|_| "db lock".to_string())?;
+        let ts = now_ts();
+        conn.execute(
+            "INSERT INTO playlists(name, created, origin, link, thumb, synced) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![name, ts, origin, link, thumb, origin.map(|_| ts)],
+        )
+        .map_err(|e| format!("create playlist failed: {e}"))?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn rename_playlist(&self, id: i64, name: &str) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute(
+                "UPDATE playlists SET name = ?2 WHERE id = ?1",
+                params![id, name],
+            );
+        }
+    }
+
+    pub fn delete_playlist(&self, id: i64) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute("DELETE FROM playlist_items WHERE playlist_id = ?1", params![id]);
+            let _ = conn.execute("DELETE FROM playlists WHERE id = ?1", params![id]);
+        }
+    }
+
+    pub fn playlist_tracks(&self, pid: i64) -> Vec<Track> {
+        self.query_tracks(
+            r#"
+            SELECT t.* FROM tracks t
+            JOIN playlist_items pi ON pi.track_id = t.id
+            WHERE pi.playlist_id = ?1
+            ORDER BY pi.pos
+            "#,
+            params![pid],
+        )
+    }
+
+    pub fn add_to_playlist(&self, pid: i64, track_ids: &[i64]) {
+        if let Ok(conn) = self.conn.lock() {
+            let mut pos: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(MAX(pos), -1) + 1 FROM playlist_items WHERE playlist_id = ?1",
+                    params![pid],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            for &tid in track_ids {
+                let _ = conn.execute(
+                    "INSERT INTO playlist_items(playlist_id, track_id, pos) VALUES (?1, ?2, ?3)",
+                    params![pid, tid, pos],
+                );
+                pos += 1;
+            }
+        }
+    }
+
+    pub fn replace_playlist_items(&self, pid: i64, track_ids: &[i64]) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute("DELETE FROM playlist_items WHERE playlist_id = ?1", params![pid]);
+            for (pos, &tid) in track_ids.iter().enumerate() {
+                let _ = conn.execute(
+                    "INSERT INTO playlist_items(playlist_id, track_id, pos) VALUES (?1, ?2, ?3)",
+                    params![pid, tid, pos as i64],
+                );
+            }
+            let _ = conn.execute(
+                "UPDATE playlists SET synced = ?2 WHERE id = ?1",
+                params![pid, now_ts()],
+            );
+        }
+    }
+
+    /// Replace a streamed track ID with its newly downloaded local track ID across all playlists,
+    /// preserving play counts and favorite state.
+    pub fn replace_stream_with_local(&self, stream_track_id: i64, local_track_id: i64) {
+        if let Ok(conn) = self.conn.lock() {
+            if let Ok((plays, fav)) = conn.query_row(
+                "SELECT play_count, favorite FROM tracks WHERE id = ?1",
+                params![stream_track_id],
+                |r| Ok((r.get::<_, i32>(0)?, r.get::<_, i32>(1)?)),
+            ) {
+                let _ = conn.execute(
+                    "UPDATE tracks SET play_count = play_count + ?2, favorite = MAX(favorite, ?3) WHERE id = ?1",
+                    params![local_track_id, plays, fav],
+                );
+            }
+            let _ = conn.execute(
+                "UPDATE playlist_items SET track_id = ?2 WHERE track_id = ?1",
+                params![stream_track_id, local_track_id],
+            );
+        }
+    }
+
+    pub fn export_m3u(&self, pid: i64, dest: &Path) -> Result<(), String> {
+        let tracks = self.playlist_tracks(pid);
+        let mut out = String::from("#EXTM3U\n");
+        for t in tracks {
+            out.push_str(&format!(
+                "#EXTINF:{},{} - {}\n{}\n",
+                t.duration.round() as i64,
+                t.artist,
+                t.title,
+                t.path
+            ));
+        }
+        fs::write(dest, out).map_err(|e| format!("export m3u failed: {e}"))
+    }
+
+    pub fn import_m3u(&self, src: &Path) -> Result<i64, String> {
+        let content = fs::read_to_string(src).map_err(|e| format!("read m3u failed: {e}"))?;
+        let name = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Imported Playlist");
+        let pid = self.create_playlist(name, None, None, None)?;
+        let base_dir = src.parent().unwrap_or_else(|| Path::new("."));
+        let mut ids = Vec::new();
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let p = Path::new(trimmed);
+            let full = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                base_dir.join(p)
+            };
+            let key = full.to_string_lossy().to_string();
+            if let Some(t) = self.get_track_by_path(&key) {
+                ids.push(t.id);
+            }
+        }
+        self.add_to_playlist(pid, &ids);
+        Ok(pid)
+    }
+
+    pub fn similar_tracks(&self, seed: &Track, limit: usize) -> Vec<Track> {
+        self.query_tracks(
+            r#"
+            SELECT * FROM tracks
+            WHERE source = 'local' AND id != ?1
+              AND (artist = ?2 OR (genre != '' AND genre = ?3))
+            ORDER BY RANDOM()
+            LIMIT ?4
+            "#,
+            params![seed.id, seed.artist, seed.genre, limit as i64],
+        )
+    }
+}
