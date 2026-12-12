@@ -29,6 +29,8 @@ jobs:
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: beats-icon-v3
 
       - name: Run unit tests
         run: cargo test --target x86_64-pc-windows-msvc

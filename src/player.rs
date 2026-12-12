@@ -170,6 +170,9 @@ impl Player {
         self.index = Some(idx);
         self.current = Some(track.clone());
         self.counted_play = false;
+        if autoplay {
+            self.lib.touch_last_played(tid);
+        }
         let src = self.make_source(&track, idx, s);
         self.engine.load(src, start_sec, autoplay);
         self.sync_next_hint(s);
@@ -321,14 +324,6 @@ impl Player {
         self.sync_next_hint(s);
     }
 
-    pub fn shuffle_upcoming(&mut self, s: &Settings) {
-        if let Some(idx) = self.index {
-            if idx + 1 < self.queue.len() {
-                self.queue[idx + 1..].shuffle(&mut rand::thread_rng());
-                self.sync_next_hint(s);
-            }
-        }
-    }
 
     pub fn add_similar(&mut self, count: usize, s: &Settings) -> usize {
         let Some(ref cur) = self.current else {

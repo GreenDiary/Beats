@@ -1,10 +1,11 @@
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/beats.ico");
     println!("cargo:rerun-if-changed=assets/beats.png");
     #[cfg(windows)]
     {
         let mut res = winresource::WindowsResource::new();
-        res.set_icon_with_id("assets/beats.ico", "1");
+        res.set_icon("assets/beats.ico");
         res.set("ProductName", "Beats");
         res.set("FileDescription", "Beats");
         res.set("CompanyName", "GreenDiary");

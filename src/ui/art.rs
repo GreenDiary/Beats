@@ -151,3 +151,17 @@ pub fn export_smtc_cover(track: &Track, folder_art_names: &str) -> Option<String
         Some(format!("file://{}", out_path.to_string_lossy()))
     }
 }
+
+/// Remove any temporary SMTC cover file on application exit so zero temp storage remains.
+pub fn cleanup_smtc_covers() {
+    let tmp_dir = std::env::temp_dir();
+    if let Ok(entries) = std::fs::read_dir(&tmp_dir) {
+        for e in entries.flatten() {
+            let fname = e.file_name();
+            let s = fname.to_string_lossy();
+            if s.starts_with("beats_smtc_") && s.ends_with(".jpg") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}

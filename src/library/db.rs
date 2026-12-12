@@ -595,6 +595,16 @@ impl Library {
     }
 
     // ── Playback stats & analysis
+    pub fn touch_last_played(&self, track_id: i64) {
+        if let Ok(conn) = self.conn.lock() {
+            let ts = now_ts();
+            let _ = conn.execute(
+                "UPDATE tracks SET last_played = ?2 WHERE id = ?1",
+                params![track_id, ts],
+            );
+        }
+    }
+
     pub fn record_play(&self, track_id: i64) {
         if let Ok(conn) = self.conn.lock() {
             let ts = now_ts();

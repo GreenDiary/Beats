@@ -531,26 +531,20 @@ pub fn transport_icon_button(ui: &mut Ui, is_next: bool, size: f32) -> Response 
     resp
 }
 
-/// Custom horizontal slider: visible #303030 rail, crisp #FFFFFF active fill, and #D71921 red thumb dot.
-pub fn beats_slider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, width: f32) -> Response {
-    beats_slider_colored(ui, value, range, width, ACCENT_WHITE)
-}
-
-/// Custom horizontal slider with configurable active rail fill color (white or signature red).
-pub fn beats_slider_colored(
+/// Clean dotless horizontal slider: dark track rail + solid white progress bar (zero thumb dots).
+pub fn beats_slider(
     ui: &mut Ui,
     value: &mut f32,
     range: std::ops::RangeInclusive<f32>,
     width: f32,
-    active_fill: Color32,
 ) -> Response {
     let min = *range.start();
     let max = *range.end();
     let span = (max - min).max(1e-6);
-    let height = 22.0_f32;
+    let height = 20.0_f32;
     let (rect, mut resp) = ui.allocate_exact_size(vec2(width.max(40.0), height), Sense::click_and_drag());
 
-    let pad = 8.0_f32;
+    let pad = 4.0_f32;
     let rail_left = rect.left() + pad;
     let rail_right = rect.right() - pad;
     let rail_w = (rail_right - rail_left).max(1.0);
@@ -568,34 +562,30 @@ pub fn beats_slider_colored(
 
     let t = ((*value - min) / span).clamp(0.0, 1.0);
     let cy = rect.center().y;
-    let knob_x = rail_left + t * rail_w;
+    let fill_x = rail_left + t * rail_w;
+    let half_h = if resp.hovered() || resp.dragged() { 3.0 } else { 2.2 };
     let p = ui.painter();
 
-    let rail_rect = Rect::from_min_max(pos2(rail_left, cy - 2.0), pos2(rail_right, cy + 2.0));
-    p.rect_filled(rail_rect, Rounding::same(2.0), TRACK_RAIL);
+    let rail_rect = Rect::from_min_max(pos2(rail_left, cy - half_h), pos2(rail_right, cy + half_h));
+    p.rect_filled(rail_rect, Rounding::same(half_h), TRACK_RAIL);
 
-    let fill_rect = Rect::from_min_max(pos2(rail_left, cy - 2.0), pos2(knob_x, cy + 2.0));
-    p.rect_filled(fill_rect, Rounding::same(2.0), active_fill);
-
-    let r = if resp.hovered() || resp.dragged() { 7.0 } else { 5.8 };
-    let center = Pos2::new(knob_x, cy);
-    p.circle_filled(center, r, ACCENT_RED);
-    if resp.hovered() || resp.dragged() {
-        p.circle_stroke(center, r + 1.2, Stroke::new(1.2_f32, ACCENT_WHITE));
+    if fill_x > rail_left + 0.5 {
+        let fill_rect = Rect::from_min_max(pos2(rail_left, cy - half_h), pos2(fill_x, cy + half_h));
+        p.rect_filled(fill_rect, Rounding::same(half_h), ACCENT_WHITE);
     }
 
     resp
 }
 
-/// Custom vertical slider for the 10-band Equalizer: visible rail, white center-anchored fill, red thumb dot.
+/// Clean dotless vertical slider for the 10-band Equalizer: dark rail + white center-anchored bar (zero dots).
 pub fn beats_vslider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, height: f32) -> Response {
     let min = *range.start();
     let max = *range.end();
     let span = (max - min).max(1e-6);
-    let width = 26.0_f32;
+    let width = 24.0_f32;
     let (rect, mut resp) = ui.allocate_exact_size(vec2(width, height.max(60.0)), Sense::click_and_drag());
 
-    let pad = 8.0_f32;
+    let pad = 6.0_f32;
     let top = rect.top() + pad;
     let bottom = rect.bottom() - pad;
     let rail_h = (bottom - top).max(1.0);
@@ -613,27 +603,29 @@ pub fn beats_vslider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusi
 
     let t = ((*value - min) / span).clamp(0.0, 1.0);
     let cx = rect.center().x;
-    let knob_y = bottom - t * rail_h;
+    let val_y = bottom - t * rail_h;
     let zero_t = ((0.0 - min) / span).clamp(0.0, 1.0);
     let zero_y = bottom - zero_t * rail_h;
+    let half_w = if resp.hovered() || resp.dragged() { 3.2 } else { 2.4 };
     let p = ui.painter();
 
-    let rail_rect = Rect::from_min_max(pos2(cx - 2.0, top), pos2(cx + 2.0, bottom));
-    p.rect_filled(rail_rect, Rounding::same(2.0), TRACK_RAIL);
+    let rail_rect = Rect::from_min_max(pos2(cx - half_w, top), pos2(cx + half_w, bottom));
+    p.rect_filled(rail_rect, Rounding::same(half_w), TRACK_RAIL);
 
-    let f_top = knob_y.min(zero_y);
-    let f_bot = knob_y.max(zero_y);
-    p.rect_filled(
-        Rect::from_min_max(pos2(cx - 2.0, f_top), pos2(cx + 2.0, f_bot)),
-        Rounding::same(2.0),
-        ACCENT_WHITE,
-    );
-
-    let r = if resp.hovered() || resp.dragged() { 7.0 } else { 5.8 };
-    let center = Pos2::new(cx, knob_y);
-    p.circle_filled(center, r, ACCENT_RED);
-    if resp.hovered() || resp.dragged() {
-        p.circle_stroke(center, r + 1.2, Stroke::new(1.2_f32, ACCENT_WHITE));
+    let f_top = val_y.min(zero_y);
+    let f_bot = val_y.max(zero_y);
+    if (f_bot - f_top) > 0.5 {
+        p.rect_filled(
+            Rect::from_min_max(pos2(cx - half_w, f_top), pos2(cx + half_w, f_bot)),
+            Rounding::same(half_w),
+            ACCENT_WHITE,
+        );
+    } else {
+        p.rect_filled(
+            Rect::from_min_max(pos2(cx - half_w - 1.0, zero_y - 1.0), pos2(cx + half_w + 1.0, zero_y + 1.0)),
+            Rounding::same(1.0),
+            ACCENT_WHITE,
+        );
     }
 
     resp

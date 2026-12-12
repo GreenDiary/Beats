@@ -60,8 +60,18 @@ mod imp {
         ) -> BOOL;
     }
 
+    #[link(name = "comctl32")]
+    extern "system" {
+        fn ImageList_Create(cx: i32, cy: i32, flags: u32, c_initial: i32, c_grow: i32) -> *mut c_void;
+        fn ImageList_ReplaceIcon(himl: *mut c_void, i: i32, hicon: HICON) -> i32;
+        fn ImageList_Destroy(himl: *mut c_void) -> BOOL;
+    }
+
+    const ILC_MASK: u32 = 0x0001;
+    const ILC_COLOR32: u32 = 0x0020;
+
     const THBN_CLICKED: u16 = 0x1800;
-    const THB_ICON: u32 = 0x2;
+    const THB_BITMAP: u32 = 0x1;
     const THB_TOOLTIP: u32 = 0x4;
     const THB_FLAGS: u32 = 0x8;
     const THBF_ENABLED: u32 = 0x0;
@@ -119,6 +129,8 @@ mod imp {
             unsafe extern "system" fn(*mut c_void, HWND, u32, *const ThumbButton) -> HRESULT,
         thumb_bar_update_buttons:
             unsafe extern "system" fn(*mut c_void, HWND, u32, *const ThumbButton) -> HRESULT,
+        thumb_bar_set_image_list:
+            unsafe extern "system" fn(*mut c_void, HWND, *mut c_void) -> HRESULT,
     }
 
     #[repr(C)]
@@ -258,10 +270,7 @@ mod imp {
     struct TaskbarThumbBar {
         hwnd: HWND,
         tbl: *mut ITaskbarList3,
-        ico_prev: HICON,
-        ico_play: HICON,
-        ico_pause: HICON,
-        ico_next: HICON,
+        himl: *mut c_void,
         last_playing: Option<bool>,
     }
 
@@ -394,28 +403,54 @@ mod imp {
                     "................",
                 ]);
 
+                let himl = ImageList_Create(16, 16, ILC_COLOR32 | ILC_MASK, 4, 0);
+                if himl.is_null() {
+                    ((*(*tbl).vtbl).release)(raw);
+                    let _ = DestroyIcon(ico_prev);
+                    let _ = DestroyIcon(ico_play);
+                    let _ = DestroyIcon(ico_pause);
+                    let _ = DestroyIcon(ico_next);
+                    return None;
+                }
+                // Indices: 0 = Prev, 1 = Play, 2 = Pause, 3 = Next
+                ImageList_ReplaceIcon(himl, -1, ico_prev);
+                ImageList_ReplaceIcon(himl, -1, ico_play);
+                ImageList_ReplaceIcon(himl, -1, ico_pause);
+                ImageList_ReplaceIcon(himl, -1, ico_next);
+                let _ = DestroyIcon(ico_prev);
+                let _ = DestroyIcon(ico_play);
+                let _ = DestroyIcon(ico_pause);
+                let _ = DestroyIcon(ico_next);
+
+                let il_hr = ((*(*tbl).vtbl).thumb_bar_set_image_list)(raw, hwnd, himl);
+                if il_hr < 0 {
+                    let _ = ImageList_Destroy(himl);
+                    ((*(*tbl).vtbl).release)(raw);
+                    return None;
+                }
+
                 let buttons = [
                     ThumbButton {
-                        dw_mask: THB_ICON | THB_TOOLTIP | THB_FLAGS,
+                        dw_mask: THB_BITMAP | THB_TOOLTIP | THB_FLAGS,
                         i_id: BTN_PREV_ID,
                         i_bitmap: 0,
-                        h_icon: ico_prev,
+                        h_icon: std::ptr::null_mut(),
                         sz_tip: make_tip("Previous Track"),
                         dw_flags: THBF_ENABLED,
                     },
                     ThumbButton {
-                        dw_mask: THB_ICON | THB_TOOLTIP | THB_FLAGS,
+                        dw_mask: THB_BITMAP | THB_TOOLTIP | THB_FLAGS,
                         i_id: BTN_PLAY_ID,
-                        i_bitmap: 0,
-                        h_icon: ico_play,
+                        i_bitmap: 1,
+                        h_icon: std::ptr::null_mut(),
                         sz_tip: make_tip("Play"),
                         dw_flags: THBF_ENABLED,
                     },
                     ThumbButton {
-                        dw_mask: THB_ICON | THB_TOOLTIP | THB_FLAGS,
+                        dw_mask: THB_BITMAP | THB_TOOLTIP | THB_FLAGS,
                         i_id: BTN_NEXT_ID,
-                        i_bitmap: 0,
-                        h_icon: ico_next,
+                        i_bitmap: 3,
+                        h_icon: std::ptr::null_mut(),
                         sz_tip: make_tip("Next Track"),
                         dw_flags: THBF_ENABLED,
                     },
@@ -427,22 +462,15 @@ mod imp {
                     buttons.as_ptr(),
                 );
                 if add_hr < 0 {
-                    // Taskbar button may not be ready yet; clean up and retry on next frame
+                    let _ = ImageList_Destroy(himl);
                     ((*(*tbl).vtbl).release)(raw);
-                    let _ = DestroyIcon(ico_prev);
-                    let _ = DestroyIcon(ico_play);
-                    let _ = DestroyIcon(ico_pause);
-                    let _ = DestroyIcon(ico_next);
                     return None;
                 }
 
                 Some(Self {
                     hwnd,
                     tbl,
-                    ico_prev,
-                    ico_play,
-                    ico_pause,
-                    ico_next,
+                    himl,
                     last_playing: Some(false),
                 })
             }
@@ -453,37 +481,19 @@ mod imp {
                 return;
             }
             unsafe {
-                let buttons = [
-                    ThumbButton {
-                        dw_mask: THB_ICON | THB_TOOLTIP | THB_FLAGS,
-                        i_id: BTN_PREV_ID,
-                        i_bitmap: 0,
-                        h_icon: self.ico_prev,
-                        sz_tip: make_tip("Previous Track"),
-                        dw_flags: THBF_ENABLED,
-                    },
-                    ThumbButton {
-                        dw_mask: THB_ICON | THB_TOOLTIP | THB_FLAGS,
-                        i_id: BTN_PLAY_ID,
-                        i_bitmap: 0,
-                        h_icon: if playing { self.ico_pause } else { self.ico_play },
-                        sz_tip: make_tip(if playing { "Pause" } else { "Play" }),
-                        dw_flags: THBF_ENABLED,
-                    },
-                    ThumbButton {
-                        dw_mask: THB_ICON | THB_TOOLTIP | THB_FLAGS,
-                        i_id: BTN_NEXT_ID,
-                        i_bitmap: 0,
-                        h_icon: self.ico_next,
-                        sz_tip: make_tip("Next Track"),
-                        dw_flags: THBF_ENABLED,
-                    },
-                ];
+                let btn = ThumbButton {
+                    dw_mask: THB_BITMAP | THB_TOOLTIP | THB_FLAGS,
+                    i_id: BTN_PLAY_ID,
+                    i_bitmap: if playing { 2 } else { 1 },
+                    h_icon: std::ptr::null_mut(),
+                    sz_tip: make_tip(if playing { "Pause" } else { "Play" }),
+                    dw_flags: THBF_ENABLED,
+                };
                 let hr = ((*(*self.tbl).vtbl).thumb_bar_update_buttons)(
                     self.tbl as *mut c_void,
                     self.hwnd,
-                    buttons.len() as u32,
-                    buttons.as_ptr(),
+                    1,
+                    &btn,
                 );
                 if hr >= 0 {
                     self.last_playing = Some(playing);
@@ -498,17 +508,8 @@ mod imp {
                 if !self.tbl.is_null() {
                     ((*(*self.tbl).vtbl).release)(self.tbl as *mut c_void);
                 }
-                if !self.ico_prev.is_null() {
-                    let _ = DestroyIcon(self.ico_prev);
-                }
-                if !self.ico_play.is_null() {
-                    let _ = DestroyIcon(self.ico_play);
-                }
-                if !self.ico_pause.is_null() {
-                    let _ = DestroyIcon(self.ico_pause);
-                }
-                if !self.ico_next.is_null() {
-                    let _ = DestroyIcon(self.ico_next);
+                if !self.himl.is_null() {
+                    let _ = ImageList_Destroy(self.himl);
                 }
             }
         }
