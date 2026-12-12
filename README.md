@@ -11,7 +11,7 @@
 [![Built with Rust](https://img.shields.io/badge/Rust-Native-DEA584?style=for-the-badge&logo=rust&logoColor=white&labelColor=121212)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-FFFFFF?style=for-the-badge&labelColor=121212)](LICENSE)
 
-[Download Latest Release](https://github.com/GreenDiary/Beats/releases/latest) · [Features](#-feature-highlights) · [Screenshots](#-interface-tour) · [Shortcuts](#%EF%B8%8F-keyboard-shortcuts) · [Architecture](ARCHITECTURE.md) · [Build from Source](#-building-from-source)
+[Official Website](https://greendiary.github.io/Beats/) · [Download Latest Release](https://github.com/GreenDiary/Beats/releases/latest) · [Features](#-feature-highlights) · [Screenshots](#-interface-tour) · [Shortcuts](#%EF%B8%8F-keyboard-shortcuts) · [Architecture](ARCHITECTURE.md) · [Build from Source](#-building-from-source)
 
 <br />
 
