@@ -692,13 +692,3 @@ pub fn fmt_time(sec: f64) -> String {
     }
 }
 
-pub fn fmt_duration_long(sec: f64) -> String {
-    let total = sec.max(0.0).round() as u64;
-    let h = total / 3600;
-    let m = (total % 3600) / 60;
-    if h > 0 {
-        format!("{h}h {m}m")
-    } else {
-        format!("{m} min")
-    }
-}

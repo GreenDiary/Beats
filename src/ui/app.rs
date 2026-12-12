@@ -15,10 +15,9 @@ use crate::platform::windows::{apply_dark_rounded_frame, restore_and_focus_windo
 use crate::player::{Player, SleepMode};
 use crate::ui::art::{export_smtc_cover, ArtCache};
 use crate::ui::lyrics_search::LyricsSearchState;
-use crate::ui::mini::{show_compact_viewport, CompactMode};
 use crate::ui::style::{
     apply_amoled_style, beats_slider, beats_vslider, card_frame, chip_button, close_button,
-    fmt_duration_long, fmt_time, fullscreen_icon_button, install_system_fallback_fonts, nothing_nav_button, paint_nothing_text, paint_nothing_wordmark, paint_red_dot, paint_red_rect, panel_frame, pill_button, play_pause_icon_button, repeat_icon_button,
+    fmt_time, fullscreen_icon_button, install_system_fallback_fonts, nothing_nav_button, paint_nothing_text, paint_nothing_wordmark, paint_red_dot, paint_red_rect, panel_frame, pill_button, play_pause_icon_button, repeat_icon_button,
     shuffle_icon_button, transport_icon_button, window_ctrl_button, ACCENT_RED, ACCENT_WHITE,
     BG_BLACK, BORDER_HAIRLINE, SURFACE_ACTIVE, SURFACE_CARD, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY,
@@ -116,8 +115,6 @@ pub struct BeatsApp {
     pub show_queue: bool,
     pub fullscreen_np: bool,
     pub window_fullscreen: bool,
-    pub compact_mode: CompactMode,
-    pub compact_pinned: bool,
     pub show_remaining: bool,
     pub active_quick_mix: Option<String>,
     pub seek_drag: Option<f32>,
@@ -168,7 +165,6 @@ pub struct BeatsApp {
     bg_rx: Receiver<BgResult>,
     dwm_applied: bool,
     was_minimized: bool,
-    app_icon: Option<std::sync::Arc<egui::IconData>>,
     smtc_cover_track_id: Option<i64>,
     smtc_cover_url: Option<String>,
     smtc_cover_tx: mpsc::Sender<(i64, Option<String>)>,
@@ -200,11 +196,6 @@ impl BeatsApp {
         let platform = PlatformBridge::new(&cc.egui_ctx, &logo_rgba, lw, lh);
         let (bg_tx, bg_rx) = mpsc::channel();
         let (smtc_cover_tx, smtc_cover_rx) = mpsc::channel();
-        let app_icon = Some(std::sync::Arc::new(egui::IconData {
-            rgba: logo_rgba,
-            width: lw,
-            height: lh,
-        }));
 
         let mut app = Self {
             settings,
@@ -219,8 +210,6 @@ impl BeatsApp {
             show_queue: false,
             fullscreen_np: false,
             window_fullscreen: false,
-            compact_mode: CompactMode::None,
-            compact_pinned: true,
             show_remaining: false,
             active_quick_mix: None,
             seek_drag: None,
@@ -256,7 +245,6 @@ impl BeatsApp {
             bg_rx,
             dwm_applied: false,
             was_minimized: false,
-            app_icon,
             smtc_cover_track_id: None,
             smtc_cover_url: None,
             smtc_cover_tx,
@@ -535,11 +523,6 @@ impl BeatsApp {
             if ctrl && i.key_pressed(Key::E) { actions.push("tags"); }
             if ctrl && i.key_pressed(Key::S) { actions.push("shuffle"); }
             if ctrl && i.key_pressed(Key::R) { actions.push("repeat"); }
-            if ctrl && shift && i.key_pressed(Key::M) {
-                actions.push("small");
-            } else if ctrl && i.key_pressed(Key::M) {
-                actions.push("mini");
-            }
             if i.key_pressed(Key::F11) { actions.push("f11"); }
             if i.key_pressed(Key::Escape) { actions.push("esc"); }
             if ctrl && i.key_pressed(Key::ArrowRight) { actions.push("next"); }
@@ -603,20 +586,6 @@ impl BeatsApp {
                     if let Some(cur) = self.player.current.clone() {
                         self.tag_editor.open_for(vec![cur], ctx);
                     }
-                }
-                "mini" => {
-                    self.compact_mode = if self.compact_mode == CompactMode::Mini {
-                        CompactMode::None
-                    } else {
-                        CompactMode::Mini
-                    };
-                }
-                "small" => {
-                    self.compact_mode = if self.compact_mode == CompactMode::Small {
-                        CompactMode::None
-                    } else {
-                        CompactMode::Small
-                    };
                 }
                 "f11" => {
                     self.fullscreen_np = !self.fullscreen_np;
@@ -726,26 +695,6 @@ impl BeatsApp {
                                     ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                                 }
                                 ui.add_space(8.0);
-                                if chip_button(ui, "Mini", self.compact_mode == CompactMode::Mini)
-                                    .on_hover_text("Mini Player (Ctrl+M)")
-                                    .clicked()
-                                {
-                                    self.compact_mode = if self.compact_mode == CompactMode::Mini {
-                                        CompactMode::None
-                                    } else {
-                                        CompactMode::Mini
-                                    };
-                                }
-                                if chip_button(ui, "Small", self.compact_mode == CompactMode::Small)
-                                    .on_hover_text("Small Player (Ctrl+Shift+M)")
-                                    .clicked()
-                                {
-                                    self.compact_mode = if self.compact_mode == CompactMode::Small {
-                                        CompactMode::None
-                                    } else {
-                                        CompactMode::Small
-                                    };
-                                }
                                 if chip_button(ui, "Queue", self.show_queue)
                                     .on_hover_text("Queue (Ctrl+Q)")
                                     .clicked()
@@ -1492,25 +1441,6 @@ impl BeatsApp {
             return;
         }
 
-        // Stats strip
-        ui.columns(4, |cols| {
-            for (i, (label, value)) in [
-                ("TRACKS", stats.total_tracks.to_string()),
-                ("ALBUMS", stats.total_albums.to_string()),
-                ("LOSSLESS", stats.lossless_count.to_string()),
-                ("PLAYTIME", fmt_duration_long(stats.total_duration)),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                card_frame().show(&mut cols[i], |ui| {
-                    ui.label(RichText::new(label).monospace().small().color(TEXT_MUTED));
-                    ui.label(RichText::new(value).monospace().size(20.0).strong().color(ACCENT_WHITE));
-                });
-            }
-        });
-
-        ui.add_space(16.0);
         // Quick Mixes (highlights whichever mix is clicked!)
         ui.label(RichText::new("QUICK MIXES").monospace().small().color(TEXT_SECONDARY));
         ui.add_space(6.0);
@@ -2150,9 +2080,11 @@ impl eframe::App for BeatsApp {
                 let track_clone = cur.clone();
                 let names = self.settings.folder_art_names.clone();
                 let tx = self.smtc_cover_tx.clone();
+                let ctx_wake = ctx.clone();
                 std::thread::spawn(move || {
                     let url = export_smtc_cover(&track_clone, &names);
                     let _ = tx.send((track_clone.id, url));
+                    ctx_wake.request_repaint();
                 });
             }
         } else if self.smtc_cover_track_id.is_some() {
@@ -2187,27 +2119,16 @@ impl eframe::App for BeatsApp {
             self.current_lyrics = Lyrics::from_text(&saved_lyr, "LRCLIB");
             self.toast("Lyrics saved to track");
         }
-        show_compact_viewport(
-            ctx,
-            &mut self.compact_mode,
-            &mut self.compact_pinned,
-            &mut self.seek_drag,
-            &mut self.player,
-            &mut self.settings,
-            &mut self.art,
-            self.app_icon.clone(),
-        );
 
         // Low-RAM idle / minimized handling: release unused cover textures & trim Windows working set
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        let compact_open = self.compact_mode != CompactMode::None;
         if minimized {
             if !self.was_minimized {
                 self.was_minimized = true;
                 self.art.trim_to(self.player.current.as_ref().map(|t| t.id));
                 trim_working_set();
             }
-            ctx.request_repaint_after(Duration::from_millis(if compact_open && playing { 40 } else { 500 }));
+            ctx.request_repaint_after(Duration::from_millis(500));
             return;
         } else if self.was_minimized {
             self.was_minimized = false;
@@ -2489,10 +2410,6 @@ impl eframe::App for BeatsApp {
                 self.toast = None;
             }
         }
-    }
-
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        egui::Rgba::TRANSPARENT.to_array()
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

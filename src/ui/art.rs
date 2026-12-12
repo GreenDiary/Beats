@@ -126,8 +126,28 @@ pub fn export_smtc_cover(track: &Track, folder_art_names: &str) -> Option<String
     }?;
     let img = image::load_from_memory(&bytes).ok()?;
     let resized = img.thumbnail(300, 300).to_rgb8();
-    let out_path = std::env::temp_dir().join("beats_smtc_cover.jpg");
+    let tmp_dir = std::env::temp_dir();
+    let out_name = format!("beats_smtc_{}.jpg", track.id);
+    let out_path = tmp_dir.join(&out_name);
+    // Clean up any previous track's SMTC cover file so temp storage stays ~20 KB
+    if let Ok(entries) = std::fs::read_dir(&tmp_dir) {
+        for e in entries.flatten() {
+            let fname = e.file_name();
+            let s = fname.to_string_lossy();
+            if s.starts_with("beats_smtc_") && s.ends_with(".jpg") && s != out_name {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
     resized.save_with_format(&out_path, image::ImageFormat::Jpeg).ok()?;
-    let s = out_path.to_string_lossy().replace('\\', "/");
-    Some(format!("file:///{s}"))
+    // souvlaki strips "file://" and hands the remainder to WinRT StorageFile::GetFileFromPathAsync,
+    // which requires a native Windows path with backslashes and no leading slash (file://C:\...).
+    #[cfg(windows)]
+    {
+        Some(format!("file://{}", out_path.display()))
+    }
+    #[cfg(not(windows))]
+    {
+        Some(format!("file://{}", out_path.to_string_lossy()))
+    }
 }

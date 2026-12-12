@@ -32,8 +32,7 @@ mod imp {
     use windows_sys::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
     use windows_sys::Win32::Graphics::Gdi::{
-        CreateRoundRectRgn, GetMonitorInfoW, MonitorFromWindow, SetWindowRgn, MONITORINFO,
-        MONITOR_DEFAULTTONEAREST,
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows_sys::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
@@ -43,7 +42,7 @@ mod imp {
     use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, ChangeWindowMessageFilterEx, CreateIcon, DestroyIcon, EnumWindows,
-        FindWindowW, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
+        GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
         IsWindowVisible, IsZoomed, LoadImageW, PostMessageW, RegisterWindowMessageW, SendMessageW,
         SetForegroundWindow, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow,
         GWLP_WNDPROC, GWL_STYLE, HICON, HWND_TOP, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED,
@@ -572,40 +571,6 @@ mod imp {
         }
     }
 
-    /// Clip a secondary viewport (Mini / Small player) to a crisp native rounded rectangle so no square
-    /// black OS corners ever peek outside the card border.
-    pub fn apply_rounded_window_region(window_title: &str, radius_px: i32) {
-        let wide: Vec<u16> = OsStr::new(window_title)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        unsafe {
-            let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
-            if hwnd.is_null() {
-                return;
-            }
-            let round: i32 = 2; // DWMWCP_ROUND
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                33,
-                &round as *const i32 as *const _,
-                std::mem::size_of::<i32>() as u32,
-            );
-            sync_hwnd_icon(hwnd);
-            let mut rc: RECT = std::mem::zeroed();
-            if GetWindowRect(hwnd, &mut rc) != 0 {
-                let w = rc.right - rc.left;
-                let h = rc.bottom - rc.top;
-                if w > 40 && h > 40 {
-                    let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius_px * 2, radius_px * 2);
-                    if !rgn.is_null() {
-                        let _ = SetWindowRgn(hwnd, rgn, 1);
-                    }
-                }
-            }
-        }
-    }
-
     unsafe fn mark_taskbar_fullscreen(hwnd: HWND, enable: bool) {
         let _ = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
         let mut raw: *mut c_void = std::ptr::null_mut();
@@ -658,13 +623,15 @@ mod imp {
                 mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
                 if GetMonitorInfoW(mon, &mut mi) != 0 {
                     let r = mi.rcMonitor;
+                    // +1px height keeps DWM composited borderless fullscreen so OpenGL never triggers
+                    // an exclusive-fullscreen display-mode switch (eliminates black screen & brightness flash).
                     let _ = SetWindowPos(
                         hwnd,
                         HWND_TOP,
                         r.left,
                         r.top,
                         r.right - r.left,
-                        r.bottom - r.top,
+                        (r.bottom - r.top) + 1,
                         SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
                     );
                 }
@@ -949,7 +916,6 @@ mod imp {
     pub fn apply_dark_rounded_frame() -> bool {
         true
     }
-    pub fn apply_rounded_window_region(_window_title: &str, _radius_px: i32) {}
     pub fn set_borderless_fullscreen(_enable: bool) {}
     pub fn restore_and_focus_window() {}
     pub fn trim_working_set() {}
@@ -975,6 +941,6 @@ mod imp {
 }
 
 pub use imp::{
-    apply_dark_rounded_frame, apply_rounded_window_region, restore_and_focus_window, set_app_id,
+    apply_dark_rounded_frame, restore_and_focus_window, set_app_id,
     set_borderless_fullscreen, trim_working_set, PlatformBridge,
 };
