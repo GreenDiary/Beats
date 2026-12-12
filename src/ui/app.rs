@@ -19,7 +19,7 @@ use crate::ui::lyrics_search::LyricsSearchState;
 use crate::ui::style::{
     apply_amoled_style, beats_slider, beats_vslider, card_frame, chip_button, close_button,
     fmt_time, fullscreen_icon_button, install_system_fallback_fonts, nothing_nav_button,
-    paint_nothing_text, paint_nothing_wordmark, paint_red_dot, paint_red_rect, pill_button,
+    paint_nothing_text, paint_nothing_wordmark, paint_red_dot, paint_red_rect, panel_frame, pill_button,
     play_pause_icon_button, repeat_icon_button, shuffle_icon_button, transport_icon_button,
     window_ctrl_button, ACCENT_RED, ACCENT_WHITE, BG_BLACK, BORDER_HAIRLINE, SURFACE_ACTIVE,
     SURFACE_CARD, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
@@ -155,6 +155,11 @@ pub struct BeatsApp {
     pub artists_cache: Vec<ArtistSummary>,
     pub genres_cache: Vec<GenreSummary>,
     pub playlists_cache: Vec<Playlist>,
+    home_total_tracks: usize,
+    home_recent_playlists: Vec<(Playlist, Option<i64>)>,
+    home_recent_tracks: Vec<Track>,
+    cached_ytdlp: Option<String>,
+    cached_ffmpeg: Option<String>,
     pub sort_order: String,
     pub track_filter: String,
     pub global_search: String,
@@ -251,6 +256,11 @@ impl BeatsApp {
             artists_cache: Vec::new(),
             genres_cache: Vec::new(),
             playlists_cache: Vec::new(),
+            home_total_tracks: 0,
+            home_recent_playlists: Vec::new(),
+            home_recent_tracks: Vec::new(),
+            cached_ytdlp: ytdlp_path(),
+            cached_ffmpeg: ffmpeg_path(),
             sort_order: "artist".into(),
             track_filter: String::new(),
             global_search: String::new(),
@@ -310,6 +320,15 @@ impl BeatsApp {
 
     pub fn refresh_page_data(&mut self) {
         match &self.page {
+            Page::Home => {
+                self.home_total_tracks = self.lib.stats().total_tracks;
+                self.home_recent_playlists = self.lib.list_recent_playlists(10);
+                self.home_recent_tracks = self.lib.smart_tracks("recent_played");
+            }
+            Page::Stream { .. } | Page::Settings(SettingsTab::Streaming) => {
+                self.cached_ytdlp = ytdlp_path();
+                self.cached_ffmpeg = ffmpeg_path();
+            }
             Page::Songs => self.track_cache = self.lib.all_tracks(&self.sort_order),
             Page::Albums => self.albums_cache = self.lib.list_albums(),
             Page::AlbumDetail { album, album_artist } => {
@@ -479,6 +498,7 @@ impl BeatsApp {
                 },
                 BgResult::YtDlpInstall(r) => {
                     self.ytdlp_downloading = false;
+                    self.cached_ytdlp = ytdlp_path();
                     match r {
                         Ok(path) => self.toast(format!("Installed yt-dlp at {path}")),
                         Err(e) => self.toast(format!("yt-dlp download failed: {e}")),
@@ -486,6 +506,7 @@ impl BeatsApp {
                 }
                 BgResult::FfmpegInstall(r) => {
                     self.ffmpeg_downloading = false;
+                    self.cached_ffmpeg = ffmpeg_path();
                     match r {
                         Ok(path) => self.toast(format!("Installed FFmpeg at {path}")),
                         Err(e) => self.toast(format!("FFmpeg download failed: {e}")),
@@ -657,8 +678,13 @@ impl BeatsApp {
     fn show_titlebar(&mut self, ctx: &Context) {
         egui::TopBottomPanel::top("beats_titlebar")
             .exact_height(58.0)
-            .show_separator_line(true)
-            .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin::symmetric(14.0, 6.0)))
+            .show_separator_line(false)
+            .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin {
+                left: 12.0,
+                right: 12.0,
+                top: 6.0,
+                bottom: 2.0,
+            }))
             .show(ctx, |ui| {
                 // Register window drag area FIRST so all buttons & search box on top win hit-testing!
                 let bg_drag = ui.interact(
@@ -762,12 +788,18 @@ impl BeatsApp {
 
     fn show_sidebar(&mut self, ctx: &Context) {
         egui::SidePanel::left("beats_sidebar")
-            .exact_width(216.0)
+            .exact_width(226.0)
             .resizable(false)
-            .show_separator_line(true)
-            .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin::symmetric(12.0, 14.0)))
+            .show_separator_line(false)
+            .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin {
+                left: 8.0,
+                right: 4.0,
+                top: 4.0,
+                bottom: 8.0,
+            }))
             .show(ctx, |ui| {
-                ScrollArea::vertical().show(ui, |ui| {
+                panel_frame(10.0, 12.0).show(ui, |ui| {
+                    ScrollArea::vertical().show(ui, |ui| {
                         let current_page = self.page.clone();
                         let nav_item = |ui: &mut Ui, label: &str, target: Page| {
                             let active = current_page == target;
@@ -888,6 +920,7 @@ impl BeatsApp {
                         if let Some(p) = next_page {
                             self.navigate(p);
                         }
+                    });
                 });
             });
     }
@@ -1096,9 +1129,15 @@ impl BeatsApp {
         egui::SidePanel::right("beats_queue_panel")
             .exact_width(316.0)
             .resizable(false)
-            .show_separator_line(true)
-            .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin::symmetric(14.0, 14.0)))
+            .show_separator_line(false)
+            .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin {
+                left: 4.0,
+                right: 8.0,
+                top: 4.0,
+                bottom: 8.0,
+            }))
             .show(ctx, |ui| {
+                panel_frame(12.0, 12.0).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("QUEUE").monospace().strong().color(ACCENT_WHITE));
                         ui.label(
@@ -1202,6 +1241,7 @@ impl BeatsApp {
                     if let Some(i) = rem_i {
                         self.player.remove_from_queue(i, &self.settings);
                     }
+                });
             });
     }
 
@@ -1471,7 +1511,7 @@ impl BeatsApp {
     }
 
     fn show_home(&mut self, ui: &mut Ui) {
-        let stats = self.lib.stats();
+        let total_tracks = self.home_total_tracks;
         let greeting = match local_hour() {
             5..=11 => "Good Morning",
             12..=16 => "Good Afternoon",
@@ -1486,7 +1526,7 @@ impl BeatsApp {
             ui.label(RichText::new("To get you started").size(15.0).color(TEXT_SECONDARY));
             ui.add_space(14.0);
 
-            if stats.total_tracks == 0 {
+            if total_tracks == 0 {
                 card_frame().show(ui, |ui| {
                     ui.label(RichText::new("Welcome to Beats").size(18.0).strong().color(ACCENT_WHITE));
                     ui.add_space(4.0);
@@ -1512,7 +1552,7 @@ impl BeatsApp {
             }
 
             // 2. Recently Played Playlists horizontal row (Spotify-inspired frameless rounded cards)
-            let recent_pls = self.lib.list_recent_playlists(10);
+            let recent_pls = self.home_recent_playlists.clone();
             let mut open_playlist_id: Option<i64> = None;
             if !recent_pls.is_empty() {
                 ScrollArea::horizontal()
@@ -1598,7 +1638,7 @@ impl BeatsApp {
 
             ui.add_space(18.0);
             // 4. Recently Played songs list
-            let recent = self.lib.smart_tracks("recent_played");
+            let recent = self.home_recent_tracks.clone();
             if !recent.is_empty() {
                 ui.label(RichText::new("RECENTLY PLAYED").monospace().small().color(TEXT_SECONDARY));
                 ui.add_space(8.0);
@@ -1743,8 +1783,8 @@ impl BeatsApp {
                 .small()
                 .color(TEXT_SECONDARY),
         );
-        let ytdlp_missing = ytdlp_path().is_none();
-        let ffmpeg_missing = ffmpeg_path().is_none();
+        let ytdlp_missing = self.cached_ytdlp.is_none();
+        let ffmpeg_missing = self.cached_ffmpeg.is_none();
         if ytdlp_missing || ffmpeg_missing {
             ui.add_space(8.0);
             card_frame().show(ui, |ui| {
@@ -2067,8 +2107,8 @@ impl BeatsApp {
             }
             SettingsTab::Streaming => {
                 card_frame().show(ui, |ui| {
-                    let ytdlp_ok = ytdlp_path();
-                    let ffmpeg_ok = ffmpeg_path();
+                    let ytdlp_ok = self.cached_ytdlp.clone();
+                    let ffmpeg_ok = self.cached_ffmpeg.clone();
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("yt-dlp:").monospace().color(TEXT_SECONDARY));
                         ui.label(
@@ -2332,7 +2372,7 @@ impl eframe::App for BeatsApp {
             if self.smtc_cover_track_id != Some(cur.id) {
                 self.smtc_cover_track_id = Some(cur.id);
                 self.smtc_cover_url = None;
-                if matches!(self.page, Page::Smart(ref k) if k == "recent_played") {
+                if matches!(self.page, Page::Home) || matches!(self.page, Page::Smart(ref k) if k == "recent_played") {
                     self.refresh_page_data();
                 }
                 let track_clone = cur;
@@ -2410,8 +2450,14 @@ impl eframe::App for BeatsApp {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin::symmetric(22.0, 18.0)))
+            .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin {
+                left: if self.fullscreen_np { 8.0 } else { 4.0 },
+                right: if self.show_queue && !self.fullscreen_np { 4.0 } else { 8.0 },
+                top: 4.0,
+                bottom: 8.0,
+            }))
             .show(ctx, |ui| {
+                panel_frame(20.0, 16.0).show(ui, |ui| {
                     let page = self.page.clone();
                     match page {
                         Page::Home => self.show_home(ui),
@@ -2638,6 +2684,7 @@ impl eframe::App for BeatsApp {
                         Page::Settings(tab) => self.show_settings(ui, tab),
                         Page::About => self.show_about(ui),
                     }
+                });
             });
 
         // Polished, lightweight AMOLED notifications (live downloading pill + auto-dismissing status toast)

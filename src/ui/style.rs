@@ -143,6 +143,15 @@ pub fn apply_amoled_style(ctx: &Context) {
     ctx.set_style(style);
 }
 
+/// Pure-black AMOLED rounded-edge partition frame with dimmed white hairline border.
+pub fn panel_frame(margin_x: f32, margin_y: f32) -> egui::Frame {
+    egui::Frame::none()
+        .fill(BG_BLACK)
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 56, 56)))
+        .rounding(Rounding::same(16.0))
+        .inner_margin(egui::Margin::symmetric(margin_x, margin_y))
+}
+
 pub fn card_frame() -> egui::Frame {
     egui::Frame::none()
         .fill(BG_BLACK)
