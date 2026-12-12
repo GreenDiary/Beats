@@ -916,9 +916,9 @@ impl BeatsApp {
                                     } else {
                                         "AUDIO"
                                     };
-                                    let sr = if fmt.sample_rate > 0 { fmt.sample_rate } else { c.sample_rate.max(44100) as u32 };
-                                    let bits = if fmt.bit_depth > 0 { fmt.bit_depth } else { c.bit_depth.max(16) as u32 };
-                                    let ch = if fmt.channels > 0 { fmt.channels } else { c.channels.max(2) as u32 };
+                                    let sr = if fmt.sample_rate > 0 { fmt.sample_rate } else { c.samplerate.max(44100) as u32 };
+                                    let bits = if fmt.bit_depth > 0 { fmt.bit_depth } else { c.bitdepth.max(16) as u32 };
+                                    let ch = if fmt.channels > 0 { fmt.channels } else { c.channels.max(2) as u16 };
                                     let spec = format!("{codec}  ·  {:.1} kHz  ·  {bits}-bit  ·  {ch} ch", sr as f32 / 1000.0);
                                     ui.add(egui::Label::new(RichText::new(spec).monospace().size(10.0).color(TEXT_MUTED)).truncate());
                                 }
@@ -1085,8 +1085,9 @@ impl BeatsApp {
                                 .small()
                                 .color(TEXT_SECONDARY),
                         );
+                        let q_flash = self.queue_btn_flash;
                         let flash_active = |key: &str| -> bool {
-                            self.queue_btn_flash
+                            q_flash
                                 .map(|(k, until)| k == key && Instant::now() < until)
                                 .unwrap_or(false)
                         };
@@ -2126,14 +2127,14 @@ impl eframe::App for BeatsApp {
                 self.smtc_cover_url = url;
             }
         }
-        if let Some(ref cur) = self.player.current {
+        if let Some(cur) = self.player.current.clone() {
             if self.smtc_cover_track_id != Some(cur.id) {
                 self.smtc_cover_track_id = Some(cur.id);
                 self.smtc_cover_url = None;
                 if matches!(self.page, Page::Smart(ref k) if k == "recent_played") {
                     self.refresh_page_data();
                 }
-                let track_clone = cur.clone();
+                let track_clone = cur;
                 let names = self.settings.folder_art_names.clone();
                 let tx = self.smtc_cover_tx.clone();
                 let ctx_wake = ctx.clone();
