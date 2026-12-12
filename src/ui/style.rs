@@ -30,11 +30,13 @@ pub fn install_system_fallback_fonts(ctx: &Context) {
 
     // Nirmala UI (Win10/Win11) covers ALL Indian regional scripts (Bengali, Devanagari/Hindi,
     // Tamil, Telugu, Gujarati, Gurmukhi, Kannada, Malayalam, Oriya) in one file.
+    // Prefer single-weight TTF (~1.4 MB) over multi-weight TTC (~3.5 MB) to keep RAM minimal,
+    // and attach only to Proportional (lyrics & titles) so Monospace doesn't duplicate glyph atlases.
     let indic_primary: &[(&str, &str)] = &[
-        ("win_nirmala_ttc", r"C:\Windows\Fonts\Nirmala.ttc"),
         ("win_nirmala_ttf", r"C:\Windows\Fonts\Nirmala.ttf"),
         ("win_nirmala_ui", r"C:\Windows\Fonts\NirmalaUI.ttf"),
         ("win_nirmala_s", r"C:\Windows\Fonts\NirmalaS.ttf"),
+        ("win_nirmala_ttc", r"C:\Windows\Fonts\Nirmala.ttc"),
     ];
     let mut has_indic = false;
     for &(name, path) in indic_primary {
@@ -43,9 +45,6 @@ pub fn install_system_fallback_fonts(ctx: &Context) {
                 .font_data
                 .insert(name.to_owned(), egui::FontData::from_owned(bytes));
             if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-                fam.push(name.to_owned());
-            }
-            if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
                 fam.push(name.to_owned());
             }
             has_indic = true;
@@ -323,7 +322,37 @@ pub fn paint_nothing_wordmark(ui: &mut Ui, text: &str, dot_pitch: f32) {
 }
 
 /// Sidebar pill button rendered in compact Nothing OS dot-matrix font without increasing size.
-pub fn nothing_nav_button(ui: &mut Ui, label: &str, active: bool) -> Response {
+pub const SIDEBAR_ICON_COUNT: usize = 18;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum SidebarIcon {
+    Home = 0,
+    Songs = 1,
+    Albums = 2,
+    Artists = 3,
+    Genres = 4,
+    Folders = 5,
+    RecentlyPlayed = 6,
+    MostPlayed = 7,
+    RecentlyAdded = 8,
+    Favorites = 9,
+    NeverPlayed = 10,
+    Discovery = 11,
+    Lossless = 12,
+    HiRes = 13,
+    YouTubeMusic = 14,
+    SpotifyImport = 15,
+    Settings = 16,
+    About = 17,
+}
+
+pub fn nothing_nav_button(
+    ui: &mut Ui,
+    label: &str,
+    active: bool,
+    icon: Option<(&egui::TextureHandle, SidebarIcon)>,
+) -> Response {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
     let (fill, fg) = if active {
@@ -335,28 +364,47 @@ pub fn nothing_nav_button(ui: &mut Ui, label: &str, active: bool) -> Response {
     };
     let p = ui.painter();
     p.rect_filled(rect, Rounding::same(999.0), fill);
+
+    let text_left = if let Some((sheet, ic)) = icon {
+        let idx = ic as usize;
+        let u0 = idx as f32 / SIDEBAR_ICON_COUNT as f32;
+        let u1 = (idx + 1) as f32 / SIDEBAR_ICON_COUNT as f32;
+        let icon_sz = 15.0_f32;
+        let icon_rect = Rect::from_center_size(
+            pos2(rect.left() + 19.0, rect.center().y),
+            vec2(icon_sz, icon_sz),
+        );
+        p.image(
+            sheet.id(),
+            icon_rect,
+            Rect::from_min_max(pos2(u0, 0.0), pos2(u1, 1.0)),
+            fg,
+        );
+        rect.left() + 35.0
+    } else {
+        rect.left() + 14.0
+    };
+
+    let max_w = (rect.right() - text_left - 12.0).max(36.0);
     if !label.is_ascii() {
         p.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
+            pos2(text_left, rect.center().y),
+            egui::Align2::LEFT_CENTER,
             label,
             FontId::proportional(13.0),
             fg,
         );
     } else {
-        let mut h = 9.8_f32;
+        let mut h = 9.6_f32;
         let mut pitch = h / 7.0;
-        let max_w = (w - 22.0).max(40.0);
         let measured = measure_nothing_width(label, pitch);
         if measured > max_w {
             let scale = max_w / measured;
             pitch = (pitch * scale).max(1.0);
             h = pitch * 7.0;
         }
-        let tw = measure_nothing_width(label, pitch);
-        let ox = rect.center().x - tw * 0.5;
         let oy = rect.center().y - h * 0.5;
-        paint_nothing_glyphs_at(p, pos2(ox, oy), label, pitch, fg);
+        paint_nothing_glyphs_at(p, pos2(text_left, oy), label, pitch, fg);
     }
     resp
 }

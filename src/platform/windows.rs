@@ -44,7 +44,7 @@ mod imp {
         CallWindowProcW, ChangeWindowMessageFilterEx, CreateIcon, DestroyIcon, EnumWindows,
         GetWindowLongW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
         LoadImageW, PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow,
-        SetWindowLongPtrW, SetWindowLongW, SetWindowPlacement, SetWindowPos, ShowWindow,
+        SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow,
         GWLP_WNDPROC, GWL_STYLE, HICON, HWND_TOP, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED,
         MSGFLT_ALLOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SW_RESTORE,
         WINDOWPLACEMENT, WM_CLOSE, WM_COMMAND, WM_SETICON, WNDPROC, WS_CAPTION, WS_MAXIMIZE,
@@ -658,10 +658,10 @@ mod imp {
                 }
                 mark_taskbar_fullscreen(hwnd, true);
             } else {
-                mark_taskbar_fullscreen(hwnd, false);
                 let orig_style = SAVED_WINDOW_STYLE.swap(0, Ordering::Relaxed);
+                let was_maximized = (orig_style & (WS_MAXIMIZE as i32)) != 0;
                 if orig_style != 0 {
-                    let _ = SetWindowLongW(hwnd, GWL_STYLE, orig_style & !(WS_MAXIMIZE as i32));
+                    let _ = SetWindowLongW(hwnd, GWL_STYLE, orig_style);
                 }
                 let corner = DWMWCP_ROUND;
                 let _ = DwmSetWindowAttribute(
@@ -670,11 +670,32 @@ mod imp {
                     &corner as *const i32 as *const c_void,
                     std::mem::size_of::<i32>() as u32,
                 );
-                if let Ok(mut saved) = saved_placement_store().lock() {
-                    if let Some(wp) = saved.take() {
-                        let _ = SetWindowPlacement(hwnd, &wp);
+                let saved_wp = saved_placement_store().lock().ok().and_then(|mut g| g.take());
+                let target_rect = if was_maximized {
+                    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    let mut mi: MONITORINFO = std::mem::zeroed();
+                    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                    if GetMonitorInfoW(mon, &mut mi) != 0 {
+                        Some(mi.rcWork)
+                    } else {
+                        saved_wp.map(|wp| wp.rcNormalPosition)
                     }
+                } else {
+                    saved_wp.map(|wp| wp.rcNormalPosition)
+                };
+                if let Some(r) = target_rect {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND_TOP,
+                        r.left,
+                        r.top,
+                        (r.right - r.left).max(960),
+                        (r.bottom - r.top).max(620),
+                        SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    );
                 }
+                // Release taskbar fullscreen AFTER window has already moved back above the taskbar.
+                mark_taskbar_fullscreen(hwnd, false);
             }
 
             SendMessageW(hwnd, WM_SETREDRAW, 1, 0);

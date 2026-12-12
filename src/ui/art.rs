@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-const MAX_CACHED_TEXTURES: usize = 32;
+const MAX_CACHED_TEXTURES: usize = 20;
 
 pub struct ArtCache {
     textures: HashMap<i64, TextureHandle>,
@@ -90,7 +90,7 @@ impl ArtCache {
                             .map(|b| b.to_vec())
                     })
                 };
-                let color_img = bytes.and_then(|raw| decode_square_thumb(&raw, 192));
+                let color_img = bytes.and_then(|raw| decode_square_thumb(&raw, 160));
                 let _ = tx.send((id, color_img));
             });
         }

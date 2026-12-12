@@ -20,7 +20,7 @@ use crate::ui::style::{
     apply_amoled_style, beats_slider, beats_vslider, card_frame, chip_button, close_button,
     fmt_time, fullscreen_icon_button, install_system_fallback_fonts, nothing_nav_button,
     paint_nothing_text, paint_nothing_wordmark, paint_red_dot, paint_red_rect, panel_frame, pill_button,
-    play_pause_icon_button, repeat_icon_button, shuffle_icon_button, transport_icon_button,
+    play_pause_icon_button, repeat_icon_button, shuffle_icon_button, transport_icon_button, SidebarIcon,
     window_ctrl_button, ACCENT_RED, ACCENT_WHITE, BG_BLACK, BORDER_HAIRLINE, SURFACE_ACTIVE,
     SURFACE_CARD, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
@@ -74,6 +74,14 @@ enum BgResult {
     PlaylistSynced(i64, Result<ImportedCollection, String>),
     YtDlpInstall(Result<String, String>),
     FfmpegInstall(Result<String, String>),
+}
+
+#[derive(Clone)]
+struct HomeStarterCard {
+    title: String,
+    subtitle: String,
+    sample_track_id: Option<i64>,
+    target: Page,
 }
 
 /// Paint a rounded cover art thumbnail (or crisp turntable fallback).
@@ -156,8 +164,9 @@ pub struct BeatsApp {
     pub genres_cache: Vec<GenreSummary>,
     pub playlists_cache: Vec<Playlist>,
     home_total_tracks: usize,
-    home_recent_playlists: Vec<(Playlist, Option<i64>)>,
+    home_starter_cards: Vec<HomeStarterCard>,
     home_recent_tracks: Vec<Track>,
+    last_ram_trim: Instant,
     cached_ytdlp: Option<String>,
     cached_ffmpeg: Option<String>,
     pub sort_order: String,
@@ -195,6 +204,7 @@ pub struct BeatsApp {
     pub art: ArtCache,
     pub fft: SpectrumAnalyzer,
     pub logo_tex: Option<TextureHandle>,
+    sidebar_icons_tex: Option<TextureHandle>,
     pub tag_editor: TagEditorState,
     pub lyrics_search: LyricsSearchState,
 
@@ -213,10 +223,24 @@ impl BeatsApp {
     pub fn new(cc: &eframe::CreationContext<'_>, logo_rgba: Vec<u8>, lw: u32, lh: u32) -> Self {
         install_system_fallback_fonts(&cc.egui_ctx);
         apply_amoled_style(&cc.egui_ctx);
-        let logo_img = egui::ColorImage::from_rgba_unmultiplied([lw as usize, lh as usize], &logo_rgba);
+        let logo_img = if let Some(buf) = image::RgbaImage::from_raw(lw, lh, logo_rgba.clone()) {
+            let small = image::imageops::resize(&buf, 128, 128, image::imageops::FilterType::Triangle);
+            egui::ColorImage::from_rgba_unmultiplied([128, 128], small.as_raw())
+        } else {
+            egui::ColorImage::from_rgba_unmultiplied([lw as usize, lh as usize], &logo_rgba)
+        };
         let logo_tex = cc
             .egui_ctx
             .load_texture("beats_logo", logo_img, TextureOptions::LINEAR);
+
+        const SIDEBAR_ICONS_PNG: &[u8] = include_bytes!("../../assets/sidebar_icons.png");
+        let sidebar_icons_tex = image::load_from_memory(SIDEBAR_ICONS_PNG).ok().map(|im| {
+            let rgba = im.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            let cimg = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
+            cc.egui_ctx
+                .load_texture("beats_sidebar_icons", cimg, TextureOptions::LINEAR)
+        });
 
         let mut settings = Settings::load();
         settings.sidebar_compact = false;
@@ -257,8 +281,9 @@ impl BeatsApp {
             genres_cache: Vec::new(),
             playlists_cache: Vec::new(),
             home_total_tracks: 0,
-            home_recent_playlists: Vec::new(),
+            home_starter_cards: Vec::new(),
             home_recent_tracks: Vec::new(),
+            last_ram_trim: Instant::now() - Duration::from_secs(42),
             cached_ytdlp: ytdlp_path(),
             cached_ffmpeg: ffmpeg_path(),
             sort_order: "artist".into(),
@@ -284,6 +309,7 @@ impl BeatsApp {
             art: ArtCache::new(),
             fft: SpectrumAnalyzer::new(),
             logo_tex: Some(logo_tex),
+            sidebar_icons_tex,
             tag_editor: TagEditorState::new(),
             lyrics_search: LyricsSearchState::new(),
             bg_tx,
@@ -322,8 +348,47 @@ impl BeatsApp {
         match &self.page {
             Page::Home => {
                 self.home_total_tracks = self.lib.stats().total_tracks;
-                self.home_recent_playlists = self.lib.list_recent_playlists(10);
                 self.home_recent_tracks = self.lib.smart_tracks("recent_played");
+                let mut cards: Vec<HomeStarterCard> = Vec::new();
+                for (pl, sample_tid) in self.lib.list_recent_playlists(8) {
+                    cards.push(HomeStarterCard {
+                        title: pl.name,
+                        subtitle: format!("Playlist · {} track{}", pl.count, if pl.count == 1 { "" } else { "s" }),
+                        sample_track_id: sample_tid,
+                        target: Page::Playlist(pl.id),
+                    });
+                }
+                for (title, key) in [
+                    ("Recently Played", "recent_played"),
+                    ("Favorites", "favorites"),
+                    ("Most Played", "most_played"),
+                    ("Discovery Mix", "discovery"),
+                    ("Lossless", "lossless"),
+                    ("Recently Added", "recent_added"),
+                ] {
+                    if cards.len() >= 10 {
+                        break;
+                    }
+                    let list = if key == "recent_played" {
+                        self.home_recent_tracks.clone()
+                    } else {
+                        self.lib.smart_tracks(key)
+                    };
+                    if let Some(first) = list.first() {
+                        let sub = if !first.artist.is_empty() {
+                            format!("{} · {} tracks", first.artist, list.len())
+                        } else {
+                            format!("{} tracks", list.len())
+                        };
+                        cards.push(HomeStarterCard {
+                            title: title.into(),
+                            subtitle: sub,
+                            sample_track_id: Some(first.id),
+                            target: Page::Smart(key.into()),
+                        });
+                    }
+                }
+                self.home_starter_cards = cards;
             }
             Page::Stream { .. } | Page::Settings(SettingsTab::Streaming) => {
                 self.cached_ytdlp = ytdlp_path();
@@ -801,9 +866,11 @@ impl BeatsApp {
                 panel_frame(10.0, 12.0).show(ui, |ui| {
                     ScrollArea::vertical().show(ui, |ui| {
                         let current_page = self.page.clone();
-                        let nav_item = |ui: &mut Ui, label: &str, target: Page| {
+                        let icons_tex = self.sidebar_icons_tex.clone();
+                        let nav_item = |ui: &mut Ui, label: &str, target: Page, icon: Option<SidebarIcon>| {
                             let active = current_page == target;
-                            if nothing_nav_button(ui, label, active).clicked() {
+                            let ic = icons_tex.as_ref().zip(icon);
+                            if nothing_nav_button(ui, label, active, ic).clicked() {
                                 return Some(target);
                             }
                             None
@@ -812,15 +879,15 @@ impl BeatsApp {
                         let mut next_page = None;
                         ui.label(RichText::new("LIBRARY").monospace().small().color(TEXT_MUTED));
                         ui.add_space(4.0);
-                        for (lbl, pg) in [
-                            ("Home", Page::Home),
-                            ("Songs", Page::Songs),
-                            ("Albums", Page::Albums),
-                            ("Artists", Page::Artists),
-                            ("Genres", Page::Genres),
-                            ("Folders", Page::Folders),
+                        for (lbl, pg, ic) in [
+                            ("Home", Page::Home, SidebarIcon::Home),
+                            ("Songs", Page::Songs, SidebarIcon::Songs),
+                            ("Albums", Page::Albums, SidebarIcon::Albums),
+                            ("Artists", Page::Artists, SidebarIcon::Artists),
+                            ("Genres", Page::Genres, SidebarIcon::Genres),
+                            ("Folders", Page::Folders, SidebarIcon::Folders),
                         ] {
-                            if let Some(p) = nav_item(ui, lbl, pg) {
+                            if let Some(p) = nav_item(ui, lbl, pg, Some(ic)) {
                                 next_page = Some(p);
                             }
                         }
@@ -828,17 +895,17 @@ impl BeatsApp {
                         ui.add_space(12.0);
                         ui.label(RichText::new("SMART LISTS").monospace().small().color(TEXT_MUTED));
                         ui.add_space(4.0);
-                        for (lbl, key) in [
-                            ("Recently Played", "recent_played"),
-                            ("Most Played", "most_played"),
-                            ("Recently Added", "recent_added"),
-                            ("Favorites", "favorites"),
-                            ("Never Played", "never_played"),
-                            ("Discovery", "discovery"),
-                            ("Lossless", "lossless"),
-                            ("Hi-Res", "hires"),
+                        for (lbl, key, ic) in [
+                            ("Recently Played", "recent_played", SidebarIcon::RecentlyPlayed),
+                            ("Most Played", "most_played", SidebarIcon::MostPlayed),
+                            ("Recently Added", "recent_added", SidebarIcon::RecentlyAdded),
+                            ("Favorites", "favorites", SidebarIcon::Favorites),
+                            ("Never Played", "never_played", SidebarIcon::NeverPlayed),
+                            ("Discovery", "discovery", SidebarIcon::Discovery),
+                            ("Lossless", "lossless", SidebarIcon::Lossless),
+                            ("Hi-Res", "hires", SidebarIcon::HiRes),
                         ] {
-                            if let Some(p) = nav_item(ui, lbl, Page::Smart(key.into())) {
+                            if let Some(p) = nav_item(ui, lbl, Page::Smart(key.into()), Some(ic)) {
                                 next_page = Some(p);
                             }
                         }
@@ -846,10 +913,10 @@ impl BeatsApp {
                         ui.add_space(12.0);
                         ui.label(RichText::new("STREAM").monospace().small().color(TEXT_MUTED));
                         ui.add_space(4.0);
-                        if let Some(p) = nav_item(ui, "YouTube Music", Page::Stream { service: "ytmusic".into() }) {
+                        if let Some(p) = nav_item(ui, "YouTube Music", Page::Stream { service: "ytmusic".into() }, Some(SidebarIcon::YouTubeMusic)) {
                             next_page = Some(p);
                         }
-                        if let Some(p) = nav_item(ui, "Spotify Import", Page::Stream { service: "spotify".into() }) {
+                        if let Some(p) = nav_item(ui, "Spotify Import", Page::Stream { service: "spotify".into() }, Some(SidebarIcon::SpotifyImport)) {
                             next_page = Some(p);
                         }
 
@@ -904,16 +971,16 @@ impl BeatsApp {
                         let pls = self.playlists_cache.clone();
                         for pl in pls {
                             let lbl = format!("{} ({})", pl.name, pl.count);
-                            if let Some(p) = nav_item(ui, &lbl, Page::Playlist(pl.id)) {
+                            if let Some(p) = nav_item(ui, &lbl, Page::Playlist(pl.id), None) {
                                 next_page = Some(p);
                             }
                         }
 
                         ui.add_space(14.0);
-                        if let Some(p) = nav_item(ui, "Settings", Page::Settings(SettingsTab::Audio)) {
+                        if let Some(p) = nav_item(ui, "Settings", Page::Settings(SettingsTab::Audio), Some(SidebarIcon::Settings)) {
                             next_page = Some(p);
                         }
-                        if let Some(p) = nav_item(ui, "About Beats", Page::About) {
+                        if let Some(p) = nav_item(ui, "About Beats", Page::About, Some(SidebarIcon::About)) {
                             next_page = Some(p);
                         }
 
@@ -1551,18 +1618,18 @@ impl BeatsApp {
                 return;
             }
 
-            // 2. Recently Played Playlists horizontal row (Spotify-inspired frameless rounded cards)
-            let recent_pls = self.home_recent_playlists.clone();
-            let mut open_playlist_id: Option<i64> = None;
-            if !recent_pls.is_empty() {
+            // 2. "To get you started" horizontal playlist & mix cards (Spotify-inspired frameless rounded tiles)
+            let starter_cards = self.home_starter_cards.clone();
+            let mut open_target: Option<Page> = None;
+            if !starter_cards.is_empty() {
                 ScrollArea::horizontal()
                     .id_salt("home_recent_playlists")
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = vec2(16.0, 0.0);
                             let tile_w = 148.0_f32;
-                            for (pl, sample_tid) in &recent_pls {
-                                let sample = sample_tid.and_then(|id| self.lib.get_track(id));
+                            for card in &starter_cards {
+                                let sample = card.sample_track_id.and_then(|id| self.lib.get_track(id));
                                 let tex = sample
                                     .as_ref()
                                     .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
@@ -1573,31 +1640,25 @@ impl BeatsApp {
                                         ui.set_width(tile_w);
                                         ui.spacing_mut().item_spacing.y = 3.0;
                                         if paint_frameless_art(ui, tile_w, tex, 10.0).clicked() {
-                                            open_playlist_id = Some(pl.id);
+                                            open_target = Some(card.target.clone());
                                         }
                                         ui.add_space(4.0);
                                         let name_r = ui.add(
                                             egui::Label::new(
-                                                RichText::new(&pl.name).strong().size(13.0).color(TEXT_PRIMARY),
+                                                RichText::new(&card.title).strong().size(13.0).color(TEXT_PRIMARY),
                                             )
                                             .sense(Sense::click())
                                             .truncate(),
                                         );
-                                        let count_r = ui.add(
+                                        let sub_r = ui.add(
                                             egui::Label::new(
-                                                RichText::new(format!(
-                                                    "{} track{}",
-                                                    pl.count,
-                                                    if pl.count == 1 { "" } else { "s" }
-                                                ))
-                                                .small()
-                                                .color(TEXT_SECONDARY),
+                                                RichText::new(&card.subtitle).small().color(TEXT_SECONDARY),
                                             )
                                             .sense(Sense::click())
                                             .truncate(),
                                         );
-                                        if name_r.clicked() || count_r.clicked() {
-                                            open_playlist_id = Some(pl.id);
+                                        if name_r.clicked() || sub_r.clicked() {
+                                            open_target = Some(card.target.clone());
                                         }
                                     },
                                 );
@@ -1606,8 +1667,8 @@ impl BeatsApp {
                     });
                 ui.add_space(18.0);
             }
-            if let Some(pid) = open_playlist_id {
-                self.navigate(Page::Playlist(pid));
+            if let Some(target) = open_target {
+                self.navigate(target);
                 return;
             }
 
@@ -2291,63 +2352,55 @@ impl BeatsApp {
                 }
             });
 
-            ui.add_space(20.0);
-            ui.separator();
-            ui.add_space(16.0);
-
-            paint_nothing_text(ui, "LEGAL & LICENSING", 13.0, ACCENT_WHITE);
-            ui.add_space(12.0);
-
-            egui::Grid::new("about_legal_meta")
-                .num_columns(2)
-                .spacing([24.0, 10.0])
-                .show(ui, |ui| {
-                    ui.label(RichText::new("SOFTWARE LICENSE").monospace().small().color(ACCENT_WHITE));
-                    ui.label(
-                        RichText::new("MIT License — free and open-source software distributed without warranty.")
-                            .small()
-                            .color(TEXT_SECONDARY),
-                    );
-                    ui.end_row();
-
-                    ui.label(RichText::new("AUDIO & UI ENGINE").monospace().small().color(ACCENT_WHITE));
-                    ui.label(
-                        RichText::new("Native Rust audio and interface stack powered by Symphonia, Rodio, CPAL, Lofty, RustFFT, SQLite, and egui/eframe.")
-                            .small()
-                            .color(TEXT_SECONDARY),
-                    );
-                    ui.end_row();
-
-                    ui.label(RichText::new("EXTERNAL MEDIA TOOLS").monospace().small().color(ACCENT_WHITE));
-                    ui.label(
-                        RichText::new("Beats does not bundle or redistribute yt-dlp or FFmpeg. Optional streaming, format conversion, and offline downloads use binaries installed independently from their official sources.")
-                            .small()
-                            .color(TEXT_SECONDARY),
-                    );
-                    ui.end_row();
-
-                    ui.label(RichText::new("PRIVACY & STORAGE").monospace().small().color(ACCENT_WHITE));
-                    ui.label(
-                        RichText::new("All library databases, playback history, lyrics caches, and preferences remain strictly local on your device. No telemetry or analytics are collected.")
-                            .small()
-                            .color(TEXT_SECONDARY),
-                    );
-                    ui.end_row();
-                });
-
             ui.add_space(18.0);
-            ui.separator();
-            ui.add_space(14.0);
-
-            paint_nothing_text(ui, "MIT LICENSE", 12.0, ACCENT_WHITE);
-            ui.add_space(8.0);
             card_frame().show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(
-                    RichText::new(LICENSE_TEXT.trim())
-                        .monospace()
-                        .size(11.5)
-                        .color(TEXT_SECONDARY),
+                ui.set_width(ui.available_width());
+                paint_nothing_text(ui, "LEGAL & LICENSING", 13.0, ACCENT_WHITE);
+                ui.add_space(12.0);
+
+                for (idx, (heading, body)) in [
+                    (
+                        "SOFTWARE LICENSE",
+                        "MIT License — free and open-source software distributed without warranty.",
+                    ),
+                    (
+                        "AUDIO & UI ENGINE",
+                        "Native Rust audio and interface stack powered by Symphonia, Rodio, CPAL, Lofty, RustFFT, SQLite, and egui/eframe.",
+                    ),
+                    (
+                        "EXTERNAL MEDIA TOOLS",
+                        "Beats does not bundle or redistribute yt-dlp or FFmpeg. Optional streaming, format conversion, and offline downloads use binaries installed independently from their official sources.",
+                    ),
+                    (
+                        "PRIVACY & STORAGE",
+                        "All library databases, playback history, lyrics caches, and preferences remain strictly local on your device. No telemetry or analytics are collected.",
+                    ),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    if idx > 0 {
+                        ui.add_space(10.0);
+                    }
+                    ui.label(RichText::new(*heading).monospace().small().strong().color(ACCENT_WHITE));
+                    ui.add_space(2.0);
+                    ui.add(egui::Label::new(RichText::new(*body).small().color(TEXT_SECONDARY)).wrap());
+                }
+            });
+
+            ui.add_space(14.0);
+            card_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                paint_nothing_text(ui, "MIT LICENSE", 12.0, ACCENT_WHITE);
+                ui.add_space(8.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(LICENSE_TEXT.trim())
+                            .monospace()
+                            .size(11.0)
+                            .color(TEXT_SECONDARY),
+                    )
+                    .wrap(),
                 );
             });
         });
@@ -2432,10 +2485,20 @@ impl eframe::App for BeatsApp {
             self.was_minimized = false;
         }
 
-        if playing || self.scanner.is_running() {
+        // Periodically trim unused startup/OpenGL/cache pages so steady-state Windows RAM stays minimal (< 50 MB).
+        if self.last_ram_trim.elapsed() >= Duration::from_secs(45) {
+            self.last_ram_trim = Instant::now();
+            trim_working_set();
+        }
+
+        if (playing && self.page == Page::NowPlaying && self.settings.np_analyzer)
+            || self.scanner.is_running()
+        {
             ctx.request_repaint_after(Duration::from_millis(40));
+        } else if playing {
+            ctx.request_repaint_after(Duration::from_millis(250));
         } else {
-            ctx.request_repaint_after(Duration::from_millis(350));
+            ctx.request_repaint_after(Duration::from_millis(400));
         }
 
         // Edge-to-edge pure AMOLED #000000 partitions separated by striking white lines.
