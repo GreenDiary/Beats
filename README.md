@@ -11,7 +11,7 @@
 [![Built with Rust](https://img.shields.io/badge/Rust-Native-DEA584?style=for-the-badge&logo=rust&logoColor=white&labelColor=121212)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-FFFFFF?style=for-the-badge&labelColor=121212)](LICENSE)
 
-[Download Latest Release](https://github.com/GreenDiary/Beats/releases/latest) · [Features](#-feature-highlights) · [Screenshots](#-interface-tour) · [Shortcuts](#%EF%B8%8F-keyboard-shortcuts) · [Build from Source](#-building-from-source)
+[Download Latest Release](https://github.com/GreenDiary/Beats/releases/latest) · [Features](#-feature-highlights) · [Screenshots](#-interface-tour) · [Shortcuts](#%EF%B8%8F-keyboard-shortcuts) · [Architecture](ARCHITECTURE.md) · [Build from Source](#-building-from-source)
 
 <br />
 
@@ -131,6 +131,8 @@ src/
 - **Audio Engine**: `rodio`, `cpal`, `symphonia`
 - **Metadata & Storage**: `lofty`, `rusqlite` (bundled SQLite WAL)
 - **Windows Integration**: `windows-sys`, `souvlaki`, `tray-icon`, `global-hotkey`
+
+> Read the full technical deep-dive in [**ARCHITECTURE.md**](ARCHITECTURE.md) for thread topology, DSP math, LRU artwork caching, SQLite schema, and Win32 integration details.
 
 ---
 

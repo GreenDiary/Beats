@@ -19,6 +19,7 @@ pub struct StreamFormat {
     pub sample_rate: u32,
     pub bit_depth: u32,
     pub channels: u16,
+    #[allow(dead_code)]
     pub bitrate: u32,
     pub duration: f64,
     pub lossless: bool,

@@ -844,7 +844,7 @@ impl BeatsApp {
                 );
 
                 // Left: App logo + Back (<) & Forward (>) tab navigation buttons (Spotify-style)
-                ui.allocate_ui_at_rect(left_rect, |ui| {
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(left_rect), |ui| {
                     ui.horizontal_centered(|ui| {
                         ui.add_space(4.0);
                         if let Some(ref tex) = self.logo_tex {
@@ -891,7 +891,7 @@ impl BeatsApp {
                 });
 
                 // Upper-middle: Circular Home button + Spotify-style borderless pill Search Box
-                ui.allocate_ui_at_rect(center_rect, |ui| {
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(center_rect), |ui| {
                     ui.horizontal_centered(|ui| {
                         let home_icon = self.sidebar_icons_tex.as_ref().map(|t| (t, SidebarIcon::Home));
                         if home_circle_button(ui, self.page == Page::Home, home_icon)
@@ -959,7 +959,7 @@ impl BeatsApp {
                 });
 
                 // Right: Borderless Queue toggle + window controls
-                ui.allocate_ui_at_rect(right_rect, |ui| {
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(right_rect), |ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if close_button(ui, 28.0).on_hover_text("Close").clicked() {
                             self.player.save_session(&mut self.settings);

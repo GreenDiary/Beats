@@ -182,6 +182,7 @@ impl Scanner {
             .ok();
     }
 
+    #[allow(dead_code)]
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }

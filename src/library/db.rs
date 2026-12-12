@@ -14,6 +14,7 @@ pub fn now_ts() -> f64 {
 }
 
 #[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
 pub struct Track {
     pub id: i64,
     pub path: String,
@@ -64,6 +65,7 @@ impl Track {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct Playlist {
     pub id: i64,
     pub name: String,
@@ -77,6 +79,7 @@ pub struct Playlist {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct AlbumSummary {
     pub album: String,
     pub album_artist: String,
@@ -100,6 +103,7 @@ pub struct GenreSummary {
 }
 
 #[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
 pub struct LibraryStats {
     pub total_tracks: usize,
     pub total_albums: usize,

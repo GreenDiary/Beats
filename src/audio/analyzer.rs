@@ -1,7 +1,7 @@
 //! Real-time audio analysis: 4096-pt FFT spectrum, waveform, L/R VU meters,
 //! EBU R128 / ITU-R BS.1770 LUFS (momentary, short-term, integrated), peak & DR.
 use crate::audio::dsp::{Biquad, BiquadKind};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 pub struct AudioRing {
     buf: Vec<[f32; 2]>,

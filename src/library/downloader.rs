@@ -20,6 +20,7 @@ pub enum DownloadStatus {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub enum DownloadEvent {
     Updated(String, DownloadStatus),
     Started(String),
@@ -54,6 +55,7 @@ impl Downloader {
         }
     }
 
+    #[allow(dead_code)]
     pub fn state(&self, path: &str) -> Option<DownloadStatus> {
         self.states.lock().ok()?.get(path).cloned()
     }

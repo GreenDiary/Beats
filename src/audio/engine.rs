@@ -37,6 +37,7 @@ pub enum PlaybackState {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub enum EngineEvent {
     StateChanged(PlaybackState),
     TrackStarted(TrackSource),
