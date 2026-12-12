@@ -238,8 +238,8 @@ pub fn chip_button(ui: &mut Ui, text: &str, selected: bool) -> Response {
     ui.add(btn)
 }
 
-/// Spotify-style 3-bar vibrant green playing indicator (replaces red square dot).
-pub fn paint_red_dot(ui: &mut Ui, radius: f32) {
+/// Spotify-style audio-reactive 3-bar vibrant green playing indicator.
+pub fn paint_playing_bars(ui: &mut Ui, radius: f32, levels: [f32; 3]) {
     let h = (radius * 3.0).clamp(10.0, 14.0);
     let w = (h * 0.92).max(10.0);
     let (rect, _) = ui.allocate_exact_size(vec2(w + 2.0, h + 2.0), Sense::hover());
@@ -247,12 +247,19 @@ pub fn paint_red_dot(ui: &mut Ui, radius: f32) {
     let bw = (w * 0.22).max(2.0);
     let gap = (w - bw * 3.0) * 0.5;
     let base_y = rect.bottom() - 1.0;
-    for (idx, frac) in [0.58_f32, 0.96, 0.72].iter().enumerate() {
-        let bh = h * frac;
+    for (idx, &frac) in levels.iter().enumerate() {
+        let bh = (h * frac.clamp(0.16, 1.0)).max(2.0);
         let x0 = rect.left() + 1.0 + idx as f32 * (bw + gap);
         let r = Rect::from_min_max(pos2(x0, base_y - bh), pos2(x0 + bw, base_y));
         p.rect_filled(r, Rounding::same(1.0), ACCENT_GREEN);
     }
+}
+
+/// Crisp circular status indicator dot for download and toast notifications.
+pub fn paint_status_dot(ui: &mut Ui, radius: f32, color: Color32) {
+    let d = (radius * 2.0).max(6.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(d + 2.0, d + 2.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), radius, color);
 }
 
 /// Paint a crisp modern sans-serif section heading.

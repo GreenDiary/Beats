@@ -1,8 +1,6 @@
 //! Real-time audio analysis: 4096-pt FFT spectrum, waveform, L/R VU meters,
 //! EBU R128 / ITU-R BS.1770 LUFS (momentary, short-term, integrated), peak & DR.
 use crate::audio::dsp::{Biquad, BiquadKind};
-use rustfft::{Fft, FftPlanner};
-use std::f32::consts::PI;
 use std::sync::{Arc, Mutex};
 
 pub struct AudioRing {
@@ -55,23 +53,54 @@ impl AudioRing {
             *s = [0.0, 0.0];
         }
     }
+
+    /// Ultra-lightweight, zero-allocation 3-band (Low / Mid / High) energy estimator
+    /// for the reactive 3-bar playing indicator in song/queue lists.
+    pub fn mini_eq_bars(&self) -> [f32; 3] {
+        let size = self.buf.len();
+        if size == 0 {
+            return [0.22, 0.34, 0.26];
+        }
+        let count = 256.min(size);
+        let start = (self.write + size - count) % size;
+        let mut lp_low = 0.0_f32;
+        let mut lp_mid = 0.0_f32;
+        let mut prev = 0.0_f32;
+        let mut e_low = 0.0_f32;
+        let mut e_mid = 0.0_f32;
+        let mut e_high = 0.0_f32;
+
+        for i in 0..count {
+            let f = self.buf[(start + i) % size];
+            let s = 0.5 * (f[0] + f[1]);
+            lp_low += 0.06 * (s - lp_low);
+            lp_mid += 0.30 * (s - lp_mid);
+            let mid = lp_mid - lp_low;
+            let high = s - prev;
+            prev = s;
+            e_low += lp_low * lp_low;
+            e_mid += mid * mid;
+            e_high += high * high;
+        }
+        let inv = 1.0 / (count as f32);
+        let to_bar = |energy: f32, boost_db: f32| -> f32 {
+            let rms = (energy * inv + 1e-10).sqrt();
+            let db = 20.0 * rms.log10() + boost_db;
+            ((db + 44.0) / 36.0).clamp(0.18, 1.0)
+        };
+        [
+            to_bar(e_low, 4.0),
+            to_bar(e_mid, 8.0),
+            to_bar(e_high, 11.0),
+        ]
+    }
 }
 
-pub struct SpectrumAnalyzer {
-    n: usize,
-    win: Vec<f32>,
-    fft: Arc<dyn Fft<f32>>,
-}
+pub struct SpectrumAnalyzer;
 
 impl SpectrumAnalyzer {
     pub fn new() -> Self {
-        let n = 4096;
-        let win: Vec<f32> = (0..n)
-            .map(|i| 0.5 * (1.0 - (2.0 * PI * i as f32 / (n - 1) as f32).cos()))
-            .collect();
-        let mut planner = FftPlanner::<f32>::new();
-        let fft = planner.plan_fft_forward(n);
-        Self { n, win, fft }
+        Self
     }
 
 

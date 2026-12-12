@@ -20,7 +20,7 @@ use crate::ui::style::{
     apply_amoled_style, beats_slider, beats_vslider, card_frame, chip_button, close_button,
     fmt_time, fullscreen_icon_button, home_circle_button, install_system_fallback_fonts,
     nav_arrow_button, nothing_nav_button, paint_nothing_text, paint_panel_crossfade,
-    paint_red_dot, paint_search_icon, panel_frame, pill_button, play_pause_icon_button,
+    paint_playing_bars, paint_search_icon, paint_status_dot, panel_frame, pill_button, play_pause_icon_button,
     repeat_icon_button, shuffle_icon_button, sidebar_collapse_button, transport_icon_button,
     window_ctrl_button, SidebarIcon, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE, AMBIENT_GLOW_TOP,
     BG_BLACK, SURFACE_ACTIVE, SURFACE_CARD, SURFACE_HOVER, SURFACE_PANEL, SURFACE_PILL,
@@ -143,6 +143,7 @@ pub struct BeatsApp {
     nav_back: Vec<Page>,
     nav_forward: Vec<Page>,
     ambient_color: [f32; 3],
+    playing_bars: [f32; 3],
     pub show_queue: bool,
     pub fullscreen_np: bool,
     pub window_fullscreen: bool,
@@ -267,6 +268,7 @@ impl BeatsApp {
             prev_page: Page::Home,
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
+            playing_bars: [0.22, 0.34, 0.26],
             ambient_color: [
                 AMBIENT_GLOW_TOP.r() as f32,
                 AMBIENT_GLOW_TOP.g() as f32,
@@ -1451,7 +1453,7 @@ impl BeatsApp {
                                             play_i = Some(i);
                                         }
                                         if is_cur {
-                                            paint_red_dot(ui, 3.5);
+                                            paint_playing_bars(ui, 3.5, self.playing_bars);
                                         }
                                         let max_text_w = (ui.available_width() - 30.0).max(80.0);
                                         let resp = ui
@@ -1625,9 +1627,9 @@ impl BeatsApp {
                         .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                // Index or solid red playing dot
+                                // Track index or live audio-reactive playing bars
                                 if is_cur {
-                                    paint_red_dot(ui, 4.0);
+                                    paint_playing_bars(ui, 4.0, self.playing_bars);
                                 } else {
                                     ui.label(
                                         RichText::new(format!("{:02}", row_i + 1))
@@ -1971,7 +1973,7 @@ impl BeatsApp {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(RichText::new(fmt_time(t.duration)).monospace().small().color(TEXT_MUTED));
                                     if is_cur {
-                                        paint_red_dot(ui, 3.5);
+                                        paint_playing_bars(ui, 3.5, self.playing_bars);
                                     }
                                 });
                             });
@@ -2733,12 +2735,27 @@ impl eframe::App for BeatsApp {
             trim_working_set();
         }
 
+        // Update live 3-bar audio equalizer levels (non-blocking try_lock on audio ring).
+        let target_bars = if playing {
+            if let Ok(ring) = self.player.engine.analyzer.ring.try_lock() {
+                ring.mini_eq_bars()
+            } else {
+                self.playing_bars
+            }
+        } else {
+            [0.22, 0.34, 0.26]
+        };
+        for i in 0..3 {
+            let alpha = if target_bars[i] > self.playing_bars[i] { 0.55 } else { 0.22 };
+            self.playing_bars[i] += (target_bars[i] - self.playing_bars[i]) * alpha;
+        }
+
         if (playing && self.page == Page::NowPlaying && self.settings.np_analyzer)
             || self.scanner.is_running()
         {
             ctx.request_repaint_after(Duration::from_millis(40));
         } else if playing {
-            ctx.request_repaint_after(Duration::from_millis(250));
+            ctx.request_repaint_after(Duration::from_millis(66));
         } else {
             ctx.request_repaint_after(Duration::from_millis(400));
         }
@@ -3087,7 +3104,7 @@ impl eframe::App for BeatsApp {
                         .inner_margin(egui::Margin::symmetric(14.0, 8.0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                paint_red_dot(ui, 3.8);
+                                paint_status_dot(ui, 3.8, ACCENT_GREEN);
                                 ui.label(RichText::new("DOWNLOADING").monospace().small().strong().color(ACCENT_GREEN));
                                 ui.label(RichText::new(label).small().color(ACCENT_WHITE));
                             });
@@ -3112,9 +3129,9 @@ impl eframe::App for BeatsApp {
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     if is_err {
-                                        paint_red_dot(ui, 3.8);
+                                        paint_status_dot(ui, 3.8, ACCENT_RED);
                                     } else if is_done {
-                                        paint_red_dot(ui, 3.5);
+                                        paint_status_dot(ui, 3.5, ACCENT_GREEN);
                                     }
                                     ui.label(RichText::new(msg).small().strong().color(ACCENT_WHITE));
                                 });
