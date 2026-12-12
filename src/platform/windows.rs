@@ -42,13 +42,17 @@ mod imp {
     use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, ChangeWindowMessageFilterEx, CreateIcon, DestroyIcon, EnumWindows,
-        GetWindowLongW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
-        LoadImageW, PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow,
-        SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow,
-        GWLP_WNDPROC, GWL_STYLE, HICON, HWND_TOP, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED,
-        MSGFLT_ALLOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SW_RESTORE,
-        WINDOWPLACEMENT, WM_CLOSE, WM_COMMAND, WM_SETICON, WNDPROC, WS_CAPTION, WS_MAXIMIZE,
-        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
+        GetSystemMetrics, GetWindowLongW, GetWindowPlacement, GetWindowRect,
+        GetWindowThreadProcessId, IsWindow, IsWindowVisible, IsZoomed, LoadImageW, PostMessageW,
+        RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
+        SetWindowLongW, SetWindowPos, ShowWindow, GWLP_WNDPROC, GWL_STYLE, HICON, HTBOTTOM,
+        HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP,
+        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, MSGFLT_ALLOW, NCCALCSIZE_PARAMS,
+        SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE,
+        SW_RESTORE, WINDOWPLACEMENT, WM_CLOSE, WM_COMMAND, WM_NCCALCSIZE, WM_NCHITTEST,
+        WM_SETICON, WNDPROC, WS_CAPTION, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
+        WS_THICKFRAME,
     };
 
     #[link(name = "kernel32")]
@@ -156,6 +160,7 @@ mod imp {
     static NEEDS_TASKBAR_REATTACH: AtomicBool = AtomicBool::new(false);
     static SAVED_WINDOW_PLACEMENT: OnceLock<Mutex<Option<WINDOWPLACEMENT>>> = OnceLock::new();
     static SAVED_WINDOW_STYLE: AtomicI32 = AtomicI32::new(0);
+    static IS_BORDERLESS_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 
     fn events_queue() -> &'static Mutex<Vec<PlatformEvent>> {
         SHARED_EVENTS.get_or_init(|| Mutex::new(Vec::new()))
@@ -241,6 +246,58 @@ mod imp {
         if tb_msg != 0 && msg == tb_msg {
             NEEDS_TASKBAR_REATTACH.store(true, Ordering::Relaxed);
         }
+        if msg == WM_NCCALCSIZE && wparam != 0 {
+            if !IS_BORDERLESS_FULLSCREEN.load(Ordering::Relaxed) && IsZoomed(hwnd) != 0 {
+                let params = &mut *(lparam as *mut NCCALCSIZE_PARAMS);
+                let pad = GetSystemMetrics(SM_CXPADDEDBORDER);
+                let fx = GetSystemMetrics(SM_CXSIZEFRAME) + pad;
+                let fy = GetSystemMetrics(SM_CYSIZEFRAME) + pad;
+                params.rgrc[0].left += fx;
+                params.rgrc[0].top += fy;
+                params.rgrc[0].right -= fx;
+                params.rgrc[0].bottom -= fy;
+            }
+            return 0;
+        }
+        if msg == WM_NCHITTEST
+            && !IS_BORDERLESS_FULLSCREEN.load(Ordering::Relaxed)
+            && IsZoomed(hwnd) == 0
+        {
+            let x = (lparam as i32 & 0xFFFF) as i16 as i32;
+            let y = ((lparam as i32 >> 16) & 0xFFFF) as i16 as i32;
+            let mut rc: RECT = std::mem::zeroed();
+            if GetWindowRect(hwnd, &mut rc) != 0 {
+                let b = 6;
+                let left = x < rc.left + b;
+                let right = x >= rc.right - b;
+                let top = y < rc.top + b;
+                let bottom = y >= rc.bottom - b;
+                if top && left {
+                    return HTTOPLEFT as LRESULT;
+                }
+                if top && right {
+                    return HTTOPRIGHT as LRESULT;
+                }
+                if bottom && left {
+                    return HTBOTTOMLEFT as LRESULT;
+                }
+                if bottom && right {
+                    return HTBOTTOMRIGHT as LRESULT;
+                }
+                if left {
+                    return HTLEFT as LRESULT;
+                }
+                if right {
+                    return HTRIGHT as LRESULT;
+                }
+                if top {
+                    return HTTOP as LRESULT;
+                }
+                if bottom {
+                    return HTBOTTOM as LRESULT;
+                }
+            }
+        }
         if msg == WM_COMMAND {
             let hi = ((wparam >> 16) & 0xFFFF) as u16;
             let lo = (wparam & 0xFFFF) as u32;
@@ -263,6 +320,38 @@ mod imp {
             CallWindowProcW(proc, hwnd, msg, wparam, lparam)
         } else {
             0
+        }
+    }
+
+    unsafe fn ensure_wndproc_subclass(hwnd: HWND) {
+        let hwnd_val = hwnd as isize;
+        if SUBCLASSED_HWND.swap(hwnd_val, Ordering::SeqCst) != hwnd_val {
+            let msg_name: Vec<u16> = OsStr::new("TaskbarButtonCreated")
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let tb_msg = RegisterWindowMessageW(msg_name.as_ptr());
+            TASKBAR_CREATED_MSG.store(tb_msg, Ordering::Relaxed);
+            if tb_msg != 0 {
+                let _ = ChangeWindowMessageFilterEx(
+                    hwnd,
+                    tb_msg,
+                    MSGFLT_ALLOW,
+                    std::ptr::null_mut(),
+                );
+            }
+            let _ = ChangeWindowMessageFilterEx(
+                hwnd,
+                WM_COMMAND,
+                MSGFLT_ALLOW,
+                std::ptr::null_mut(),
+            );
+            let prev = SetWindowLongPtrW(
+                hwnd,
+                GWLP_WNDPROC,
+                taskbar_wndproc as *const () as isize,
+            );
+            ORIG_WNDPROC.store(prev, Ordering::SeqCst);
         }
     }
 
@@ -298,36 +387,7 @@ mod imp {
                     return None;
                 }
 
-                // Subclass main HWND once to receive THBN_CLICKED & TaskbarButtonCreated
-                let hwnd_val = hwnd as isize;
-                if SUBCLASSED_HWND.swap(hwnd_val, Ordering::SeqCst) != hwnd_val {
-                    let msg_name: Vec<u16> = OsStr::new("TaskbarButtonCreated")
-                        .encode_wide()
-                        .chain(std::iter::once(0))
-                        .collect();
-                    let tb_msg = RegisterWindowMessageW(msg_name.as_ptr());
-                    TASKBAR_CREATED_MSG.store(tb_msg, Ordering::Relaxed);
-                    if tb_msg != 0 {
-                        let _ = ChangeWindowMessageFilterEx(
-                            hwnd,
-                            tb_msg,
-                            MSGFLT_ALLOW,
-                            std::ptr::null_mut(),
-                        );
-                    }
-                    let _ = ChangeWindowMessageFilterEx(
-                        hwnd,
-                        WM_COMMAND,
-                        MSGFLT_ALLOW,
-                        std::ptr::null_mut(),
-                    );
-                    let prev = SetWindowLongPtrW(
-                        hwnd,
-                        GWLP_WNDPROC,
-                        taskbar_wndproc as *const () as isize,
-                    );
-                    ORIG_WNDPROC.store(prev, Ordering::SeqCst);
-                }
+                ensure_wndproc_subclass(hwnd);
 
                 let ico_prev = create_glyph_icon(&[
                     "................",
@@ -551,9 +611,53 @@ mod imp {
                 &border_color as *const u32 as *const _,
                 std::mem::size_of::<u32>() as u32,
             );
+            // Install custom WndProc BEFORE enabling standard window styles so WM_NCCALCSIZE
+            // suppresses the native titlebar while unlocking native Win11 minimize/maximize/Snap animations.
+            ensure_wndproc_subclass(hwnd);
+            let cur_style = GetWindowLongW(hwnd, GWL_STYLE);
+            let native_bits = (WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU) as i32;
+            if (cur_style & native_bits) != native_bits {
+                let _ = SetWindowLongW(hwnd, GWL_STYLE, cur_style | native_bits);
+                let _ = SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
             sync_hwnd_icon(hwnd);
         }
         true
+    }
+
+    pub fn minimize_window() {
+        let hwnd = find_main_hwnd();
+        if !hwnd.is_null() {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            }
+        }
+    }
+
+    pub fn toggle_maximize_window() {
+        let hwnd = find_main_hwnd();
+        if !hwnd.is_null() {
+            unsafe {
+                let cmd = if IsZoomed(hwnd) != 0 { SW_RESTORE } else { SW_MAXIMIZE };
+                let _ = ShowWindow(hwnd, cmd);
+            }
+        }
+    }
+
+    pub fn is_window_maximized() -> bool {
+        let hwnd = find_main_hwnd();
+        if hwnd.is_null() {
+            return false;
+        }
+        unsafe { IsZoomed(hwnd) != 0 }
     }
 
     unsafe fn sync_hwnd_icon(hwnd: HWND) {
@@ -615,6 +719,7 @@ mod imp {
             SendMessageW(hwnd, WM_SETREDRAW, 0, 0);
 
             if enable {
+                IS_BORDERLESS_FULLSCREEN.store(true, Ordering::SeqCst);
                 let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
                 wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
                 if GetWindowPlacement(hwnd, &mut wp) != 0 {
@@ -658,6 +763,7 @@ mod imp {
                 }
                 mark_taskbar_fullscreen(hwnd, true);
             } else {
+                IS_BORDERLESS_FULLSCREEN.store(false, Ordering::SeqCst);
                 let orig_style = SAVED_WINDOW_STYLE.swap(0, Ordering::Relaxed);
                 let was_maximized = (orig_style & (WS_MAXIMIZE as i32)) != 0;
                 if orig_style != 0 {
@@ -676,7 +782,15 @@ mod imp {
                     let mut mi: MONITORINFO = std::mem::zeroed();
                     mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
                     if GetMonitorInfoW(mon, &mut mi) != 0 {
-                        Some(mi.rcWork)
+                        let pad = GetSystemMetrics(SM_CXPADDEDBORDER);
+                        let fx = GetSystemMetrics(SM_CXSIZEFRAME) + pad;
+                        let fy = GetSystemMetrics(SM_CYSIZEFRAME) + pad;
+                        let mut r = mi.rcWork;
+                        r.left -= fx;
+                        r.top -= fy;
+                        r.right += fx;
+                        r.bottom += fy;
+                        Some(r)
                     } else {
                         saved_wp.map(|wp| wp.rcNormalPosition)
                     }
@@ -966,6 +1080,9 @@ mod imp {
     pub fn set_borderless_fullscreen(_enable: bool) {}
     pub fn restore_and_focus_window() {}
     pub fn trim_working_set() {}
+    pub fn minimize_window() {}
+    pub fn toggle_maximize_window() {}
+    pub fn is_window_maximized() -> bool { false }
     pub struct PlatformBridge;
     impl PlatformBridge {
         pub fn new(_ctx: &egui::Context, _icon_rgba: &[u8], _w: u32, _h: u32) -> Self {
@@ -989,8 +1106,9 @@ mod imp {
 }
 
 pub use imp::{
-    apply_dark_rounded_frame, restore_and_focus_window, set_app_id,
-    set_borderless_fullscreen, trim_working_set, PlatformBridge,
+    apply_dark_rounded_frame, is_window_maximized, minimize_window, restore_and_focus_window,
+    set_app_id, set_borderless_fullscreen, toggle_maximize_window, trim_working_set,
+    PlatformBridge,
 };
 
 /// Returns the current local clock hour (0..=23) for time-of-day greetings.

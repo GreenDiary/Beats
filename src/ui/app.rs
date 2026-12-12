@@ -12,16 +12,16 @@ use crate::library::streaming::{
     search_youtube, ytdlp_path, ImportedCollection, StreamItem, FFMPEG_OFFICIAL_URL,
     YTDLP_OFFICIAL_URL,
 };
-use crate::platform::windows::{apply_dark_rounded_frame, local_hour, restore_and_focus_window, set_borderless_fullscreen, trim_working_set, PlatformBridge, PlatformEvent};
+use crate::platform::windows::{apply_dark_rounded_frame, is_window_maximized, local_hour, minimize_window, restore_and_focus_window, set_borderless_fullscreen, toggle_maximize_window, trim_working_set, PlatformBridge, PlatformEvent};
 use crate::player::{Player, SleepMode};
 use crate::ui::art::{cleanup_smtc_covers, export_smtc_cover, ArtCache};
 use crate::ui::lyrics_search::LyricsSearchState;
 use crate::ui::style::{
     apply_amoled_style, beats_slider, beats_vslider, card_frame, chip_button, close_button,
     fmt_time, fullscreen_icon_button, home_circle_button, install_system_fallback_fonts,
-    nothing_nav_button, paint_nothing_text, paint_nothing_wordmark, paint_panel_crossfade,
-    paint_red_dot, paint_red_rect, paint_search_icon, panel_frame, pill_button,
-    play_pause_icon_button, repeat_icon_button, shuffle_icon_button, transport_icon_button,
+    nav_arrow_button, nothing_nav_button, paint_nothing_text, paint_panel_crossfade,
+    paint_red_dot, paint_search_icon, panel_frame, pill_button, play_pause_icon_button,
+    repeat_icon_button, shuffle_icon_button, sidebar_collapse_button, transport_icon_button,
     window_ctrl_button, SidebarIcon, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE, AMBIENT_GLOW_TOP,
     BG_BLACK, SURFACE_ACTIVE, SURFACE_CARD, SURFACE_HOVER, SURFACE_PANEL, SURFACE_PILL,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
@@ -140,6 +140,9 @@ pub struct BeatsApp {
 
     pub page: Page,
     pub prev_page: Page,
+    nav_back: Vec<Page>,
+    nav_forward: Vec<Page>,
+    ambient_color: [f32; 3],
     pub show_queue: bool,
     pub fullscreen_np: bool,
     pub window_fullscreen: bool,
@@ -237,8 +240,7 @@ impl BeatsApp {
                 .load_texture("beats_sidebar_icons", cimg, TextureOptions::LINEAR)
         });
 
-        let mut settings = Settings::load();
-        settings.sidebar_compact = false;
+        let settings = Settings::load();
         let lib = Library::open_default().expect("open library.db");
         let mut player = Player::new(lib.clone(), &settings);
         let mut scanner = Scanner::new(lib.clone());
@@ -263,6 +265,13 @@ impl BeatsApp {
             platform,
             page: Page::Home,
             prev_page: Page::Home,
+            nav_back: Vec::new(),
+            nav_forward: Vec::new(),
+            ambient_color: [
+                AMBIENT_GLOW_TOP.r() as f32,
+                AMBIENT_GLOW_TOP.g() as f32,
+                AMBIENT_GLOW_TOP.b() as f32,
+            ],
             show_queue: false,
             fullscreen_np: false,
             window_fullscreen: false,
@@ -330,12 +339,37 @@ impl BeatsApp {
     }
 
     pub fn navigate(&mut self, target: Page) {
+        if target != self.page {
+            self.nav_back.push(self.page.clone());
+            if self.nav_back.len() > 50 {
+                self.nav_back.remove(0);
+            }
+            self.nav_forward.clear();
+        }
         if self.page != Page::NowPlaying && target == Page::NowPlaying {
             self.prev_page = self.page.clone();
         }
         self.page = target;
         self.track_filter.clear();
         self.refresh_page_data();
+    }
+
+    fn navigate_back(&mut self) {
+        if let Some(prev) = self.nav_back.pop() {
+            self.nav_forward.push(self.page.clone());
+            self.page = prev;
+            self.track_filter.clear();
+            self.refresh_page_data();
+        }
+    }
+
+    fn navigate_forward(&mut self) {
+        if let Some(next) = self.nav_forward.pop() {
+            self.nav_back.push(self.page.clone());
+            self.page = next;
+            self.track_filter.clear();
+            self.refresh_page_data();
+        }
     }
 
     pub fn refresh_caches(&mut self) {
@@ -788,8 +822,7 @@ impl BeatsApp {
                     ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                 }
                 if bg_drag.double_clicked() {
-                    let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                    toggle_maximize_window();
                 }
 
                 let total_w = bar_rect.width();
@@ -808,7 +841,7 @@ impl BeatsApp {
                     bar_rect.max,
                 );
 
-                // Left: Clean app logo only (zero branding text or tagline) + optional scan/download badge
+                // Left: App logo + Back (<) & Forward (>) tab navigation buttons (Spotify-style)
                 ui.allocate_ui_at_rect(left_rect, |ui| {
                     ui.horizontal_centered(|ui| {
                         ui.add_space(4.0);
@@ -824,6 +857,24 @@ impl BeatsApp {
                             if logo_resp.clicked() {
                                 self.navigate(Page::Home);
                             }
+                        }
+                        ui.add_space(10.0);
+                        let can_back = !self.nav_back.is_empty();
+                        if nav_arrow_button(ui, false, can_back)
+                            .on_hover_text("Go back")
+                            .clicked()
+                            && can_back
+                        {
+                            self.navigate_back();
+                        }
+                        ui.add_space(2.0);
+                        let can_fwd = !self.nav_forward.is_empty();
+                        if nav_arrow_button(ui, true, can_fwd)
+                            .on_hover_text("Go forward")
+                            .clicked()
+                            && can_fwd
+                        {
+                            self.navigate_forward();
                         }
                         if let Some(ref status) = self.scan_status {
                             ui.add_space(10.0);
@@ -912,19 +963,22 @@ impl BeatsApp {
                             self.player.save_session(&mut self.settings);
                             ctx.send_viewport_cmd(ViewportCommand::Close);
                         }
-                        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                        if window_ctrl_button(ui, true, 28.0).on_hover_text("Maximize").clicked() {
+                        let is_max = is_window_maximized();
+                        if window_ctrl_button(ui, true, 28.0)
+                            .on_hover_text(if is_max { "Restore" } else { "Maximize" })
+                            .clicked()
+                        {
                             if self.window_fullscreen {
                                 self.window_fullscreen = false;
                                 self.fullscreen_np = false;
                                 set_borderless_fullscreen(false);
                                 ctx.request_repaint();
                             } else {
-                                ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                                toggle_maximize_window();
                             }
                         }
                         if window_ctrl_button(ui, false, 28.0).on_hover_text("Minimize").clicked() {
-                            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                            minimize_window();
                         }
                         ui.add_space(8.0);
                         if chip_button(ui, "Queue", self.show_queue)
@@ -939,8 +993,10 @@ impl BeatsApp {
     }
 
     fn show_sidebar(&mut self, ctx: &Context) {
+        let compact = self.settings.sidebar_compact;
+        let panel_w = if compact { 66.0 } else { 222.0 };
         egui::SidePanel::left("beats_sidebar")
-            .exact_width(226.0)
+            .exact_width(panel_w)
             .resizable(false)
             .show_separator_line(false)
             .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin {
@@ -950,24 +1006,49 @@ impl BeatsApp {
                 bottom: 8.0,
             }))
             .show(ctx, |ui| {
-                panel_frame(10.0, 12.0).show(ui, |ui| {
-                    ScrollArea::vertical().show(ui, |ui| {
+                panel_frame(if compact { 6.0 } else { 10.0 }, 10.0).show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    // Top collapse / expand toggle row
+                    if compact {
+                        ui.vertical_centered(|ui| {
+                            if sidebar_collapse_button(ui, true)
+                                .on_hover_text("Expand sidebar")
+                                .clicked()
+                            {
+                                self.settings.sidebar_compact = false;
+                                self.settings.save();
+                            }
+                        });
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("LIBRARY").monospace().small().color(TEXT_MUTED));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if sidebar_collapse_button(ui, false)
+                                    .on_hover_text("Collapse sidebar")
+                                    .clicked()
+                                {
+                                    self.settings.sidebar_compact = true;
+                                    self.settings.save();
+                                }
+                            });
+                        });
+                    }
+                    ui.add_space(4.0);
+
+                    ScrollArea::vertical().id_salt("sidebar_scroll").auto_shrink([false, false]).show(ui, |ui| {
                         let current_page = self.page.clone();
                         let icons_tex = self.sidebar_icons_tex.clone();
                         let nav_item = |ui: &mut Ui, label: &str, target: Page, icon: Option<SidebarIcon>| {
                             let active = current_page == target;
                             let ic = icons_tex.as_ref().zip(icon);
-                            if nothing_nav_button(ui, label, active, ic).clicked() {
+                            if nothing_nav_button(ui, label, active, compact, ic).clicked() {
                                 return Some(target);
                             }
                             None
                         };
 
                         let mut next_page = None;
-                        ui.label(RichText::new("LIBRARY").monospace().small().color(TEXT_MUTED));
-                        ui.add_space(4.0);
                         for (lbl, pg, ic) in [
-                            ("Home", Page::Home, SidebarIcon::Home),
                             ("Songs", Page::Songs, SidebarIcon::Songs),
                             ("Albums", Page::Albums, SidebarIcon::Albums),
                             ("Artists", Page::Artists, SidebarIcon::Artists),
@@ -979,9 +1060,11 @@ impl BeatsApp {
                             }
                         }
 
-                        ui.add_space(12.0);
-                        ui.label(RichText::new("SMART LISTS").monospace().small().color(TEXT_MUTED));
-                        ui.add_space(4.0);
+                        ui.add_space(if compact { 8.0 } else { 12.0 });
+                        if !compact {
+                            ui.label(RichText::new("SMART LISTS").monospace().small().color(TEXT_MUTED));
+                            ui.add_space(4.0);
+                        }
                         for (lbl, key, ic) in [
                             ("Recently Played", "recent_played", SidebarIcon::RecentlyPlayed),
                             ("Most Played", "most_played", SidebarIcon::MostPlayed),
@@ -997,9 +1080,11 @@ impl BeatsApp {
                             }
                         }
 
-                        ui.add_space(12.0);
-                        ui.label(RichText::new("STREAM").monospace().small().color(TEXT_MUTED));
-                        ui.add_space(4.0);
+                        ui.add_space(if compact { 8.0 } else { 12.0 });
+                        if !compact {
+                            ui.label(RichText::new("STREAM").monospace().small().color(TEXT_MUTED));
+                            ui.add_space(4.0);
+                        }
                         if let Some(p) = nav_item(ui, "YouTube Music", Page::Stream { service: "ytmusic".into() }, Some(SidebarIcon::YouTubeMusic)) {
                             next_page = Some(p);
                         }
@@ -1007,53 +1092,57 @@ impl BeatsApp {
                             next_page = Some(p);
                         }
 
-                        ui.add_space(12.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("PLAYLISTS").monospace().small().color(TEXT_MUTED));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if chip_button(ui, "+", self.new_playlist_open).on_hover_text("New playlist").clicked() {
-                                    self.new_playlist_open = !self.new_playlist_open;
-                                }
-                                if chip_button(ui, "M3U", false).on_hover_text("Import M3U/M3U8").clicked() {
-                                    if let Some(p) = rfd::FileDialog::new()
-                                        .add_filter("Playlists", &["m3u", "m3u8"])
-                                        .pick_file()
-                                    {
-                                        match self.lib.import_m3u(&p) {
-                                            Ok(pid) => {
-                                                self.refresh_caches();
-                                                next_page = Some(Page::Playlist(pid));
-                                                self.toast("Imported M3U playlist");
-                                            }
-                                            Err(e) => self.toast(e),
-                                        }
-                                    }
-                                }
-                            });
-                        });
-                        if self.new_playlist_open {
+                        if !compact {
+                            ui.add_space(12.0);
                             ui.horizontal(|ui| {
-                                let r = ui.add(
-                                    egui::TextEdit::singleline(&mut self.new_playlist_name)
-                                        .desired_width(116.0)
-                                        .hint_text("Name…"),
-                                );
-                                if chip_button(ui, "Add", true).clicked()
-                                    || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
-                                {
-                                    let n = self.new_playlist_name.trim().to_string();
-                                    if !n.is_empty() {
-                                        if let Ok(pid) = self.lib.create_playlist(&n, None, None, None) {
-                                            self.new_playlist_name.clear();
-                                            self.new_playlist_open = false;
-                                            self.playlists_cache = self.lib.list_playlists();
-                                            next_page = Some(Page::Playlist(pid));
+                                ui.label(RichText::new("PLAYLISTS").monospace().small().color(TEXT_MUTED));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if chip_button(ui, "+", self.new_playlist_open).on_hover_text("New playlist").clicked() {
+                                        self.new_playlist_open = !self.new_playlist_open;
+                                    }
+                                    if chip_button(ui, "M3U", false).on_hover_text("Import M3U/M3U8").clicked() {
+                                        if let Some(p) = rfd::FileDialog::new()
+                                            .add_filter("Playlists", &["m3u", "m3u8"])
+                                            .pick_file()
+                                        {
+                                            match self.lib.import_m3u(&p) {
+                                                Ok(pid) => {
+                                                    self.refresh_caches();
+                                                    next_page = Some(Page::Playlist(pid));
+                                                    self.toast("Imported M3U playlist");
+                                                }
+                                                Err(e) => self.toast(e),
+                                            }
                                         }
                                     }
-                                }
+                                });
                             });
+                            if self.new_playlist_open {
+                                ui.horizontal(|ui| {
+                                    let r = ui.add(
+                                        egui::TextEdit::singleline(&mut self.new_playlist_name)
+                                            .desired_width(116.0)
+                                            .hint_text("Name…"),
+                                    );
+                                    if chip_button(ui, "Add", true).clicked()
+                                        || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+                                    {
+                                        let n = self.new_playlist_name.trim().to_string();
+                                        if !n.is_empty() {
+                                            if let Ok(pid) = self.lib.create_playlist(&n, None, None, None) {
+                                                self.new_playlist_name.clear();
+                                                self.new_playlist_open = false;
+                                                self.playlists_cache = self.lib.list_playlists();
+                                                next_page = Some(Page::Playlist(pid));
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                            ui.add_space(4.0);
+                        } else if !self.playlists_cache.is_empty() {
+                            ui.add_space(8.0);
                         }
-                        ui.add_space(4.0);
 
                         let pls = self.playlists_cache.clone();
                         for pl in pls {
@@ -1063,7 +1152,7 @@ impl BeatsApp {
                             }
                         }
 
-                        ui.add_space(14.0);
+                        ui.add_space(if compact { 10.0 } else { 14.0 });
                         if let Some(p) = nav_item(ui, "Settings", Page::Settings(SettingsTab::Audio), Some(SidebarIcon::Settings)) {
                             next_page = Some(p);
                         }
@@ -1294,6 +1383,7 @@ impl BeatsApp {
             }))
             .show(ctx, |ui| {
                 panel_frame(12.0, 12.0).show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("QUEUE").monospace().strong().color(ACCENT_WHITE));
                         ui.label(
@@ -2147,9 +2237,13 @@ impl BeatsApp {
         ui.add_space(12.0);
 
         let mut changed = false;
-        ScrollArea::vertical().show(ui, |ui| match tab {
+        let card_min_w = (ui.available_width() - 12.0).clamp(360.0, 820.0);
+        ScrollArea::vertical().id_salt("settings_scroll").auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_min_width(card_min_w);
+            match tab {
             SettingsTab::Audio => {
                 card_frame().show(ui, |ui| {
+                    ui.set_min_width(card_min_w - 28.0);
                     ui.label(RichText::new("OUTPUT DEVICE (WASAPI SHARED)").monospace().small().color(TEXT_SECONDARY));
                     ui.add_space(6.0);
                     let cur_dev = self
@@ -2261,6 +2355,7 @@ impl BeatsApp {
             }
             SettingsTab::Library => {
                 card_frame().show(ui, |ui| {
+                    ui.set_min_width(card_min_w - 28.0);
                     changed |= ui.checkbox(&mut self.settings.scan_on_start, "Scan watched folders on startup").changed();
                     if ui.checkbox(&mut self.settings.watch_folders, "Watch folders for live changes").changed() {
                         self.scanner.refresh_watch(self.settings.watch_folders);
@@ -2281,6 +2376,7 @@ impl BeatsApp {
             }
             SettingsTab::Lyrics => {
                 card_frame().show(ui, |ui| {
+                    ui.set_min_width(card_min_w - 28.0);
                     changed |= ui.checkbox(&mut self.settings.online_lyrics, "Auto-fetch lyrics online (LRCLIB)").changed();
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
@@ -2436,6 +2532,7 @@ impl BeatsApp {
             }
             SettingsTab::Shortcuts => {
                 card_frame().show(ui, |ui| {
+                    ui.set_min_width(card_min_w - 28.0);
                     egui::Grid::new("shortcuts_grid").num_columns(2).spacing([28.0, 6.0]).show(ui, |ui| {
                         for (k, desc) in [
                             ("Space", "Play / Pause"),
@@ -2459,6 +2556,8 @@ impl BeatsApp {
                     });
                 });
             }
+            }
+            ui.add_space(16.0);
         });
 
         if changed {
@@ -2470,20 +2569,14 @@ impl BeatsApp {
     fn show_about(&self, ui: &mut Ui) {
         const LICENSE_TEXT: &str = include_str!("../../LICENSE");
         let stats = self.lib.stats();
-        ScrollArea::vertical().show(ui, |ui| {
+        ScrollArea::vertical().id_salt("about_scroll").auto_shrink([false, false]).show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(16.0);
                 if let Some(ref tex) = self.logo_tex {
-                    ui.add(egui::Image::new(tex).max_size(vec2(88.0, 88.0)).rounding(20.0));
+                    ui.add(egui::Image::new(tex).max_size(vec2(84.0, 84.0)).rounding(18.0));
                 }
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    let ww = 160.0_f32;
-                    ui.add_space(((ui.available_width() - ww) * 0.5).max(0.0));
-                    paint_nothing_wordmark(ui, APP_NAME, 4.2);
-                    ui.add_space(6.0);
-                    paint_red_rect(ui, 10.0, 10.0);
-                });
+                ui.add_space(10.0);
+                ui.label(RichText::new(APP_NAME).size(26.0).strong().color(ACCENT_WHITE));
                 ui.label(RichText::new(format!("v{APP_VERSION} · {APP_TAGLINE}")).color(TEXT_SECONDARY));
                 ui.add_space(10.0);
                 ui.label(
@@ -2670,10 +2763,37 @@ impl eframe::App for BeatsApp {
             }))
             .show(ctx, |ui| {
                 panel_frame(22.0, 18.0).show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    // Smoothly cross-fade top ambient glow to match the currently playing song's cover art
+                    let target = self
+                        .player
+                        .current
+                        .as_ref()
+                        .and_then(|t| self.art.accent_color(t.id))
+                        .unwrap_or(AMBIENT_GLOW_TOP);
+                    let tr = [target.r() as f32, target.g() as f32, target.b() as f32];
+                    let mut transitioning = false;
+                    for i in 0..3 {
+                        let diff = tr[i] - self.ambient_color[i];
+                        if diff.abs() > 0.6 {
+                            self.ambient_color[i] += diff * 0.12;
+                            transitioning = true;
+                        } else {
+                            self.ambient_color[i] = tr[i];
+                        }
+                    }
+                    if transitioning {
+                        ctx.request_repaint_after(Duration::from_millis(33));
+                    }
+                    let cur_glow = Color32::from_rgb(
+                        self.ambient_color[0].clamp(0.0, 255.0) as u8,
+                        self.ambient_color[1].clamp(0.0, 255.0) as u8,
+                        self.ambient_color[2].clamp(0.0, 255.0) as u8,
+                    );
                     paint_panel_crossfade(
                         ui,
                         ui.max_rect().expand2(vec2(22.0, 18.0)),
-                        AMBIENT_GLOW_TOP,
+                        cur_glow,
                         SURFACE_PANEL,
                     );
                     let page = self.page.clone();
@@ -2994,7 +3114,7 @@ impl eframe::App for BeatsApp {
                                     if is_err {
                                         paint_red_dot(ui, 3.8);
                                     } else if is_done {
-                                        paint_red_rect(ui, 7.0, 7.0);
+                                        paint_red_dot(ui, 3.5);
                                     }
                                     ui.label(RichText::new(msg).small().strong().color(ACCENT_WHITE));
                                 });

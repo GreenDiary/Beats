@@ -4,9 +4,10 @@ use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
 use lofty::file::{AudioFile, TaggedFile, TaggedFileExt};
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
-use lofty::tag::{Accessor, ItemKey, Tag, TagExt};
+use lofty::tag::{Accessor, ItemKey, Tag};
 use regex::Regex;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -33,28 +34,81 @@ fn parse_rg_db(s: &str) -> Option<f64> {
     cleaned.parse::<f64>().ok()
 }
 
-/// Open an audio file with relaxed tag parsing so slightly non-standard frames
-/// (e.g., malformed ID3v2 timestamps with spaces/slashes) are skipped instead of failing the read.
+/// Open an audio file using magic-byte format detection + relaxed tag parsing so
+/// misnamed extensions (e.g. MP3/M4A saved as .flac) and malformed timestamp frames work cleanly.
 fn open_tagged_relaxed(path: &Path, fallback_no_tags: bool) -> Result<TaggedFile, String> {
     let relaxed = ParseOptions::new().parsing_mode(ParsingMode::Relaxed);
-    match Probe::open(path)
-        .map_err(|e| format!("open failed: {e}"))?
-        .options(relaxed)
-        .read()
-    {
+    let try_read = |opts: ParseOptions| -> Result<TaggedFile, String> {
+        // First try sniffing actual magic bytes so misnamed extensions don't fail
+        if let Ok(p) = Probe::open(path) {
+            if let Ok(guessed) = p.guess_file_type() {
+                if let Ok(tf) = guessed.options(opts).read() {
+                    return Ok(tf);
+                }
+            }
+        }
+        Probe::open(path)
+            .map_err(|e| format!("open failed: {e}"))?
+            .options(opts)
+            .read()
+            .map_err(|e| format!("read failed: {e}"))
+    };
+
+    match try_read(relaxed) {
         Ok(tf) => Ok(tf),
         Err(first_err) if fallback_no_tags => {
             let no_tags = ParseOptions::new()
                 .read_tags(false)
                 .parsing_mode(ParsingMode::Relaxed);
-            Probe::open(path)
-                .map_err(|e| format!("open failed: {e}"))?
-                .options(no_tags)
-                .read()
-                .map_err(|_| format!("read failed: {first_err}"))
+            try_read(no_tags).map_err(|_| first_err)
         }
-        Err(e) => Err(format!("read failed: {e}")),
+        Err(e) => Err(e),
     }
+}
+
+/// Some taggers prepend an invalid ID3v2 header before a FLAC file's "fLaC" stream marker,
+/// causing `Flac: File missing "fLaC" stream marker` on save. If the file starts with "ID3"
+/// followed by "fLaC" after the ID3v2 tag, strip the invalid prefix atomically.
+fn strip_prepended_id3v2_from_flac(path: &Path) -> Result<bool, String> {
+    let mut hdr = [0u8; 10];
+    {
+        let mut f = fs::File::open(path).map_err(|e| format!("open failed: {e}"))?;
+        if f.read_exact(&mut hdr).is_err() || &hdr[0..3] != b"ID3" {
+            return Ok(false);
+        }
+    }
+    let id3_size = (((hdr[6] & 0x7F) as usize) << 21)
+        | (((hdr[7] & 0x7F) as usize) << 14)
+        | (((hdr[8] & 0x7F) as usize) << 7)
+        | ((hdr[9] & 0x7F) as usize);
+    let has_footer = (hdr[5] & 0x10) != 0;
+    let id3_end = 10 + id3_size + if has_footer { 10 } else { 0 };
+
+    let raw = fs::read(path).map_err(|e| format!("read failed: {e}"))?;
+    if id3_end + 4 > raw.len() {
+        return Ok(false);
+    }
+    let search_end = (id3_end + 64).min(raw.len());
+    let marker_rel = raw[id3_end..search_end]
+        .windows(4)
+        .position(|w| w == b"fLaC");
+    let Some(rel) = marker_rel else {
+        return Ok(false);
+    };
+    let flac_start = id3_end + rel;
+
+    let tmp_path = path.with_extension("flac.beats_tmp");
+    {
+        let mut out = fs::File::create(&tmp_path).map_err(|e| format!("temp create failed: {e}"))?;
+        out.write_all(&raw[flac_start..])
+            .map_err(|e| format!("temp write failed: {e}"))?;
+        out.flush().map_err(|e| format!("temp flush failed: {e}"))?;
+    }
+    fs::rename(&tmp_path, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("replace repaired FLAC failed: {e}")
+    })?;
+    Ok(true)
 }
 
 pub fn read_tags(path: &Path, folder_root: &str) -> Track {
@@ -209,6 +263,10 @@ pub fn find_folder_art(audio_path: &Path, names_csv: &str) -> Option<PathBuf> {
 }
 
 pub fn write_tags(path: &Path, patch: &TagPatch) -> Result<(), String> {
+    write_tags_inner(path, patch, true)
+}
+
+fn write_tags_inner(path: &Path, patch: &TagPatch, allow_flac_repair: bool) -> Result<(), String> {
     let mut tagged = open_tagged_relaxed(path, true)?;
 
     let tag_type = tagged.primary_tag_type();
@@ -312,23 +370,37 @@ pub fn write_tags(path: &Path, patch: &TagPatch) -> Result<(), String> {
         }
     }
 
-    if let Err(first_err) = tag.save_to_path(path, WriteOptions::default()) {
-        // Some MP3/FLAC files carry non-ISO timestamp frames (e.g., spaces/slashes in TDRC/TDRL/TDOR).
-        // Strip malformed date frames and retry once so valid edits still save cleanly.
-        let msg = first_err.to_string();
-        if msg.to_ascii_lowercase().contains("timestamp") {
-            tag.remove_key(&ItemKey::RecordingDate);
-            tag.remove_key(&ItemKey::ReleaseDate);
-            tag.remove_key(&ItemKey::OriginalReleaseDate);
-            if let Some(v) = patch.year {
-                if v > 0 {
-                    tag.set_year(v as u32);
+    let save_detected = |tf: &TaggedFile| -> Result<(), String> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map_err(|e| format!("open for write failed: {e}"))?;
+        tf.save_to(&mut file, WriteOptions::default())
+            .map_err(|e| format!("save tags failed: {e}"))
+    };
+
+    if let Err(first_err) = save_detected(&tagged) {
+        let lower = first_err.to_ascii_lowercase();
+        if lower.contains("timestamp") {
+            if let Some(tag) = tagged.primary_tag_mut() {
+                tag.remove_key(&ItemKey::RecordingDate);
+                tag.remove_key(&ItemKey::ReleaseDate);
+                tag.remove_key(&ItemKey::OriginalReleaseDate);
+                if let Some(v) = patch.year {
+                    if v > 0 {
+                        tag.set_year(v as u32);
+                    }
                 }
             }
-            tag.save_to_path(path, WriteOptions::default())
-                .map_err(|e| format!("save tags failed: {e}"))?;
+            save_detected(&tagged)?;
+        } else if allow_flac_repair && lower.contains("flac") && lower.contains("marker") {
+            if strip_prepended_id3v2_from_flac(path)? {
+                return write_tags_inner(path, patch, false);
+            }
+            return Err(first_err);
         } else {
-            return Err(format!("save tags failed: {first_err}"));
+            return Err(first_err);
         }
     }
     Ok(())

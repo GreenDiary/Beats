@@ -19,8 +19,6 @@ pub const SURFACE_HOVER: Color32 = Color32::from_rgb(42, 42, 42);
 pub const SURFACE_ACTIVE: Color32 = Color32::from_rgb(46, 46, 46);
 /// Subtle transparent-first hairline (kept ultra-soft only for popups/inputs where needed).
 pub const BORDER_HAIRLINE: Color32 = Color32::from_rgb(44, 44, 44);
-/// Kept for API compatibility; v1.2.0 uses borderless tonal separation instead of divider lines.
-pub const DIVIDER_WHITE: Color32 = Color32::from_rgb(40, 40, 40);
 /// Sleek slider background rail (#4D4D4D).
 pub const TRACK_RAIL: Color32 = Color32::from_rgb(77, 77, 77);
 pub const ACCENT_WHITE: Color32 = Color32::from_rgb(255, 255, 255);
@@ -32,7 +30,6 @@ pub const TEXT_MUTED: Color32 = Color32::from_rgb(114, 114, 114);
 pub const ACCENT_GREEN: Color32 = Color32::from_rgb(30, 215, 96);
 /// Destructive / error accent (Close hover, error alerts).
 pub const ACCENT_RED: Color32 = Color32::from_rgb(235, 68, 78);
-pub const ACCENT_RED_HOVER: Color32 = Color32::from_rgb(248, 86, 96);
 /// Warm ambient olive-gold top tint for the floating center panel cross-fade glow.
 pub const AMBIENT_GLOW_TOP: Color32 = Color32::from_rgb(46, 42, 26);
 
@@ -258,14 +255,7 @@ pub fn paint_red_dot(ui: &mut Ui, radius: f32) {
     }
 }
 
-/// Compact rounded accent indicator block (green accent).
-pub fn paint_red_rect(ui: &mut Ui, w: f32, h: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(w + 4.0, h + 4.0), Sense::hover());
-    let r = Rect::from_center_size(rect.center(), vec2(w, h));
-    ui.painter().rect_filled(r, Rounding::same(2.2), ACCENT_GREEN);
-}
-
-/// Paint a crisp modern sans-serif section heading (replaces dot-matrix headings for sharp Spotify look).
+/// Paint a crisp modern sans-serif section heading.
 pub fn paint_nothing_text(ui: &mut Ui, text: &str, height_px: f32, color: Color32) {
     ui.label(
         egui::RichText::new(text)
@@ -275,9 +265,61 @@ pub fn paint_nothing_text(ui: &mut Ui, text: &str, height_px: f32, color: Color3
     );
 }
 
-/// Clean modern wordmark (kept for About page compatibility).
-pub fn paint_nothing_wordmark(ui: &mut Ui, text: &str, dot_pitch: f32) {
-    paint_nothing_text(ui, text, dot_pitch * 7.0, ACCENT_WHITE);
+/// Borderless circular Back (<) / Forward (>) navigation button beside the top-left app logo.
+pub fn nav_arrow_button(ui: &mut Ui, is_forward: bool, enabled: bool) -> Response {
+    let size = 30.0_f32;
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), sense);
+    let (fill, fg) = if !enabled {
+        (Color32::from_rgb(18, 18, 18), Color32::from_rgb(76, 76, 76))
+    } else if resp.hovered() {
+        (SURFACE_HOVER, ACCENT_WHITE)
+    } else {
+        (Color32::from_rgb(24, 24, 24), TEXT_SECONDARY)
+    };
+    let p = ui.painter();
+    p.circle_filled(rect.center(), size * 0.5, fill);
+    let c = rect.center();
+    let dx = 3.2_f32;
+    let dy = 5.0_f32;
+    let st = Stroke::new(1.7_f32, fg);
+    if is_forward {
+        p.line_segment([pos2(c.x - dx * 0.6, c.y - dy), pos2(c.x + dx, c.y)], st);
+        p.line_segment([pos2(c.x + dx, c.y), pos2(c.x - dx * 0.6, c.y + dy)], st);
+    } else {
+        p.line_segment([pos2(c.x + dx * 0.6, c.y - dy), pos2(c.x - dx, c.y)], st);
+        p.line_segment([pos2(c.x - dx, c.y), pos2(c.x + dx * 0.6, c.y + dy)], st);
+    }
+    resp
+}
+
+/// Borderless sidebar collapse/expand toggle button (Spotify-style library rail icon).
+pub fn sidebar_collapse_button(ui: &mut Ui, collapsed: bool) -> Response {
+    let size = 30.0_f32;
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let (fill, fg) = if resp.hovered() {
+        (SURFACE_HOVER, ACCENT_WHITE)
+    } else {
+        (Color32::TRANSPARENT, TEXT_SECONDARY)
+    };
+    let p = ui.painter();
+    if fill != Color32::TRANSPARENT {
+        p.rect_filled(rect, Rounding::same(8.0), fill);
+    }
+    let c = rect.center();
+    let st = Stroke::new(1.6_f32, fg);
+    // Sidebar rail icon: vertical bar + chevron pointing left (collapse) or right (expand)
+    let bar_x = if collapsed { c.x - 5.5 } else { c.x + 5.5 };
+    p.line_segment([pos2(bar_x, c.y - 6.0), pos2(bar_x, c.y + 6.0)], st);
+    let cx = if collapsed { c.x + 1.5 } else { c.x - 1.5 };
+    if collapsed {
+        p.line_segment([pos2(cx - 2.5, c.y - 4.0), pos2(cx + 2.0, c.y)], st);
+        p.line_segment([pos2(cx + 2.0, c.y), pos2(cx - 2.5, c.y + 4.0)], st);
+    } else {
+        p.line_segment([pos2(cx + 2.5, c.y - 4.0), pos2(cx - 2.0, c.y)], st);
+        p.line_segment([pos2(cx - 2.0, c.y), pos2(cx + 2.5, c.y + 4.0)], st);
+    }
+    resp
 }
 
 pub const SIDEBAR_ICON_COUNT: usize = 18;
@@ -349,15 +391,17 @@ pub fn paint_search_icon(painter: &egui::Painter, center: Pos2, radius: f32, col
     );
 }
 
-/// Sleek borderless Spotify-style sidebar navigation row with icon & clean modern sans typography.
+/// Sleek borderless Spotify-style sidebar navigation row supporting both expanded and icon-only collapsed modes.
 pub fn nothing_nav_button(
     ui: &mut Ui,
     label: &str,
     active: bool,
+    compact: bool,
     icon: Option<(&egui::TextureHandle, SidebarIcon)>,
 ) -> Response {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+    let h = if compact { 36.0 } else { 32.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     let (fill, fg) = if active {
         (SURFACE_ACTIVE, ACCENT_WHITE)
     } else if resp.hovered() {
@@ -371,10 +415,29 @@ pub fn nothing_nav_button(
     }
     if active {
         let bar = Rect::from_min_max(
-            pos2(rect.left() + 2.0, rect.top() + 7.0),
-            pos2(rect.left() + 5.0, rect.bottom() - 7.0),
+            pos2(rect.left() + 2.0, rect.top() + 8.0),
+            pos2(rect.left() + 5.0, rect.bottom() - 8.0),
         );
         p.rect_filled(bar, Rounding::same(1.5), ACCENT_GREEN);
+    }
+
+    if compact {
+        if let Some((sheet, ic)) = icon {
+            let idx = ic as usize;
+            let u0 = idx as f32 / SIDEBAR_ICON_COUNT as f32;
+            let u1 = (idx + 1) as f32 / SIDEBAR_ICON_COUNT as f32;
+            let icon_rect = Rect::from_center_size(rect.center(), vec2(18.0, 18.0));
+            p.image(
+                sheet.id(),
+                icon_rect,
+                Rect::from_min_max(pos2(u0, 0.0), pos2(u1, 1.0)),
+                if active { ACCENT_WHITE } else { fg },
+            );
+        } else {
+            let ch = label.chars().next().unwrap_or('♪').to_ascii_uppercase().to_string();
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, ch, FontId::proportional(13.0), fg);
+        }
+        return resp.on_hover_text(label);
     }
 
     let text_left = if let Some((sheet, ic)) = icon {

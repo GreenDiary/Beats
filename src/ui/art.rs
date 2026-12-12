@@ -2,7 +2,7 @@
 //! (max 96 thumbnails @ 128px ≈ 6 MB total RAM; zero thread storms or cache thrashing).
 use crate::library::db::Track;
 use crate::library::tags::{find_folder_art, get_embedded_art};
-use egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
@@ -29,6 +29,7 @@ struct WorkerQueue {
 
 struct CacheEntry {
     tex: TextureHandle,
+    ambient: Color32,
     last_used: u64,
 }
 
@@ -38,7 +39,7 @@ pub struct ArtCache {
     in_flight: HashSet<i64>,
     missing: HashSet<i64>,
     queue: Arc<(Mutex<WorkerQueue>, Condvar)>,
-    rx: Receiver<(i64, Option<ColorImage>)>,
+    rx: Receiver<(i64, Option<(ColorImage, Color32)>)>,
 }
 
 impl ArtCache {
@@ -73,8 +74,8 @@ impl ArtCache {
                         let job = q.pending.pop_back().unwrap();
                         (job, q.ctx.clone())
                     };
-                    let color_img = decode_job_thumb(&job);
-                    if tx.send((job.id, color_img)).is_err() {
+                    let decoded = decode_job_thumb(&job);
+                    if tx.send((job.id, decoded)).is_err() {
                         break;
                     }
                     if let Some(ctx) = wake_ctx {
@@ -117,7 +118,7 @@ impl ArtCache {
         }
         while let Ok((id, img_opt)) = self.rx.try_recv() {
             self.in_flight.remove(&id);
-            if let Some(img) = img_opt {
+            if let Some((img, ambient)) = img_opt {
                 let tex = ctx.load_texture(format!("art_{id}"), img, TextureOptions::LINEAR);
                 while self.textures.len() >= MAX_CACHED_TEXTURES {
                     let lru_key = self
@@ -136,6 +137,7 @@ impl ArtCache {
                     id,
                     CacheEntry {
                         tex,
+                        ambient,
                         last_used: self.lru_tick,
                     },
                 );
@@ -146,6 +148,11 @@ impl ArtCache {
                 self.missing.insert(id);
             }
         }
+    }
+
+    /// Return the cover's dominant dark ambient header color (for dynamic cross-fade backgrounds).
+    pub fn accent_color(&self, track_id: i64) -> Option<Color32> {
+        self.textures.get(&track_id).map(|e| e.ambient)
     }
 
     pub fn get(&mut self, track: &Track, folder_art_names: &str) -> Option<&TextureHandle> {
@@ -181,7 +188,54 @@ impl ArtCache {
     }
 }
 
-fn decode_job_thumb(job: &ArtJob) -> Option<ColorImage> {
+fn extract_ambient_color(img: &ColorImage) -> Color32 {
+    let mut r_sum = 0.0_f64;
+    let mut g_sum = 0.0_f64;
+    let mut b_sum = 0.0_f64;
+    let mut w_sum = 0.0_f64;
+
+    // Sample every 4th pixel for sub-millisecond dominant hue extraction
+    for px in img.pixels.iter().step_by(4) {
+        let r = px.r() as f64;
+        let g = px.g() as f64;
+        let b = px.b() as f64;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        if max < 28.0 || min > 235.0 {
+            continue;
+        }
+        let sat = if max > 1.0 { (max - min) / max } else { 0.0 };
+        // Prefer vibrant, mid-tone album colors just like Spotify's dynamic header glow
+        let weight = 0.25 + sat * sat * 3.0;
+        r_sum += r * weight;
+        g_sum += g * weight;
+        b_sum += b * weight;
+        w_sum += weight;
+    }
+
+    if w_sum < 1.0 {
+        return Color32::from_rgb(42, 42, 46);
+    }
+    let mut r = r_sum / w_sum;
+    let mut g = g_sum / w_sum;
+    let mut b = b_sum / w_sum;
+
+    // Slightly boost saturation and normalize brightness into a dark readable header range (~36..86)
+    let avg = (r + g + b) / 3.0;
+    r = (avg + (r - avg) * 1.25).clamp(0.0, 255.0);
+    g = (avg + (g - avg) * 1.25).clamp(0.0, 255.0);
+    b = (avg + (b - avg) * 1.25).clamp(0.0, 255.0);
+
+    let peak = r.max(g).max(b).max(1.0);
+    let target_peak = 82.0_f64;
+    let scale = (target_peak / peak).min(1.1);
+    let r = (r * scale).clamp(24.0, 92.0) as u8;
+    let g = (g * scale).clamp(24.0, 92.0) as u8;
+    let b = (b * scale).clamp(24.0, 92.0) as u8;
+    Color32::from_rgb(r, g, b)
+}
+
+fn decode_job_thumb(job: &ArtJob) -> Option<(ColorImage, Color32)> {
     let bytes = if job.source == "local" && !job.path.is_empty() {
         let p = Path::new(&job.path);
         get_embedded_art(p).or_else(|| {
@@ -195,7 +249,9 @@ fn decode_job_thumb(job: &ArtJob) -> Option<ColorImage> {
                 .map(|b| b.to_vec())
         })
     }?;
-    decode_square_thumb(&bytes, THUMB_DIM)
+    let img = decode_square_thumb(&bytes, THUMB_DIM)?;
+    let ambient = extract_ambient_color(&img);
+    Some((img, ambient))
 }
 
 pub fn decode_square_thumb(raw: &[u8], max_dim: u32) -> Option<ColorImage> {
