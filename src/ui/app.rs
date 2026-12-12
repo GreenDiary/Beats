@@ -1879,13 +1879,10 @@ impl BeatsApp {
                 ui.add_space(16.0);
             }
 
-            // 3. "To get you started" horizontal playlist & mix cards
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("To get you started").size(22.0).strong().color(ACCENT_WHITE));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(greeting).small().color(TEXT_SECONDARY));
-                });
-            });
+            // 3. Time-of-day greeting + "To get you started" horizontal playlist & mix cards
+            ui.label(RichText::new(greeting).size(28.0).strong().color(ACCENT_WHITE));
+            ui.add_space(4.0);
+            ui.label(RichText::new("To get you started").size(16.0).color(TEXT_SECONDARY));
             ui.add_space(12.0);
             if !starter_cards.is_empty() {
                 ScrollArea::horizontal()
