@@ -111,8 +111,6 @@ Grab the latest Windows 11 (`x64`) release from the [**GitHub Releases**](https:
 | `M` | Mute / Unmute |
 | `Ctrl + K` | Focus Global Search |
 | `F11` | Toggle Borderless Fullscreen Now Playing |
-| `Ctrl + M` | Toggle Mini Player |
-| `Ctrl + Shift + M` | Toggle Compact Small Player |
 | `Alt + Left` / `Alt + Right` | Navigate Back / Forward |
 
 ---
