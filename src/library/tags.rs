@@ -1,7 +1,7 @@
 //! Audio metadata reader/writer via lofty + embedded/folder/iTunes artwork helpers.
 use crate::library::db::Track;
-use lofty::config::WriteOptions;
-use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
+use lofty::file::{AudioFile, TaggedFile, TaggedFileExt};
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, Tag, TagExt};
@@ -31,6 +31,30 @@ pub struct TagPatch {
 fn parse_rg_db(s: &str) -> Option<f64> {
     let cleaned = s.trim().trim_end_matches("dB").trim_end_matches("db").trim();
     cleaned.parse::<f64>().ok()
+}
+
+/// Open an audio file with relaxed tag parsing so slightly non-standard frames
+/// (e.g., malformed ID3v2 timestamps with spaces/slashes) are skipped instead of failing the read.
+fn open_tagged_relaxed(path: &Path, fallback_no_tags: bool) -> Result<TaggedFile, String> {
+    let relaxed = ParseOptions::new().parsing_mode(ParsingMode::Relaxed);
+    match Probe::open(path)
+        .map_err(|e| format!("open failed: {e}"))?
+        .options(relaxed)
+        .read()
+    {
+        Ok(tf) => Ok(tf),
+        Err(first_err) if fallback_no_tags => {
+            let no_tags = ParseOptions::new()
+                .read_tags(false)
+                .parsing_mode(ParsingMode::Relaxed);
+            Probe::open(path)
+                .map_err(|e| format!("open failed: {e}"))?
+                .options(no_tags)
+                .read()
+                .map_err(|_| format!("read failed: {first_err}"))
+        }
+        Err(e) => Err(format!("read failed: {e}")),
+    }
 }
 
 pub fn read_tags(path: &Path, folder_root: &str) -> Track {
@@ -69,8 +93,7 @@ pub fn read_tags(path: &Path, folder_root: &str) -> Track {
         ..Default::default()
     };
 
-    if let Ok(probe) = Probe::open(path) {
-        if let Ok(tagged) = probe.read() {
+    if let Ok(tagged) = open_tagged_relaxed(path, true) {
             let props = tagged.properties();
             t.duration = props.duration().as_secs_f64();
             t.bitrate = props.audio_bitrate().unwrap_or(0) as i32;
@@ -125,13 +148,12 @@ pub fn read_tags(path: &Path, folder_root: &str) -> Track {
                 }
                 t.has_art = !tag.pictures().is_empty();
             }
-        }
     }
     t
 }
 
 pub fn get_embedded_art(path: &Path) -> Option<Vec<u8>> {
-    let tagged = Probe::open(path).ok()?.read().ok()?;
+    let tagged = open_tagged_relaxed(path, false).ok()?;
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
     let pic = tag
         .pictures()
@@ -142,7 +164,7 @@ pub fn get_embedded_art(path: &Path) -> Option<Vec<u8>> {
 }
 
 pub fn get_embedded_lyrics(path: &Path) -> Option<String> {
-    let tagged = Probe::open(path).ok()?.read().ok()?;
+    let tagged = open_tagged_relaxed(path, false).ok()?;
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
     tag.get_string(&ItemKey::Lyrics)
         .map(|s| s.to_string())
@@ -187,10 +209,7 @@ pub fn find_folder_art(audio_path: &Path, names_csv: &str) -> Option<PathBuf> {
 }
 
 pub fn write_tags(path: &Path, patch: &TagPatch) -> Result<(), String> {
-    let mut tagged = Probe::open(path)
-        .map_err(|e| format!("open failed: {e}"))?
-        .read()
-        .map_err(|e| format!("read failed: {e}"))?;
+    let mut tagged = open_tagged_relaxed(path, true)?;
 
     let tag_type = tagged.primary_tag_type();
     if tagged.primary_tag().is_none() {
@@ -220,6 +239,8 @@ pub fn write_tags(path: &Path, patch: &TagPatch) -> Result<(), String> {
         tag.set_genre(v.clone());
     }
     if let Some(v) = patch.year {
+        tag.remove_key(&ItemKey::RecordingDate);
+        tag.remove_key(&ItemKey::Year);
         if v > 0 {
             tag.set_year(v as u32);
         } else {
@@ -291,8 +312,25 @@ pub fn write_tags(path: &Path, patch: &TagPatch) -> Result<(), String> {
         }
     }
 
-    tag.save_to_path(path, WriteOptions::default())
-        .map_err(|e| format!("save tags failed: {e}"))?;
+    if let Err(first_err) = tag.save_to_path(path, WriteOptions::default()) {
+        // Some MP3/FLAC files carry non-ISO timestamp frames (e.g., spaces/slashes in TDRC/TDRL/TDOR).
+        // Strip malformed date frames and retry once so valid edits still save cleanly.
+        let msg = first_err.to_string();
+        if msg.to_ascii_lowercase().contains("timestamp") {
+            tag.remove_key(&ItemKey::RecordingDate);
+            tag.remove_key(&ItemKey::ReleaseDate);
+            tag.remove_key(&ItemKey::OriginalReleaseDate);
+            if let Some(v) = patch.year {
+                if v > 0 {
+                    tag.set_year(v as u32);
+                }
+            }
+            tag.save_to_path(path, WriteOptions::default())
+                .map_err(|e| format!("save tags failed: {e}"))?;
+        } else {
+            return Err(format!("save tags failed: {first_err}"));
+        }
+    }
     Ok(())
 }
 

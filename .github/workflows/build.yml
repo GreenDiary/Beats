@@ -41,7 +41,7 @@ jobs:
       - name: Package Portable EXE, Portable ZIP & Windows Setup Installer
         shell: pwsh
         run: |
-          $version = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $Matches[1] } else { "1.0.0" }
+          $version = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $Matches[1] } else { "1.2.0" }
           New-Item -ItemType Directory -Force -Path dist/portable | Out-Null
 
           # 1. Single-file portable executable

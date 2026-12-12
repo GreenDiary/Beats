@@ -18,20 +18,23 @@ use crate::ui::art::{cleanup_smtc_covers, export_smtc_cover, ArtCache};
 use crate::ui::lyrics_search::LyricsSearchState;
 use crate::ui::style::{
     apply_amoled_style, beats_slider, beats_vslider, card_frame, chip_button, close_button,
-    fmt_time, fullscreen_icon_button, install_system_fallback_fonts, nothing_nav_button,
-    paint_nothing_text, paint_nothing_wordmark, paint_red_dot, paint_red_rect, panel_frame, pill_button,
-    play_pause_icon_button, repeat_icon_button, shuffle_icon_button, transport_icon_button, SidebarIcon,
-    window_ctrl_button, ACCENT_RED, ACCENT_WHITE, BG_BLACK, BORDER_HAIRLINE, SURFACE_ACTIVE,
-    SURFACE_CARD, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    fmt_time, fullscreen_icon_button, home_circle_button, install_system_fallback_fonts,
+    nothing_nav_button, paint_nothing_text, paint_nothing_wordmark, paint_panel_crossfade,
+    paint_red_dot, paint_red_rect, paint_search_icon, panel_frame, pill_button,
+    play_pause_icon_button, repeat_icon_button, shuffle_icon_button, transport_icon_button,
+    window_ctrl_button, SidebarIcon, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE, AMBIENT_GLOW_TOP,
+    BG_BLACK, SURFACE_ACTIVE, SURFACE_CARD, SURFACE_HOVER, SURFACE_PANEL, SURFACE_PILL,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::tageditor::TagEditorState;
 use crate::ui::visuals::{
     paint_eq_curve, paint_vinyl_hero, show_analyzer_card, show_lyrics_view,
 };
 use egui::{
-    vec2, Align, Context, Key, Layout, RichText, Rounding, ScrollArea, Sense,
+    pos2, vec2, Align, Color32, Context, Key, Layout, Rect, RichText, Rounding, ScrollArea, Sense,
     Stroke, TextureHandle, TextureOptions, Ui, ViewportCommand,
 };
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -84,30 +87,23 @@ struct HomeStarterCard {
     target: Page,
 }
 
-/// Paint a rounded cover art thumbnail (or crisp turntable fallback).
+/// Paint a clean borderless rounded cover art thumbnail (or minimalist vinyl fallback).
 fn paint_cover_thumb(ui: &mut Ui, size: f32, tex: Option<&TextureHandle>, rounding: f32) -> egui::Response {
     if let Some(t) = tex {
-        let resp = ui.add(
+        ui.add(
             egui::Image::new(t)
                 .fit_to_exact_size(vec2(size, size))
                 .rounding(Rounding::same(rounding))
                 .sense(Sense::click()),
-        );
-        ui.painter().rect_stroke(
-            resp.rect,
-            Rounding::same(rounding),
-            Stroke::new(1.0_f32, BORDER_HAIRLINE),
-        );
-        resp
+        )
     } else {
         let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, Rounding::same(rounding), SURFACE_CARD);
-        p.rect_stroke(rect, Rounding::same(rounding), Stroke::new(1.0_f32, BORDER_HAIRLINE));
-        let r = size * 0.32;
-        p.circle_filled(rect.center(), r, ACCENT_WHITE);
-        p.circle_filled(rect.center(), r * 0.34, BG_BLACK);
-        let d = (r * 0.26).max(4.0); p.rect_filled(egui::Rect::from_center_size(rect.center(), vec2(d, d)), Rounding::same(2.0), ACCENT_RED);
+        p.rect_filled(rect, Rounding::same(rounding), SURFACE_PILL);
+        let r = size * 0.30;
+        p.circle_filled(rect.center(), r, Color32::from_rgb(56, 56, 56));
+        p.circle_filled(rect.center(), r * 0.36, SURFACE_PANEL);
+        p.circle_filled(rect.center(), (r * 0.14).max(2.0), ACCENT_GREEN);
         resp
     }
 }
@@ -124,16 +120,11 @@ fn paint_frameless_art(ui: &mut Ui, size: f32, tex: Option<&TextureHandle>, roun
     } else {
         let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, Rounding::same(rounding), egui::Color32::from_rgb(16, 16, 16));
-        let r = size * 0.30;
-        p.circle_filled(rect.center(), r, ACCENT_WHITE);
-        p.circle_filled(rect.center(), r * 0.34, BG_BLACK);
-        let d = (r * 0.26).max(4.0);
-        p.rect_filled(
-            egui::Rect::from_center_size(rect.center(), vec2(d, d)),
-            Rounding::same(2.0),
-            ACCENT_RED,
-        );
+        p.rect_filled(rect, Rounding::same(rounding), SURFACE_CARD);
+        let r = size * 0.28;
+        p.circle_filled(rect.center(), r, Color32::from_rgb(52, 52, 52));
+        p.circle_filled(rect.center(), r * 0.36, SURFACE_PANEL);
+        p.circle_filled(rect.center(), (r * 0.14).max(3.0), ACCENT_GREEN);
         resp
     }
 }
@@ -163,6 +154,10 @@ pub struct BeatsApp {
     pub artists_cache: Vec<ArtistSummary>,
     pub genres_cache: Vec<GenreSummary>,
     pub playlists_cache: Vec<Playlist>,
+    sample_tracks: HashMap<i64, Track>,
+    queue_cache_ids: Vec<i64>,
+    queue_tracks_cache: Vec<Track>,
+    cache_gen: u64,
     home_total_tracks: usize,
     home_starter_cards: Vec<HomeStarterCard>,
     home_recent_tracks: Vec<Track>,
@@ -280,6 +275,10 @@ impl BeatsApp {
             artists_cache: Vec::new(),
             genres_cache: Vec::new(),
             playlists_cache: Vec::new(),
+            sample_tracks: HashMap::new(),
+            queue_cache_ids: Vec::new(),
+            queue_tracks_cache: Vec::new(),
+            cache_gen: 0,
             home_total_tracks: 0,
             home_starter_cards: Vec::new(),
             home_recent_tracks: Vec::new(),
@@ -341,10 +340,12 @@ impl BeatsApp {
 
     pub fn refresh_caches(&mut self) {
         self.playlists_cache = self.lib.list_playlists();
+        self.queue_cache_ids.clear();
         self.refresh_page_data();
     }
 
     pub fn refresh_page_data(&mut self) {
+        self.cache_gen = self.cache_gen.wrapping_add(1);
         match &self.page {
             Page::Home => {
                 self.home_total_tracks = self.lib.stats().total_tracks;
@@ -388,6 +389,13 @@ impl BeatsApp {
                         });
                     }
                 }
+                let ids: Vec<i64> = cards.iter().filter_map(|c| c.sample_track_id).collect();
+                self.sample_tracks = self
+                    .lib
+                    .get_tracks_by_ids(&ids)
+                    .into_iter()
+                    .map(|t| (t.id, t))
+                    .collect();
                 self.home_starter_cards = cards;
             }
             Page::Stream { .. } | Page::Settings(SettingsTab::Streaming) => {
@@ -395,11 +403,29 @@ impl BeatsApp {
                 self.cached_ffmpeg = ffmpeg_path();
             }
             Page::Songs => self.track_cache = self.lib.all_tracks(&self.sort_order),
-            Page::Albums => self.albums_cache = self.lib.list_albums(),
+            Page::Albums => {
+                self.albums_cache = self.lib.list_albums();
+                let ids: Vec<i64> = self.albums_cache.iter().map(|a| a.sample_track_id).collect();
+                self.sample_tracks = self
+                    .lib
+                    .get_tracks_by_ids(&ids)
+                    .into_iter()
+                    .map(|t| (t.id, t))
+                    .collect();
+            }
             Page::AlbumDetail { album, album_artist } => {
                 self.track_cache = self.lib.album_tracks(album, album_artist);
             }
-            Page::Artists => self.artists_cache = self.lib.list_artists(),
+            Page::Artists => {
+                self.artists_cache = self.lib.list_artists();
+                let ids: Vec<i64> = self.artists_cache.iter().map(|a| a.sample_track_id).collect();
+                self.sample_tracks = self
+                    .lib
+                    .get_tracks_by_ids(&ids)
+                    .into_iter()
+                    .map(|t| (t.id, t))
+                    .collect();
+            }
             Page::ArtistDetail { name } => self.track_cache = self.lib.artist_tracks(name),
             Page::Genres => self.genres_cache = self.lib.list_genres(),
             Page::GenreDetail { name } => self.track_cache = self.lib.genre_tracks(name),
@@ -742,18 +768,19 @@ impl BeatsApp {
 
     fn show_titlebar(&mut self, ctx: &Context) {
         egui::TopBottomPanel::top("beats_titlebar")
-            .exact_height(58.0)
+            .exact_height(56.0)
             .show_separator_line(false)
             .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin {
-                left: 12.0,
+                left: 14.0,
                 right: 12.0,
-                top: 6.0,
-                bottom: 2.0,
+                top: 8.0,
+                bottom: 4.0,
             }))
             .show(ctx, |ui| {
-                // Register window drag area FIRST so all buttons & search box on top win hit-testing!
+                // Register window drag area FIRST so all buttons & pill search box win hit-testing!
+                let bar_rect = ui.max_rect();
                 let bg_drag = ui.interact(
-                    ui.max_rect(),
+                    bar_rect,
                     ui.id().with("tb_drag"),
                     Sense::click_and_drag(),
                 );
@@ -765,88 +792,148 @@ impl BeatsApp {
                     ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
                 }
 
-                egui::Frame::none()
-                    .fill(BG_BLACK)
-                    .inner_margin(egui::Margin::symmetric(2.0, 2.0))
-                    .show(ui, |ui| {
-                    ui.columns(3, |cols| {
-                            // Left: Nothing-style BEATS brand + tagline in upper-left corner (+ live scan/dl badge)
-                            cols[0].horizontal_centered(|ui| {
-                                ui.add_space(4.0);
-                                ui.vertical(|ui| {
-                                    ui.horizontal(|ui| {
-                                        paint_nothing_wordmark(ui, "BEATS", 2.7);
-                                        ui.add_space(3.0);
-                                        paint_red_rect(ui, 7.0, 7.0);
-                                    });
-                                    ui.label(RichText::new(APP_TAGLINE).size(10.5).color(TEXT_SECONDARY));
-                                });
-                                if let Some(ref status) = self.scan_status {
-                                    ui.add_space(10.0);
-                                    ui.label(RichText::new(status).monospace().small().color(TEXT_MUTED));
-                                }
-                                let dl_cnt = self.downloader.active_count();
-                                if dl_cnt > 0 {
-                                    ui.add_space(6.0);
-                                    ui.label(
-                                        RichText::new(format!("↓ {dl_cnt}"))
-                                            .monospace()
-                                            .small()
-                                            .color(ACCENT_WHITE),
+                let total_w = bar_rect.width();
+                let center_w = (total_w * 0.44).clamp(300.0, 500.0);
+                let cx = bar_rect.center().x;
+                let left_rect = Rect::from_min_max(
+                    bar_rect.min,
+                    pos2((cx - center_w * 0.5 - 10.0).max(bar_rect.left() + 60.0), bar_rect.max.y),
+                );
+                let center_rect = Rect::from_min_max(
+                    pos2(cx - center_w * 0.5, bar_rect.min.y),
+                    pos2(cx + center_w * 0.5, bar_rect.max.y),
+                );
+                let right_rect = Rect::from_min_max(
+                    pos2((cx + center_w * 0.5 + 10.0).min(bar_rect.right() - 120.0), bar_rect.min.y),
+                    bar_rect.max,
+                );
+
+                // Left: Clean app logo only (zero branding text or tagline) + optional scan/download badge
+                ui.allocate_ui_at_rect(left_rect, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.add_space(4.0);
+                        if let Some(ref tex) = self.logo_tex {
+                            let logo_resp = ui
+                                .add(
+                                    egui::Image::new(tex)
+                                        .fit_to_exact_size(vec2(30.0, 30.0))
+                                        .rounding(Rounding::same(8.0))
+                                        .sense(Sense::click()),
+                                )
+                                .on_hover_text("Home");
+                            if logo_resp.clicked() {
+                                self.navigate(Page::Home);
+                            }
+                        }
+                        if let Some(ref status) = self.scan_status {
+                            ui.add_space(10.0);
+                            ui.label(RichText::new(status).small().color(TEXT_MUTED));
+                        }
+                        let dl_cnt = self.downloader.active_count();
+                        if dl_cnt > 0 {
+                            ui.add_space(8.0);
+                            ui.label(RichText::new(format!("↓ {dl_cnt}")).small().strong().color(ACCENT_GREEN));
+                        }
+                    });
+                });
+
+                // Upper-middle: Circular Home button + Spotify-style borderless pill Search Box
+                ui.allocate_ui_at_rect(center_rect, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        let home_icon = self.sidebar_icons_tex.as_ref().map(|t| (t, SidebarIcon::Home));
+                        if home_circle_button(ui, self.page == Page::Home, home_icon)
+                            .on_hover_text("Home")
+                            .clicked()
+                        {
+                            self.navigate(Page::Home);
+                        }
+                        ui.add_space(6.0);
+
+                        let pill_w = ui.available_width().max(220.0);
+                        let search_id = ui.id().with("global_pill_search");
+                        let is_focused = ctx.memory(|m| m.has_focus(search_id));
+                        let pill_fill = if is_focused {
+                            SURFACE_HOVER
+                        } else {
+                            Color32::from_rgb(31, 31, 31)
+                        };
+                        let pill_stroke = if is_focused {
+                            Stroke::new(1.5_f32, ACCENT_WHITE)
+                        } else {
+                            Stroke::NONE
+                        };
+                        egui::Frame::none()
+                            .fill(pill_fill)
+                            .stroke(pill_stroke)
+                            .rounding(Rounding::same(999.0))
+                            .inner_margin(egui::Margin::symmetric(14.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.set_width((pill_w - 28.0).max(160.0));
+                                ui.set_height(26.0);
+                                ui.horizontal_centered(|ui| {
+                                    let (ic_rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                                    paint_search_icon(
+                                        ui.painter(),
+                                        ic_rect.center(),
+                                        5.5,
+                                        if is_focused { ACCENT_WHITE } else { TEXT_SECONDARY },
                                     );
-                                }
-                            });
-
-                            // Center: Larger centered search bar
-                            cols[1].centered_and_justified(|ui| {
-                                let w = ui.available_width().clamp(260.0, 440.0);
-                                let search_resp = ui.add_sized(
-                                    vec2(w, 30.0),
-                                    egui::TextEdit::singleline(&mut self.global_search)
-                                        .hint_text("Search songs, albums, artists… (Ctrl+K)")
-                                        .margin(egui::Margin::symmetric(12.0, 6.0)),
-                                );
-                                if self.focus_search {
-                                    search_resp.request_focus();
-                                    self.focus_search = false;
-                                }
-                                if search_resp.changed() {
-                                    if self.page != Page::Search {
-                                        self.page = Page::Search;
+                                    ui.add_space(4.0);
+                                    let edit_w = ui.available_width().max(100.0);
+                                    let search_resp = ui.add_sized(
+                                        vec2(edit_w, 22.0),
+                                        egui::TextEdit::singleline(&mut self.global_search)
+                                            .id(search_id)
+                                            .frame(false)
+                                            .hint_text(
+                                                RichText::new("What do you want to play?")
+                                                    .color(TEXT_SECONDARY),
+                                            ),
+                                    );
+                                    if self.focus_search {
+                                        search_resp.request_focus();
+                                        self.focus_search = false;
                                     }
-                                    self.refresh_page_data();
-                                }
-                            });
-
-                            // Right: Queue toggle + window controls
-                            cols[2].with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if close_button(ui, 26.0).on_hover_text("Close").clicked() {
-                                    self.player.save_session(&mut self.settings);
-                                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                                }
-                                let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                                if window_ctrl_button(ui, true, 26.0).on_hover_text("Maximize").clicked() {
-                                    if self.window_fullscreen {
-                                        self.window_fullscreen = false;
-                                        self.fullscreen_np = false;
-                                        set_borderless_fullscreen(false);
-                        ctx.request_repaint();
-                                    } else {
-                                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                                    if search_resp.changed() {
+                                        if self.page != Page::Search {
+                                            self.page = Page::Search;
+                                        }
+                                        self.refresh_page_data();
                                     }
-                                }
-                                if window_ctrl_button(ui, false, 26.0).on_hover_text("Minimize").clicked() {
-                                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-                                }
-                                ui.add_space(8.0);
-                                if chip_button(ui, "Queue", self.show_queue)
-                                    .on_hover_text("Queue (Ctrl+Q)")
-                                    .clicked()
-                                {
-                                    self.show_queue = !self.show_queue;
-                                }
+                                });
                             });
-                        });
+                    });
+                });
+
+                // Right: Borderless Queue toggle + window controls
+                ui.allocate_ui_at_rect(right_rect, |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if close_button(ui, 28.0).on_hover_text("Close").clicked() {
+                            self.player.save_session(&mut self.settings);
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+                        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                        if window_ctrl_button(ui, true, 28.0).on_hover_text("Maximize").clicked() {
+                            if self.window_fullscreen {
+                                self.window_fullscreen = false;
+                                self.fullscreen_np = false;
+                                set_borderless_fullscreen(false);
+                                ctx.request_repaint();
+                            } else {
+                                ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                            }
+                        }
+                        if window_ctrl_button(ui, false, 28.0).on_hover_text("Minimize").clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                        }
+                        ui.add_space(8.0);
+                        if chip_button(ui, "Queue", self.show_queue)
+                            .on_hover_text("Queue (Ctrl+Q)")
+                            .clicked()
+                        {
+                            self.show_queue = !self.show_queue;
+                        }
+                    });
                 });
             });
     }
@@ -994,9 +1081,9 @@ impl BeatsApp {
 
     fn show_player_bar(&mut self, ctx: &Context) {
         egui::TopBottomPanel::bottom("beats_player_bar")
-            .exact_height(88.0)
-            .show_separator_line(true)
-            .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin::symmetric(18.0, 10.0)))
+            .exact_height(84.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin::symmetric(16.0, 8.0)))
             .show(ctx, |ui| {
                     let cur = self.player.current.clone();
                     let playing = self.player.engine.state == PlaybackState::Playing;
@@ -1012,7 +1099,7 @@ impl BeatsApp {
                             let tex = cur
                                 .as_ref()
                                 .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
-                            if paint_cover_thumb(ui, 56.0, tex, 12.0).clicked() {
+                            if paint_cover_thumb(ui, 54.0, tex, 6.0).clicked() {
                                 if self.page == Page::NowPlaying {
                                     let prev = self.prev_page.clone();
                                     self.navigate(prev);
@@ -1175,9 +1262,11 @@ impl BeatsApp {
                                 .add(
                                     egui::Button::new(
                                         RichText::new(if fav { "♥" } else { "♡" })
-                                            .color(if fav { ACCENT_RED } else { TEXT_SECONDARY }),
+                                            .size(16.0)
+                                            .color(if fav { ACCENT_GREEN } else { TEXT_SECONDARY }),
                                     )
-                                    .fill(SURFACE_CARD)
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::NONE)
                                     .rounding(Rounding::same(999.0)),
                                 )
                                 .clicked()
@@ -1241,25 +1330,29 @@ impl BeatsApp {
                         });
                     });
                     ui.add_space(10.0);
-                    let tracks = self.lib.get_tracks_by_ids(&self.player.queue);
+                    if self.queue_cache_ids != self.player.queue {
+                        self.queue_cache_ids = self.player.queue.clone();
+                        self.queue_tracks_cache = self.lib.get_tracks_by_ids(&self.player.queue);
+                    }
+                    let tracks = std::mem::take(&mut self.queue_tracks_cache);
                     let cur_idx = self.player.index;
                     let cur_id = self.player.current.as_ref().map(|t| t.id);
                     let mut play_i = None;
                     let mut rem_i = None;
 
-                    ScrollArea::vertical().show_rows(ui, 50.0, tracks.len(), |ui, range| {
+                    ScrollArea::vertical().id_salt("queue_drawer_scroll").auto_shrink([false, false]).show_rows(ui, 52.0, tracks.len(), |ui, range| {
                         for i in range {
                             let t = &tracks[i];
                             let is_cur = cur_idx == Some(i) || (cur_idx.is_none() && cur_id == Some(t.id));
-                            let (bg, border) = if is_cur {
-                                (SURFACE_ACTIVE, Stroke::new(1.0_f32, ACCENT_WHITE))
+                            let bg = if is_cur {
+                                SURFACE_ACTIVE
                             } else {
-                                (SURFACE_CARD, Stroke::NONE)
+                                Color32::TRANSPARENT
                             };
                             egui::Frame::none()
                                 .fill(bg)
-                                .stroke(border)
-                                .rounding(Rounding::same(10.0))
+                                .stroke(Stroke::NONE)
+                                .rounding(Rounding::same(8.0))
                                 .inner_margin(egui::Margin::symmetric(8.0, 5.0))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
@@ -1277,7 +1370,7 @@ impl BeatsApp {
                                                 ui.add(
                                                     egui::Label::new(
                                                         RichText::new(&t.title)
-                                                            .color(if is_cur { ACCENT_WHITE } else { TEXT_PRIMARY })
+                                                            .color(if is_cur { ACCENT_GREEN } else { TEXT_PRIMARY })
                                                             .strong(),
                                                     )
                                                     .truncate(),
@@ -1302,6 +1395,7 @@ impl BeatsApp {
                                 });
                         }
                     });
+                    self.queue_tracks_cache = tracks;
                     if let Some(i) = play_i {
                         self.player.play_index(i, 0.0, true, &self.settings);
                     }
@@ -1429,15 +1523,15 @@ impl BeatsApp {
                 for row_i in range {
                     let t = filtered[row_i];
                     let is_cur = cur_id == Some(t.id);
-                    let (row_bg, row_stroke) = if is_cur {
-                        (SURFACE_ACTIVE, Stroke::new(1.0_f32, BORDER_HAIRLINE))
+                    let row_bg = if is_cur {
+                        SURFACE_ACTIVE
                     } else {
-                        (SURFACE_CARD, Stroke::NONE)
+                        Color32::TRANSPARENT
                     };
                     let resp = egui::Frame::none()
                         .fill(row_bg)
-                        .stroke(row_stroke)
-                        .rounding(Rounding::same(10.0))
+                        .stroke(Stroke::NONE)
+                        .rounding(Rounding::same(8.0))
                         .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
@@ -1461,7 +1555,7 @@ impl BeatsApp {
                                 ui.vertical(|ui| {
                                     ui.label(
                                         RichText::new(&t.title)
-                                            .color(if is_cur { ACCENT_WHITE } else { TEXT_PRIMARY })
+                                            .color(if is_cur { ACCENT_GREEN } else { TEXT_PRIMARY })
                                             .strong(),
                                     );
                                     let sub = if t.album.is_empty() {
@@ -1490,7 +1584,7 @@ impl BeatsApp {
                                     };
                                     ui.label(RichText::new(badge).monospace().small().color(TEXT_MUTED));
                                     if t.favorite {
-                                        ui.label(RichText::new("♥").small().color(ACCENT_RED));
+                                        ui.label(RichText::new("♥").small().color(ACCENT_GREEN));
                                     }
                                 });
                             });
@@ -1587,15 +1681,37 @@ impl BeatsApp {
         };
 
         ScrollArea::vertical().id_salt("home_main_scroll").show(ui, |ui| {
-            // 1. Local-clock Greeting + "To get you started"
-            ui.label(RichText::new(greeting).size(26.0).strong().color(ACCENT_WHITE));
-            ui.add_space(4.0);
-            ui.label(RichText::new("To get you started").size(15.0).color(TEXT_SECONDARY));
-            ui.add_space(14.0);
+            // 1. Top Filter / Quick-Mix Pills (Spotify-inspired borderless translucent pills)
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                if pill_button(ui, "All", self.active_quick_mix.is_none()).clicked() {
+                    self.active_quick_mix = None;
+                }
+                for (lbl, kind) in [
+                    ("Discovery", "discovery"),
+                    ("Favorites", "favorites"),
+                    ("Most Played", "most_played"),
+                    ("Lossless", "lossless"),
+                    ("Hi-Res", "hires"),
+                ] {
+                    let is_active = self.active_quick_mix.as_deref() == Some(kind);
+                    if pill_button(ui, lbl, is_active).clicked() {
+                        self.active_quick_mix = Some(kind.into());
+                        let tracks = self.lib.smart_tracks(kind);
+                        let ids: Vec<i64> = tracks.into_iter().map(|t| t.id).collect();
+                        if ids.is_empty() {
+                            self.toast(format!("No tracks in {lbl}"));
+                        } else {
+                            self.player.play_tracks(ids, 0, &self.settings);
+                        }
+                    }
+                }
+            });
+            ui.add_space(16.0);
 
             if total_tracks == 0 {
                 card_frame().show(ui, |ui| {
-                    ui.label(RichText::new("Welcome to Beats").size(18.0).strong().color(ACCENT_WHITE));
+                    ui.label(RichText::new(greeting).size(22.0).strong().color(ACCENT_WHITE));
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new("Add a local music folder or import a Spotify / YouTube playlist to get started.")
@@ -1618,34 +1734,92 @@ impl BeatsApp {
                 return;
             }
 
-            // 2. "To get you started" horizontal playlist & mix cards (Spotify-inspired frameless rounded tiles)
+            // 2. Compact 4-column Quick-Access Horizontal Tiles (Spotify-style top shortcut grid)
             let starter_cards = self.home_starter_cards.clone();
             let mut open_target: Option<Page> = None;
+            if !starter_cards.is_empty() {
+                let avail = (ui.available_width() - 4.0).max(260.0);
+                let gap = 10.0_f32;
+                let cols = if avail >= 720.0 { 4 } else if avail >= 460.0 { 2 } else { 1 };
+                let card_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(150.0);
+                for row in starter_cards.iter().take(4).collect::<Vec<_>>().chunks(cols) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(gap, 0.0);
+                        for card in row {
+                            let tex = card
+                                .sample_track_id
+                                .and_then(|id| self.sample_tracks.get(&id))
+                                .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
+                            let tile_resp = egui::Frame::none()
+                                .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 18))
+                                .stroke(Stroke::NONE)
+                                .rounding(Rounding::same(6.0))
+                                .inner_margin(egui::Margin::ZERO)
+                                .show(ui, |ui| {
+                                    ui.set_width(card_w);
+                                    ui.set_height(48.0);
+                                    ui.horizontal_centered(|ui| {
+                                        if paint_cover_thumb(ui, 48.0, tex, 6.0).clicked() {
+                                            open_target = Some(card.target.clone());
+                                        }
+                                        ui.add_space(6.0);
+                                        let lbl_r = ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&card.title).strong().size(13.0).color(ACCENT_WHITE),
+                                            )
+                                            .sense(Sense::click())
+                                            .truncate(),
+                                        );
+                                        if lbl_r.clicked() {
+                                            open_target = Some(card.target.clone());
+                                        }
+                                    });
+                                })
+                                .response
+                                .interact(Sense::click());
+                            if tile_resp.clicked() {
+                                open_target = Some(card.target.clone());
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                }
+                ui.add_space(16.0);
+            }
+
+            // 3. "To get you started" horizontal playlist & mix cards
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("To get you started").size(22.0).strong().color(ACCENT_WHITE));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(greeting).small().color(TEXT_SECONDARY));
+                });
+            });
+            ui.add_space(12.0);
             if !starter_cards.is_empty() {
                 ScrollArea::horizontal()
                     .id_salt("home_recent_playlists")
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = vec2(16.0, 0.0);
-                            let tile_w = 148.0_f32;
+                            let tile_w = 154.0_f32;
                             for card in &starter_cards {
-                                let sample = card.sample_track_id.and_then(|id| self.lib.get_track(id));
-                                let tex = sample
-                                    .as_ref()
+                                let tex = card
+                                    .sample_track_id
+                                    .and_then(|id| self.sample_tracks.get(&id))
                                     .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
                                 ui.allocate_ui_with_layout(
-                                    vec2(tile_w, tile_w + 48.0),
+                                    vec2(tile_w, tile_w + 50.0),
                                     Layout::top_down(Align::Min),
                                     |ui| {
                                         ui.set_width(tile_w);
                                         ui.spacing_mut().item_spacing.y = 3.0;
-                                        if paint_frameless_art(ui, tile_w, tex, 10.0).clicked() {
+                                        if paint_frameless_art(ui, tile_w, tex, 8.0).clicked() {
                                             open_target = Some(card.target.clone());
                                         }
                                         ui.add_space(4.0);
                                         let name_r = ui.add(
                                             egui::Label::new(
-                                                RichText::new(&card.title).strong().size(13.0).color(TEXT_PRIMARY),
+                                                RichText::new(&card.title).strong().size(13.5).color(TEXT_PRIMARY),
                                             )
                                             .sense(Sense::click())
                                             .truncate(),
@@ -1672,31 +1846,6 @@ impl BeatsApp {
                 return;
             }
 
-            // 3. Quick Mixes
-            ui.label(RichText::new("QUICK MIXES").monospace().small().color(TEXT_SECONDARY));
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                for (lbl, kind) in [
-                    ("Play Discovery Mix", "discovery"),
-                    ("Favorites", "favorites"),
-                    ("Most Played", "most_played"),
-                    ("Lossless Only", "lossless"),
-                    ("Hi-Res Only", "hires"),
-                ] {
-                    let is_active = self.active_quick_mix.as_deref() == Some(kind);
-                    if pill_button(ui, lbl, is_active).clicked() {
-                        self.active_quick_mix = Some(kind.into());
-                        let tracks = self.lib.smart_tracks(kind);
-                        let ids: Vec<i64> = tracks.into_iter().map(|t| t.id).collect();
-                        if ids.is_empty() {
-                            self.toast(format!("No tracks in {lbl}"));
-                        } else {
-                            self.player.play_tracks(ids, 0, &self.settings);
-                        }
-                    }
-                }
-            });
-
             ui.add_space(18.0);
             // 4. Recently Played songs list
             let recent = self.home_recent_tracks.clone();
@@ -1706,7 +1855,7 @@ impl BeatsApp {
                 let cur_id = self.player.current.as_ref().map(|t| t.id);
                 for (i, t) in recent.iter().take(12).enumerate() {
                     let is_cur = cur_id == Some(t.id);
-                    let bg = if is_cur { SURFACE_ACTIVE } else { SURFACE_CARD };
+                    let bg = if is_cur { SURFACE_ACTIVE } else { Color32::TRANSPARENT };
                     egui::Frame::none()
                         .fill(bg)
                         .rounding(Rounding::same(10.0))
@@ -2520,141 +2669,175 @@ impl eframe::App for BeatsApp {
                 bottom: 8.0,
             }))
             .show(ctx, |ui| {
-                panel_frame(20.0, 16.0).show(ui, |ui| {
+                panel_frame(22.0, 18.0).show(ui, |ui| {
+                    paint_panel_crossfade(
+                        ui,
+                        ui.max_rect().expand2(vec2(22.0, 18.0)),
+                        AMBIENT_GLOW_TOP,
+                        SURFACE_PANEL,
+                    );
                     let page = self.page.clone();
                     match page {
                         Page::Home => self.show_home(ui),
                         Page::Songs => {
-                            let list = self.track_cache.clone();
+                            let prev_gen = self.cache_gen;
+                            let list = std::mem::take(&mut self.track_cache);
                             self.show_track_table(ui, ctx, "Songs", &format!("{} tracks", list.len()), &list, None);
+                            if self.cache_gen == prev_gen {
+                                self.track_cache = list;
+                            }
                         }
                         Page::Albums => {
                             paint_nothing_text(ui, "Albums", 18.0, ACCENT_WHITE);
                             ui.add_space(14.0);
-                            let albums = self.albums_cache.clone();
+                            let albums = std::mem::take(&mut self.albums_cache);
                             let mut open_album = None;
-                            ScrollArea::vertical().show(ui, |ui| {
-                                let avail = (ui.available_width() - 8.0).max(160.0);
-                                let gap = 18.0_f32;
-                                let cols = ((avail + gap) / (168.0 + gap)).floor().max(2.0) as usize;
-                                let tile_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(120.0);
-                                for row in albums.chunks(cols) {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing = vec2(gap, 0.0);
-                                        for a in row {
-                                            let sample = self.lib.get_track(a.sample_track_id);
-                                            let tex = sample
-                                                .as_ref()
-                                                .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
-                                            ui.allocate_ui_with_layout(
-                                                vec2(tile_w, tile_w + 54.0),
-                                                Layout::top_down(Align::Min),
-                                                |ui| {
-                                                    ui.set_width(tile_w);
-                                                    ui.spacing_mut().item_spacing.y = 3.0;
-                                                    if paint_frameless_art(ui, tile_w, tex, 8.0).clicked() {
-                                                        open_album = Some((a.album.clone(), a.album_artist.clone()));
-                                                    }
-                                                    ui.add_space(4.0);
-                                                    let title_r = ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(&a.album).strong().size(13.0).color(TEXT_PRIMARY),
-                                                        )
-                                                        .sense(Sense::click())
-                                                        .truncate(),
-                                                    );
-                                                    let sub = format!(
-                                                        "{} · {} track{}",
-                                                        a.album_artist,
-                                                        a.track_count,
-                                                        if a.track_count == 1 { "" } else { "s" }
-                                                    );
-                                                    let sub_r = ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(sub).small().color(TEXT_SECONDARY),
-                                                        )
-                                                        .sense(Sense::click())
-                                                        .truncate(),
-                                                    );
-                                                    if title_r.clicked() || sub_r.clicked() {
-                                                        open_album = Some((a.album.clone(), a.album_artist.clone()));
-                                                    }
-                                                },
-                                            );
-                                        }
-                                    });
-                                    ui.add_space(18.0);
-                                }
-                            });
+                            let avail = (ui.available_width() - 16.0).max(160.0);
+                            let gap = 18.0_f32;
+                            let cols = ((avail + gap) / (168.0 + gap)).floor().max(2.0) as usize;
+                            let tile_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(120.0);
+                            let row_h = tile_w + 54.0 + 18.0;
+                            let num_rows = (albums.len() + cols - 1) / cols;
+                            ScrollArea::vertical()
+                                .id_salt("albums_grid_scroll")
+                                .auto_shrink([false, false])
+                                .show_rows(ui, row_h, num_rows, |ui, row_range| {
+                                    for row_idx in row_range {
+                                        let start = row_idx * cols;
+                                        let end = (start + cols).min(albums.len());
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing = vec2(gap, 0.0);
+                                            for a in &albums[start..end] {
+                                                let tex = self
+                                                    .sample_tracks
+                                                    .get(&a.sample_track_id)
+                                                    .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
+                                                ui.allocate_ui_with_layout(
+                                                    vec2(tile_w, tile_w + 54.0),
+                                                    Layout::top_down(Align::Min),
+                                                    |ui| {
+                                                        ui.set_width(tile_w);
+                                                        ui.spacing_mut().item_spacing.y = 3.0;
+                                                        if paint_frameless_art(ui, tile_w, tex, 8.0).clicked() {
+                                                            open_album = Some((a.album.clone(), a.album_artist.clone()));
+                                                        }
+                                                        ui.add_space(4.0);
+                                                        let title_r = ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(&a.album).strong().size(13.0).color(TEXT_PRIMARY),
+                                                            )
+                                                            .sense(Sense::click())
+                                                            .truncate(),
+                                                        );
+                                                        let sub = format!(
+                                                            "{} · {} track{}",
+                                                            a.album_artist,
+                                                            a.track_count,
+                                                            if a.track_count == 1 { "" } else { "s" }
+                                                        );
+                                                        let sub_r = ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(sub).small().color(TEXT_SECONDARY),
+                                                            )
+                                                            .sense(Sense::click())
+                                                            .truncate(),
+                                                        );
+                                                        if title_r.clicked() || sub_r.clicked() {
+                                                            open_album = Some((a.album.clone(), a.album_artist.clone()));
+                                                        }
+                                                    },
+                                                );
+                                            }
+                                        });
+                                        ui.add_space(18.0);
+                                    }
+                                });
+                            self.albums_cache = albums;
                             if let Some((album, album_artist)) = open_album {
                                 self.navigate(Page::AlbumDetail { album, album_artist });
                             }
                         }
                         Page::AlbumDetail { album, album_artist } => {
-                            let list = self.track_cache.clone();
+                            let prev_gen = self.cache_gen;
+                            let list = std::mem::take(&mut self.track_cache);
                             self.show_track_table(ui, ctx, &album, &album_artist, &list, None);
+                            if self.cache_gen == prev_gen {
+                                self.track_cache = list;
+                            }
                         }
                         Page::Artists => {
                             paint_nothing_text(ui, "Artists", 18.0, ACCENT_WHITE);
                             ui.add_space(14.0);
-                            let artists = self.artists_cache.clone();
+                            let artists = std::mem::take(&mut self.artists_cache);
                             let mut open_artist = None;
-                            ScrollArea::vertical().show(ui, |ui| {
-                                let avail = (ui.available_width() - 8.0).max(160.0);
-                                let gap = 20.0_f32;
-                                let cols = ((avail + gap) / (156.0 + gap)).floor().max(2.0) as usize;
-                                let tile_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(116.0);
-                                for row in artists.chunks(cols) {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing = vec2(gap, 0.0);
-                                        for a in row {
-                                            let sample = self.lib.get_track(a.sample_track_id);
-                                            let tex = sample
-                                                .as_ref()
-                                                .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
-                                            ui.allocate_ui_with_layout(
-                                                vec2(tile_w, tile_w + 52.0),
-                                                Layout::top_down(Align::Center),
-                                                |ui| {
-                                                    ui.set_width(tile_w);
-                                                    ui.spacing_mut().item_spacing.y = 3.0;
-                                                    if paint_frameless_art(ui, tile_w, tex, tile_w * 0.5).clicked() {
-                                                        open_artist = Some(a.name.clone());
-                                                    }
-                                                    ui.add_space(5.0);
-                                                    let name_r = ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(&a.name).strong().size(13.0).color(TEXT_PRIMARY),
-                                                        )
-                                                        .sense(Sense::click())
-                                                        .truncate(),
-                                                    );
-                                                    let stats_r = ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(format!("{} albums · {} tracks", a.album_count, a.track_count))
-                                                                .small()
-                                                                .color(TEXT_SECONDARY),
-                                                        )
-                                                        .sense(Sense::click())
-                                                        .truncate(),
-                                                    );
-                                                    if name_r.clicked() || stats_r.clicked() {
-                                                        open_artist = Some(a.name.clone());
-                                                    }
-                                                },
-                                            );
-                                        }
-                                    });
-                                    ui.add_space(18.0);
-                                }
-                            });
+                            let avail = (ui.available_width() - 16.0).max(160.0);
+                            let gap = 20.0_f32;
+                            let cols = ((avail + gap) / (156.0 + gap)).floor().max(2.0) as usize;
+                            let tile_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(116.0);
+                            let row_h = tile_w + 52.0 + 18.0;
+                            let num_rows = (artists.len() + cols - 1) / cols;
+                            ScrollArea::vertical()
+                                .id_salt("artists_grid_scroll")
+                                .auto_shrink([false, false])
+                                .show_rows(ui, row_h, num_rows, |ui, row_range| {
+                                    for row_idx in row_range {
+                                        let start = row_idx * cols;
+                                        let end = (start + cols).min(artists.len());
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing = vec2(gap, 0.0);
+                                            for a in &artists[start..end] {
+                                                let tex = self
+                                                    .sample_tracks
+                                                    .get(&a.sample_track_id)
+                                                    .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
+                                                ui.allocate_ui_with_layout(
+                                                    vec2(tile_w, tile_w + 52.0),
+                                                    Layout::top_down(Align::Center),
+                                                    |ui| {
+                                                        ui.set_width(tile_w);
+                                                        ui.spacing_mut().item_spacing.y = 3.0;
+                                                        if paint_frameless_art(ui, tile_w, tex, tile_w * 0.5).clicked() {
+                                                            open_artist = Some(a.name.clone());
+                                                        }
+                                                        ui.add_space(5.0);
+                                                        let name_r = ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(&a.name).strong().size(13.0).color(TEXT_PRIMARY),
+                                                            )
+                                                            .sense(Sense::click())
+                                                            .truncate(),
+                                                        );
+                                                        let stats_r = ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(format!("{} albums · {} tracks", a.album_count, a.track_count))
+                                                                    .small()
+                                                                    .color(TEXT_SECONDARY),
+                                                            )
+                                                            .sense(Sense::click())
+                                                            .truncate(),
+                                                        );
+                                                        if name_r.clicked() || stats_r.clicked() {
+                                                            open_artist = Some(a.name.clone());
+                                                        }
+                                                    },
+                                                );
+                                            }
+                                        });
+                                        ui.add_space(18.0);
+                                    }
+                                });
+                            self.artists_cache = artists;
                             if let Some(name) = open_artist {
                                 self.navigate(Page::ArtistDetail { name });
                             }
                         }
                         Page::ArtistDetail { name } => {
-                            let list = self.track_cache.clone();
+                            let prev_gen = self.cache_gen;
+                            let list = std::mem::take(&mut self.track_cache);
                             self.show_track_table(ui, ctx, &name, &format!("{} tracks", list.len()), &list, None);
+                            if self.cache_gen == prev_gen {
+                                self.track_cache = list;
+                            }
                         }
                         Page::Genres => {
                             paint_nothing_text(ui, "Genres", 18.0, ACCENT_WHITE);
@@ -2673,8 +2856,12 @@ impl eframe::App for BeatsApp {
                             }
                         }
                         Page::GenreDetail { name } => {
-                            let list = self.track_cache.clone();
+                            let prev_gen = self.cache_gen;
+                            let list = std::mem::take(&mut self.track_cache);
                             self.show_track_table(ui, ctx, &name, &format!("{} tracks", list.len()), &list, None);
+                            if self.cache_gen == prev_gen {
+                                self.track_cache = list;
+                            }
                         }
                         Page::Folders => {
                             ui.horizontal(|ui| {
@@ -2713,7 +2900,8 @@ impl eframe::App for BeatsApp {
                             }
                         }
                         Page::Smart(kind) => {
-                            let list = self.track_cache.clone();
+                            let prev_gen = self.cache_gen;
+                            let list = std::mem::take(&mut self.track_cache);
                             let heading = match kind.as_str() {
                                 "recent_played" => "Recently Played",
                                 "most_played" => "Most Played",
@@ -2726,9 +2914,13 @@ impl eframe::App for BeatsApp {
                                 _ => "Smart List",
                             };
                             self.show_track_table(ui, ctx, heading, &format!("{} tracks", list.len()), &list, None);
+                            if self.cache_gen == prev_gen {
+                                self.track_cache = list;
+                            }
                         }
                         Page::Playlist(pid) => {
-                            let list = self.track_cache.clone();
+                            let prev_gen = self.cache_gen;
+                            let list = std::mem::take(&mut self.track_cache);
                             let name = self
                                 .playlists_cache
                                 .iter()
@@ -2736,11 +2928,18 @@ impl eframe::App for BeatsApp {
                                 .map(|p| p.name.clone())
                                 .unwrap_or_else(|| "Playlist".into());
                             self.show_track_table(ui, ctx, &name, &format!("{} tracks", list.len()), &list, Some(pid));
+                            if self.cache_gen == prev_gen {
+                                self.track_cache = list;
+                            }
                         }
                         Page::Search => {
-                            let list = self.track_cache.clone();
+                            let prev_gen = self.cache_gen;
+                            let list = std::mem::take(&mut self.track_cache);
                             let sub = format!("Results for '{}'", self.global_search.trim());
                             self.show_track_table(ui, ctx, "Search", &sub, &list, None);
+                            if self.cache_gen == prev_gen {
+                                self.track_cache = list;
+                            }
                         }
                         Page::Stream { service } => self.show_stream_page(ui, &service),
                         Page::NowPlaying => self.show_now_playing(ui),
@@ -2763,13 +2962,13 @@ impl eframe::App for BeatsApp {
                 .show(ctx, |ui| {
                     egui::Frame::none()
                         .fill(BG_BLACK)
-                        .stroke(Stroke::new(1.0_f32, ACCENT_RED))
+                        .stroke(Stroke::NONE)
                         .rounding(Rounding::same(14.0))
                         .inner_margin(egui::Margin::symmetric(14.0, 8.0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 paint_red_dot(ui, 3.8);
-                                ui.label(RichText::new("DOWNLOADING").monospace().small().strong().color(ACCENT_RED));
+                                ui.label(RichText::new("DOWNLOADING").monospace().small().strong().color(ACCENT_GREEN));
                                 ui.label(RichText::new(label).small().color(ACCENT_WHITE));
                             });
                         });
@@ -2780,7 +2979,7 @@ impl eframe::App for BeatsApp {
             if Instant::now() < until {
                 let is_err = msg.starts_with("Download failed") || msg.starts_with("Playback error");
                 let is_done = msg.starts_with("Downloaded");
-                let border_col = if is_err { ACCENT_RED } else { ACCENT_WHITE };
+                let border_col = if is_err { ACCENT_RED } else { ACCENT_GREEN };
                 let y_off = if active_dl > 0 { -148.0 } else { -108.0 };
                 egui::Area::new(egui::Id::new("beats_toast"))
                     .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-18.0, y_off))

@@ -1,26 +1,40 @@
-//! Beats AMOLED Pure-Black Design System (Nothing-inspired: absolute #000000 canvas, #FFFFFF accents, #D71921 red).
+//! Beats v1.2.0 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
+//! zero lines/borders, ambient cross-fade header glow, and vibrant #1ED760 green + #FFFFFF accents).
 use egui::{
+    epaint::{Mesh, Vertex, WHITE_UV},
     pos2, vec2, Color32, Context, FontId, Pos2, Rect, Response, Rounding, Sense, Stroke, Style,
     TextStyle, Ui, Visuals,
 };
 
 pub const BG_BLACK: Color32 = Color32::from_rgb(0, 0, 0);
-pub const SURFACE_CARD: Color32 = Color32::from_rgb(0, 0, 0);
-pub const SURFACE_HOVER: Color32 = Color32::from_rgb(18, 18, 18);
-pub const SURFACE_ACTIVE: Color32 = Color32::from_rgb(24, 24, 24);
-pub const BORDER_HAIRLINE: Color32 = Color32::from_rgb(64, 64, 64);
-/// Striking crisp white partition divider line separating primary UI regions.
-pub const DIVIDER_WHITE: Color32 = Color32::from_rgb(215, 215, 215);
-pub const TRACK_RAIL: Color32 = Color32::from_rgb(48, 48, 48);
+/// Primary floating panel surface (#121212) — separated purely by #000000 gutters (zero borders).
+pub const SURFACE_PANEL: Color32 = Color32::from_rgb(18, 18, 18);
+/// Elevated card / row surface (#1A1A1A).
+pub const SURFACE_CARD: Color32 = Color32::from_rgb(26, 26, 26);
+/// Pill search bar / chip surface (#242424).
+pub const SURFACE_PILL: Color32 = Color32::from_rgb(36, 36, 36);
+/// Hover tonal lift (#2A2A2A).
+pub const SURFACE_HOVER: Color32 = Color32::from_rgb(42, 42, 42);
+/// Active / selected row surface (#2E2E2E).
+pub const SURFACE_ACTIVE: Color32 = Color32::from_rgb(46, 46, 46);
+/// Subtle transparent-first hairline (kept ultra-soft only for popups/inputs where needed).
+pub const BORDER_HAIRLINE: Color32 = Color32::from_rgb(44, 44, 44);
+/// Kept for API compatibility; v1.2.0 uses borderless tonal separation instead of divider lines.
+pub const DIVIDER_WHITE: Color32 = Color32::from_rgb(40, 40, 40);
+/// Sleek slider background rail (#4D4D4D).
+pub const TRACK_RAIL: Color32 = Color32::from_rgb(77, 77, 77);
 pub const ACCENT_WHITE: Color32 = Color32::from_rgb(255, 255, 255);
 pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(255, 255, 255);
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(148, 148, 148);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(92, 92, 92);
-/// Signature Beats red accent.
-pub const ACCENT_RED: Color32 = Color32::from_rgb(215, 25, 33);
-pub const ACCENT_RED_HOVER: Color32 = Color32::from_rgb(238, 38, 48);
-/// Success status accent (e.g. saved tags).
-pub const ACCENT_GREEN: Color32 = Color32::from_rgb(34, 197, 94);
+/// Crisp cool gray secondary text (#B3B3B3).
+pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(179, 179, 179);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(114, 114, 114);
+/// Vibrant signature Spotify-style green accent (#1ED760) for active playback, likes, and states.
+pub const ACCENT_GREEN: Color32 = Color32::from_rgb(30, 215, 96);
+/// Destructive / error accent (Close hover, error alerts).
+pub const ACCENT_RED: Color32 = Color32::from_rgb(235, 68, 78);
+pub const ACCENT_RED_HOVER: Color32 = Color32::from_rgb(248, 86, 96);
+/// Warm ambient olive-gold top tint for the floating center panel cross-fade glow.
+pub const AMBIENT_GLOW_TOP: Color32 = Color32::from_rgb(46, 42, 26);
 
 /// Load Windows system regional Unicode fallback font (Bengali, Hindi/Devanagari, Tamil, Telugu, etc.)
 /// while keeping RAM minimal by loading only the single best comprehensive Indic font present.
@@ -28,10 +42,6 @@ pub fn install_system_fallback_fonts(ctx: &Context) {
     let mut fonts = egui::FontDefinitions::default();
     let mut added = false;
 
-    // Nirmala UI (Win10/Win11) covers ALL Indian regional scripts (Bengali, Devanagari/Hindi,
-    // Tamil, Telugu, Gujarati, Gurmukhi, Kannada, Malayalam, Oriya) in one file.
-    // Prefer single-weight TTF (~1.4 MB) over multi-weight TTC (~3.5 MB) to keep RAM minimal,
-    // and attach only to Proportional (lyrics & titles) so Monospace doesn't duplicate glyph atlases.
     let indic_primary: &[(&str, &str)] = &[
         ("win_nirmala_ttf", r"C:\Windows\Fonts\Nirmala.ttf"),
         ("win_nirmala_ui", r"C:\Windows\Fonts\NirmalaUI.ttf"),
@@ -53,7 +63,6 @@ pub fn install_system_fallback_fonts(ctx: &Context) {
         }
     }
 
-    // Fallback to individual Bengali + Devanagari fonts only if Nirmala was not found
     if !has_indic {
         for &(name, path) in &[
             ("win_vrinda", r"C:\Windows\Fonts\vrinda.ttf"),
@@ -82,49 +91,49 @@ pub fn apply_amoled_style(ctx: &Context) {
     let mut style = Style::default();
     let mut visuals = Visuals::dark();
 
-    // True absolute #000000 AMOLED black everywhere
+    // Pure #000000 outer shell with #121212 floating panels and #242424 borderless inputs
     visuals.panel_fill = BG_BLACK;
-    visuals.window_fill = BG_BLACK;
-    visuals.extreme_bg_color = BG_BLACK;
-    visuals.faint_bg_color = BG_BLACK;
-    visuals.code_bg_color = BG_BLACK;
+    visuals.window_fill = SURFACE_PANEL;
+    visuals.extreme_bg_color = SURFACE_PILL;
+    visuals.faint_bg_color = SURFACE_CARD;
+    visuals.code_bg_color = SURFACE_CARD;
     visuals.override_text_color = None;
 
-    visuals.window_rounding = Rounding::same(16.0);
-    visuals.window_stroke = Stroke::new(1.0_f32, BORDER_HAIRLINE);
+    visuals.window_rounding = Rounding::same(12.0);
+    visuals.window_stroke = Stroke::NONE;
     visuals.popup_shadow = egui::epaint::Shadow::NONE;
     visuals.window_shadow = egui::epaint::Shadow::NONE;
 
-    // Translucent selection highlight so selecting text NEVER covers or hides existing text!
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(215, 25, 33, 125);
+    // Translucent Spotify-green selection highlight
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(30, 215, 96, 90);
     visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_WHITE);
 
-    visuals.widgets.noninteractive.bg_fill = BG_BLACK;
-    visuals.widgets.noninteractive.weak_bg_fill = BG_BLACK;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, DIVIDER_WHITE);
+    visuals.widgets.noninteractive.bg_fill = SURFACE_PANEL;
+    visuals.widgets.noninteractive.weak_bg_fill = SURFACE_PANEL;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::NONE;
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.noninteractive.rounding = Rounding::same(10.0);
+    visuals.widgets.noninteractive.rounding = Rounding::same(8.0);
 
-    visuals.widgets.inactive.bg_fill = BG_BLACK;
-    visuals.widgets.inactive.weak_bg_fill = BG_BLACK;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_HAIRLINE);
+    visuals.widgets.inactive.bg_fill = SURFACE_PILL;
+    visuals.widgets.inactive.weak_bg_fill = SURFACE_PILL;
+    visuals.widgets.inactive.bg_stroke = Stroke::NONE;
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.inactive.rounding = Rounding::same(10.0);
+    visuals.widgets.inactive.rounding = Rounding::same(8.0);
 
     visuals.widgets.hovered.bg_fill = SURFACE_HOVER;
     visuals.widgets.hovered.weak_bg_fill = SURFACE_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT_WHITE);
+    visuals.widgets.hovered.bg_stroke = Stroke::NONE;
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, ACCENT_WHITE);
-    visuals.widgets.hovered.rounding = Rounding::same(10.0);
+    visuals.widgets.hovered.rounding = Rounding::same(8.0);
 
     visuals.widgets.active.bg_fill = ACCENT_WHITE;
     visuals.widgets.active.weak_bg_fill = ACCENT_WHITE;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT_WHITE);
+    visuals.widgets.active.bg_stroke = Stroke::NONE;
     visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, BG_BLACK);
-    visuals.widgets.active.rounding = Rounding::same(10.0);
+    visuals.widgets.active.rounding = Rounding::same(8.0);
 
     visuals.widgets.open.bg_fill = SURFACE_HOVER;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, ACCENT_WHITE);
+    visuals.widgets.open.bg_stroke = Stroke::NONE;
     visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, ACCENT_WHITE);
 
     style.visuals = visuals;
@@ -142,186 +151,135 @@ pub fn apply_amoled_style(ctx: &Context) {
     ctx.set_style(style);
 }
 
-/// Pure-black AMOLED rounded-edge partition frame with dimmed white hairline border.
+/// Borderless floating #121212 rounded panel separated purely by #000000 gutters.
 pub fn panel_frame(margin_x: f32, margin_y: f32) -> egui::Frame {
     egui::Frame::none()
-        .fill(BG_BLACK)
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 56, 56)))
-        .rounding(Rounding::same(16.0))
+        .fill(SURFACE_PANEL)
+        .stroke(Stroke::NONE)
+        .rounding(Rounding::same(10.0))
         .inner_margin(egui::Margin::symmetric(margin_x, margin_y))
 }
 
+/// Borderless elevated #1A1A1A card.
 pub fn card_frame() -> egui::Frame {
     egui::Frame::none()
-        .fill(BG_BLACK)
-        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-        .rounding(Rounding::same(14.0))
+        .fill(SURFACE_CARD)
+        .stroke(Stroke::NONE)
+        .rounding(Rounding::same(10.0))
         .inner_margin(egui::Margin::same(14.0))
 }
 
-/// Pill button with guaranteed high contrast: solid white + black text when active, pure black + white text otherwise.
+/// Paint a silky GPU-interpolated vertical cross-fade glow across the top of a floating panel
+/// while preserving crisp 10px rounded top corners.
+pub fn paint_panel_crossfade(ui: &Ui, rect: Rect, top_color: Color32, bottom_color: Color32) {
+    let glow_h = 220.0_f32.min(rect.height());
+    if glow_h <= 12.0 {
+        return;
+    }
+    let cap_h = 10.0_f32;
+    let cap_rect = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + cap_h));
+    ui.painter().rect_filled(
+        cap_rect,
+        Rounding { nw: 10.0, ne: 10.0, sw: 0.0, se: 0.0 },
+        top_color,
+    );
+    let fade_rect = Rect::from_min_max(
+        pos2(rect.min.x, rect.min.y + cap_h),
+        pos2(rect.max.x, rect.min.y + glow_h),
+    );
+    let mut mesh = Mesh::default();
+    mesh.vertices.push(Vertex {
+        pos: fade_rect.left_top(),
+        uv: WHITE_UV,
+        color: top_color,
+    });
+    mesh.vertices.push(Vertex {
+        pos: fade_rect.right_top(),
+        uv: WHITE_UV,
+        color: top_color,
+    });
+    mesh.vertices.push(Vertex {
+        pos: fade_rect.right_bottom(),
+        uv: WHITE_UV,
+        color: bottom_color,
+    });
+    mesh.vertices.push(Vertex {
+        pos: fade_rect.left_bottom(),
+        uv: WHITE_UV,
+        color: bottom_color,
+    });
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// Borderless Spotify-style pill button: solid white + black text when active, #2A2A2A + white text otherwise.
 pub fn pill_button(ui: &mut Ui, text: &str, active: bool) -> Response {
-    let (fill, fg, stroke) = if active {
-        (ACCENT_WHITE, BG_BLACK, Stroke::new(1.0_f32, ACCENT_WHITE))
+    let (fill, fg) = if active {
+        (ACCENT_WHITE, BG_BLACK)
     } else {
-        (BG_BLACK, TEXT_PRIMARY, Stroke::new(1.0_f32, BORDER_HAIRLINE))
+        (Color32::from_rgba_unmultiplied(255, 255, 255, 22), TEXT_PRIMARY)
     };
     let btn = egui::Button::new(egui::RichText::new(text).color(fg).strong())
         .fill(fill)
-        .stroke(stroke)
+        .stroke(Stroke::NONE)
         .rounding(Rounding::same(999.0));
     ui.add(btn)
 }
 
-/// Compact selectable chip (replaces egui::selectable_label so text never whites out).
+/// Borderless compact selectable chip.
 pub fn chip_button(ui: &mut Ui, text: &str, selected: bool) -> Response {
-    let (fill, fg, stroke) = if selected {
-        (ACCENT_WHITE, BG_BLACK, Stroke::new(1.0_f32, ACCENT_WHITE))
+    let (fill, fg) = if selected {
+        (ACCENT_WHITE, BG_BLACK)
     } else {
-        (BG_BLACK, TEXT_SECONDARY, Stroke::new(1.0_f32, BORDER_HAIRLINE))
+        (SURFACE_PILL, TEXT_SECONDARY)
     };
     let btn = egui::Button::new(egui::RichText::new(text).small().color(fg).strong())
         .fill(fill)
-        .stroke(stroke)
+        .stroke(Stroke::NONE)
         .rounding(Rounding::same(999.0));
     ui.add(btn)
 }
 
-/// Signature rounded-rectangle red hardware indicator (Nothing-inspired accent everywhere).
+/// Spotify-style 3-bar vibrant green playing indicator (replaces red square dot).
 pub fn paint_red_dot(ui: &mut Ui, radius: f32) {
-    let side = (radius * 2.0).max(6.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(side + 4.0, side + 4.0), Sense::hover());
-    let r = Rect::from_center_size(rect.center(), vec2(side, side));
-    ui.painter().rect_filled(r, Rounding::same((side * 0.28).clamp(1.6, 3.0)), ACCENT_RED);
+    let h = (radius * 3.0).clamp(10.0, 14.0);
+    let w = (h * 0.92).max(10.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(w + 2.0, h + 2.0), Sense::hover());
+    let p = ui.painter();
+    let bw = (w * 0.22).max(2.0);
+    let gap = (w - bw * 3.0) * 0.5;
+    let base_y = rect.bottom() - 1.0;
+    for (idx, frac) in [0.58_f32, 0.96, 0.72].iter().enumerate() {
+        let bh = h * frac;
+        let x0 = rect.left() + 1.0 + idx as f32 * (bw + gap);
+        let r = Rect::from_min_max(pos2(x0, base_y - bh), pos2(x0 + bw, base_y));
+        p.rect_filled(r, Rounding::same(1.0), ACCENT_GREEN);
+    }
 }
 
-/// Signature rounded-rectangle red indicator block (Nothing-inspired branding accent).
+/// Compact rounded accent indicator block (green accent).
 pub fn paint_red_rect(ui: &mut Ui, w: f32, h: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(w + 4.0, h + 4.0), Sense::hover());
     let r = Rect::from_center_size(rect.center(), vec2(w, h));
-    ui.painter().rect_filled(r, Rounding::same(2.2), ACCENT_RED);
+    ui.painter().rect_filled(r, Rounding::same(2.2), ACCENT_GREEN);
 }
 
-fn nothing_glyph_5x7(ch: char) -> [&'static str; 7] {
-    match ch.to_ascii_uppercase() {
-        'A' => [".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
-        'B' => ["####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."],
-        'C' => [".####", "#....", "#....", "#....", "#....", "#....", ".####"],
-        'D' => ["####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."],
-        'E' => ["#####", "#....", "#....", "####.", "#....", "#....", "#####"],
-        'F' => ["#####", "#....", "#....", "####.", "#....", "#....", "#...."],
-        'G' => [".####", "#....", "#....", "#..##", "#...#", "#...#", ".####"],
-        'H' => ["#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
-        'I' => [".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."],
-        'J' => ["..###", "...#.", "...#.", "...#.", "#..#.", "#..#.", ".##.."],
-        'K' => ["#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"],
-        'L' => ["#....", "#....", "#....", "#....", "#....", "#....", "#####"],
-        'M' => ["#...#", "##.##", "#.#.#", "#...#", "#...#", "#...#", "#...#"],
-        'N' => ["#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#"],
-        'O' => [".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
-        'P' => ["####.", "#...#", "#...#", "####.", "#....", "#....", "#...."],
-        'Q' => [".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#"],
-        'R' => ["####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"],
-        'S' => [".####", "#....", "#....", ".###.", "....#", "....#", "####."],
-        'T' => ["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."],
-        'U' => ["#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
-        'V' => ["#...#", "#...#", "#...#", "#...#", ".#.#.", ".#.#.", "..#.."],
-        'W' => ["#...#", "#...#", "#...#", "#...#", "#.#.#", "##.##", "#...#"],
-        'X' => ["#...#", ".#.#.", "..#..", "..#..", "..#..", ".#.#.", "#...#"],
-        'Y' => ["#...#", ".#.#.", "..#..", "..#..", "..#..", "..#..", "..#.."],
-        'Z' => ["#####", "....#", "...#.", "..#..", ".#...", "#....", "#####"],
-        '0' => [".###.", "#..##", "#.#.#", "#.#.#", "##..#", "#...#", ".###."],
-        '1' => ["..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."],
-        '2' => [".###.", "#...#", "....#", "..##.", ".#...", "#....", "#####"],
-        '3' => ["####.", "....#", "....#", ".###.", "....#", "....#", "####."],
-        '4' => ["#...#", "#...#", "#...#", "#####", "....#", "....#", "....#"],
-        '5' => ["#####", "#....", "####.", "....#", "....#", "#...#", ".###."],
-        '6' => [".###.", "#....", "####.", "#...#", "#...#", "#...#", ".###."],
-        '7' => ["#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."],
-        '8' => [".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."],
-        '9' => [".###.", "#...#", "#...#", ".####", "....#", "....#", ".###."],
-        '-' => [".....", ".....", ".....", ".###.", ".....", ".....", "....."],
-        '.' => [".....", ".....", ".....", ".....", ".....", "..#..", "..#.."],
-        ':' => [".....", "..#..", ".....", ".....", ".....", "..#..", "....."],
-        '/' => ["....#", "...#.", "...#.", "..#..", ".#...", ".#...", "#...."],
-        '+' => [".....", "..#..", "..#..", "#####", "..#..", "..#..", "....."],
-        '&' => [".##..", "#..#.", ".##..", ".#.#.", "#..#.", "#..#.", ".##.#"],
-        '\'' => ["..#..", "..#..", ".....", ".....", ".....", ".....", "....."],
-        '(' => ["...#.", "..#..", ".#...", ".#...", ".#...", "..#..", "...#."],
-        ')' => [".#...", "..#..", "...#.", "...#.", "...#.", "..#..", ".#..."],
-        _ => [".....", ".....", ".....", ".....", ".....", ".....", "....."],
-    }
-}
-
-fn paint_nothing_glyphs_at(
-    painter: &egui::Painter,
-    origin: Pos2,
-    text: &str,
-    dot_pitch: f32,
-    color: Color32,
-) {
-    let char_w = 5.0 * dot_pitch;
-    let gap = dot_pitch * 1.35;
-    let r = (dot_pitch * 0.39).max(0.72);
-    let mut x = origin.x;
-    for ch in text.chars() {
-        if ch == ' ' {
-            x += dot_pitch * 3.4;
-            continue;
-        }
-        let g = nothing_glyph_5x7(ch);
-        for (row, line) in g.iter().enumerate() {
-            for (col, b) in line.bytes().enumerate() {
-                if b == b'#' {
-                    let cx = x + (col as f32 + 0.5) * dot_pitch;
-                    let cy = origin.y + (row as f32 + 0.5) * dot_pitch;
-                    painter.circle_filled(pos2(cx, cy), r, color);
-                }
-            }
-        }
-        x += char_w + gap;
-    }
-}
-
-fn measure_nothing_width(text: &str, dot_pitch: f32) -> f32 {
-    let char_w = 5.0 * dot_pitch;
-    let gap = dot_pitch * 1.35;
-    let mut w = 0.0_f32;
-    let mut first = true;
-    for ch in text.chars() {
-        if ch == ' ' {
-            w += dot_pitch * 3.4;
-            first = true;
-            continue;
-        }
-        if !first {
-            w += gap;
-        }
-        w += char_w;
-        first = false;
-    }
-    w
-}
-
-/// Paint any ASCII heading or label in authentic Nothing OS 5x7 dot-matrix typography at exact `height_px`.
-/// Falls back cleanly to standard Unicode text for non-ASCII playlist titles.
+/// Paint a crisp modern sans-serif section heading (replaces dot-matrix headings for sharp Spotify look).
 pub fn paint_nothing_text(ui: &mut Ui, text: &str, height_px: f32, color: Color32) {
-    if !text.is_ascii() {
-        ui.label(egui::RichText::new(text).size(height_px * 1.15).strong().color(color));
-        return;
-    }
-    let dot_pitch = (height_px / 7.0).max(1.25);
-    let w = measure_nothing_width(text, dot_pitch).max(4.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(w, height_px), Sense::hover());
-    paint_nothing_glyphs_at(ui.painter(), rect.min, text, dot_pitch, color);
+    ui.label(
+        egui::RichText::new(text)
+            .size((height_px * 1.28).clamp(15.0, 28.0))
+            .strong()
+            .color(color),
+    );
 }
 
-/// Nothing-inspired 5x7 dot-matrix LED wordmark painted cleanly in vector circles.
+/// Clean modern wordmark (kept for About page compatibility).
 pub fn paint_nothing_wordmark(ui: &mut Ui, text: &str, dot_pitch: f32) {
     paint_nothing_text(ui, text, dot_pitch * 7.0, ACCENT_WHITE);
 }
 
-/// Sidebar pill button rendered in compact Nothing OS dot-matrix font without increasing size.
 pub const SIDEBAR_ICON_COUNT: usize = 18;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -347,6 +305,51 @@ pub enum SidebarIcon {
     About = 17,
 }
 
+/// Borderless circular Home icon button for the upper-middle header beside the pill search bar.
+pub fn home_circle_button(
+    ui: &mut Ui,
+    active: bool,
+    icon: Option<(&egui::TextureHandle, SidebarIcon)>,
+) -> Response {
+    let size = 38.0_f32;
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let (fill, fg) = if active {
+        (SURFACE_ACTIVE, ACCENT_WHITE)
+    } else if resp.hovered() {
+        (SURFACE_HOVER, ACCENT_WHITE)
+    } else {
+        (Color32::from_rgb(31, 31, 31), TEXT_SECONDARY)
+    };
+    let p = ui.painter();
+    p.circle_filled(rect.center(), size * 0.5, fill);
+    if let Some((sheet, ic)) = icon {
+        let idx = ic as usize;
+        let u0 = idx as f32 / SIDEBAR_ICON_COUNT as f32;
+        let u1 = (idx + 1) as f32 / SIDEBAR_ICON_COUNT as f32;
+        let icon_rect = Rect::from_center_size(rect.center(), vec2(18.0, 18.0));
+        p.image(
+            sheet.id(),
+            icon_rect,
+            Rect::from_min_max(pos2(u0, 0.0), pos2(u1, 1.0)),
+            fg,
+        );
+    }
+    resp
+}
+
+/// Paint a crisp vector magnifying glass icon inside the pill search bar.
+pub fn paint_search_icon(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
+    let st = Stroke::new(1.7_f32, color);
+    let c = pos2(center.x - 1.5, center.y - 1.5);
+    painter.circle_stroke(c, radius, st);
+    let d = radius * 0.72;
+    painter.line_segment(
+        [pos2(c.x + d, c.y + d), pos2(c.x + d + 4.2, c.y + d + 4.2)],
+        st,
+    );
+}
+
+/// Sleek borderless Spotify-style sidebar navigation row with icon & clean modern sans typography.
 pub fn nothing_nav_button(
     ui: &mut Ui,
     label: &str,
@@ -354,105 +357,119 @@ pub fn nothing_nav_button(
     icon: Option<(&egui::TextureHandle, SidebarIcon)>,
 ) -> Response {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
     let (fill, fg) = if active {
-        (ACCENT_WHITE, BG_BLACK)
+        (SURFACE_ACTIVE, ACCENT_WHITE)
     } else if resp.hovered() {
-        (SURFACE_HOVER, ACCENT_WHITE)
+        (Color32::from_rgb(30, 30, 30), ACCENT_WHITE)
     } else {
-        (BG_BLACK, TEXT_SECONDARY)
+        (Color32::TRANSPARENT, TEXT_SECONDARY)
     };
     let p = ui.painter();
-    p.rect_filled(rect, Rounding::same(999.0), fill);
+    if fill != Color32::TRANSPARENT {
+        p.rect_filled(rect, Rounding::same(8.0), fill);
+    }
+    if active {
+        let bar = Rect::from_min_max(
+            pos2(rect.left() + 2.0, rect.top() + 7.0),
+            pos2(rect.left() + 5.0, rect.bottom() - 7.0),
+        );
+        p.rect_filled(bar, Rounding::same(1.5), ACCENT_GREEN);
+    }
 
     let text_left = if let Some((sheet, ic)) = icon {
         let idx = ic as usize;
         let u0 = idx as f32 / SIDEBAR_ICON_COUNT as f32;
         let u1 = (idx + 1) as f32 / SIDEBAR_ICON_COUNT as f32;
-        let icon_sz = 15.0_f32;
+        let icon_sz = 16.0_f32;
         let icon_rect = Rect::from_center_size(
-            pos2(rect.left() + 19.0, rect.center().y),
+            pos2(rect.left() + 20.0, rect.center().y),
             vec2(icon_sz, icon_sz),
         );
         p.image(
             sheet.id(),
             icon_rect,
             Rect::from_min_max(pos2(u0, 0.0), pos2(u1, 1.0)),
-            fg,
+            if active { ACCENT_WHITE } else { fg },
         );
-        rect.left() + 35.0
+        rect.left() + 38.0
     } else {
         rect.left() + 14.0
     };
 
-    let max_w = (rect.right() - text_left - 12.0).max(36.0);
-    if !label.is_ascii() {
-        p.text(
-            pos2(text_left, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(13.0),
-            fg,
-        );
-    } else {
-        let mut h = 9.6_f32;
-        let mut pitch = h / 7.0;
-        let measured = measure_nothing_width(label, pitch);
-        if measured > max_w {
-            let scale = max_w / measured;
-            pitch = (pitch * scale).max(1.0);
-            h = pitch * 7.0;
+    let font = FontId::proportional(13.2);
+    let max_w = (rect.right() - text_left - 10.0).max(32.0);
+    let mut display = label.to_string();
+    let galley = p.layout_no_wrap(display.clone(), font.clone(), fg);
+    if galley.size().x > max_w {
+        while display.chars().count() > 3 {
+            display.pop();
+            let candidate = format!("{display}…");
+            if p.layout_no_wrap(candidate.clone(), font.clone(), fg).size().x <= max_w {
+                display = candidate;
+                break;
+            }
         }
-        let oy = rect.center().y - h * 0.5;
-        paint_nothing_glyphs_at(p, pos2(text_left, oy), label, pitch, fg);
     }
+    p.text(
+        pos2(text_left, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        display,
+        font,
+        fg,
+    );
     resp
 }
 
-/// Close button: pure black with subtle border by default, solid RED only on hover.
+/// Borderless close button: transparent by default, crisp red fill only on hover.
 pub fn close_button(ui: &mut Ui, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    let (fill, border, fg) = if resp.hovered() {
-        (ACCENT_RED, ACCENT_RED_HOVER, ACCENT_WHITE)
+    let (fill, fg) = if resp.hovered() {
+        (ACCENT_RED, ACCENT_WHITE)
     } else {
-        (BG_BLACK, BORDER_HAIRLINE, TEXT_SECONDARY)
+        (Color32::TRANSPARENT, TEXT_SECONDARY)
     };
     let p = ui.painter();
-    p.rect_filled(rect, Rounding::same(8.0), fill);
-    p.rect_stroke(rect, Rounding::same(8.0), Stroke::new(1.0_f32, border));
+    if fill != Color32::TRANSPARENT {
+        p.rect_filled(rect, Rounding::same(6.0), fill);
+    }
     let c = rect.center();
-    let d = size * 0.22;
-    let st = Stroke::new(1.8_f32, fg);
+    let d = size * 0.21;
+    let st = Stroke::new(1.6_f32, fg);
     p.line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], st);
     p.line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], st);
     resp
 }
 
-/// Minimalist rounded window control button (minimize / maximize).
+/// Borderless minimal window control button (minimize / maximize).
 pub fn window_ctrl_button(ui: &mut Ui, is_maximize: bool, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    let fill = if resp.hovered() { SURFACE_HOVER } else { BG_BLACK };
-    let border = if resp.hovered() { ACCENT_WHITE } else { BORDER_HAIRLINE };
+    let (fill, fg) = if resp.hovered() {
+        (SURFACE_HOVER, ACCENT_WHITE)
+    } else {
+        (Color32::TRANSPARENT, TEXT_SECONDARY)
+    };
     let p = ui.painter();
-    p.rect_filled(rect, Rounding::same(8.0), fill);
-    p.rect_stroke(rect, Rounding::same(8.0), Stroke::new(1.0_f32, border));
+    if fill != Color32::TRANSPARENT {
+        p.rect_filled(rect, Rounding::same(6.0), fill);
+    }
     let c = rect.center();
-    let st = Stroke::new(1.5_f32, ACCENT_WHITE);
+    let st = Stroke::new(1.5_f32, fg);
     if is_maximize {
-        let r = Rect::from_center_size(c, vec2(size * 0.38, size * 0.38));
+        let r = Rect::from_center_size(c, vec2(size * 0.36, size * 0.36));
         p.rect_stroke(r, Rounding::same(2.0), st);
     } else {
-        let w = size * 0.24;
+        let w = size * 0.23;
         p.line_segment([pos2(c.x - w, c.y), pos2(c.x + w, c.y)], st);
     }
     resp
 }
 
-/// Solid white circular vector Play / Pause button (black triangle or twin pause bars).
+/// Solid white circular Play / Pause button (black triangle or twin pause bars).
 pub fn play_pause_icon_button(ui: &mut Ui, playing: bool, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     let fill = if resp.hovered() {
-        Color32::from_gray(235)
+        Color32::from_gray(236)
     } else {
         ACCENT_WHITE
     };
@@ -469,7 +486,7 @@ pub fn play_pause_icon_button(ui: &mut Ui, playing: bool, size: f32) -> Response
         p.rect_filled(right_bar, Rounding::same(1.5), BG_BLACK);
     } else {
         let r = size * 0.21;
-        let ox = size * 0.03; // optical center for play triangle
+        let ox = size * 0.03;
         let tri = vec![
             pos2(c.x - r * 0.72 + ox, c.y - r),
             pos2(c.x + r * 1.05 + ox, c.y),
@@ -480,23 +497,20 @@ pub fn play_pause_icon_button(ui: &mut Ui, playing: bool, size: f32) -> Response
     resp
 }
 
-/// Custom vector Shuffle icon button (crossed arrows).
+/// Borderless vector Shuffle icon button — turns vibrant Spotify Green (#1ED760) when active.
 pub fn shuffle_icon_button(ui: &mut Ui, active: bool, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    let (fill, fg, border) = if active {
-        (ACCENT_WHITE, BG_BLACK, ACCENT_WHITE)
+    let fg = if active {
+        ACCENT_GREEN
     } else if resp.hovered() {
-        (SURFACE_HOVER, ACCENT_WHITE, ACCENT_WHITE)
+        ACCENT_WHITE
     } else {
-        (BG_BLACK, TEXT_SECONDARY, BORDER_HAIRLINE)
+        TEXT_SECONDARY
     };
     let p = ui.painter();
-    p.rect_filled(rect, Rounding::same(999.0), fill);
-    p.rect_stroke(rect, Rounding::same(999.0), Stroke::new(1.0_f32, border));
-
     let c = rect.center();
     let w = size * 0.24;
-    let h = size * 0.16;
+    let h = size * 0.15;
     let st = Stroke::new(1.6_f32, fg);
     p.line_segment([pos2(c.x - w, c.y - h), pos2(c.x + w, c.y + h)], st);
     p.line_segment([pos2(c.x - w, c.y + h), pos2(c.x + w, c.y - h)], st);
@@ -505,26 +519,24 @@ pub fn shuffle_icon_button(ui: &mut Ui, active: bool, size: f32) -> Response {
     p.line_segment([pos2(c.x + w, c.y - h + a), pos2(c.x + w, c.y - h)], st);
     p.line_segment([pos2(c.x + w - a, c.y + h), pos2(c.x + w, c.y + h)], st);
     p.line_segment([pos2(c.x + w, c.y + h - a), pos2(c.x + w, c.y + h)], st);
+    if active {
+        p.circle_filled(pos2(c.x, rect.bottom() - 2.2), 1.8, ACCENT_GREEN);
+    }
     resp
 }
 
-/// Custom vector Repeat / Repeat-1 icon button (loop arrows).
+/// Borderless vector Repeat / Repeat-1 icon button — turns vibrant Spotify Green (#1ED760) when active.
 pub fn repeat_icon_button(ui: &mut Ui, mode: &str, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     let active = mode != "off";
-    let (fill, fg, border) = if mode == "one" {
-        (ACCENT_RED, ACCENT_WHITE, ACCENT_RED)
-    } else if active {
-        (ACCENT_WHITE, BG_BLACK, ACCENT_WHITE)
+    let fg = if active {
+        ACCENT_GREEN
     } else if resp.hovered() {
-        (SURFACE_HOVER, ACCENT_WHITE, ACCENT_WHITE)
+        ACCENT_WHITE
     } else {
-        (BG_BLACK, TEXT_SECONDARY, BORDER_HAIRLINE)
+        TEXT_SECONDARY
     };
     let p = ui.painter();
-    p.rect_filled(rect, Rounding::same(999.0), fill);
-    p.rect_stroke(rect, Rounding::same(999.0), Stroke::new(1.0_f32, border));
-
     let c = rect.center();
     let r = Rect::from_center_size(c, vec2(size * 0.46, size * 0.30));
     let st = Stroke::new(1.6_f32, fg);
@@ -541,31 +553,34 @@ pub fn repeat_icon_button(ui: &mut Ui, mode: &str, size: f32) -> Response {
             fg,
         );
     }
+    if active {
+        p.circle_filled(pos2(c.x, rect.bottom() - 2.2), 1.8, ACCENT_GREEN);
+    }
     resp
 }
 
-/// Custom vector Prev / Next transport icon buttons.
+/// Borderless vector Prev / Next transport icon buttons.
 pub fn transport_icon_button(ui: &mut Ui, is_next: bool, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    let fill = if resp.hovered() { SURFACE_HOVER } else { BG_BLACK };
-    let border = if resp.hovered() { ACCENT_WHITE } else { BORDER_HAIRLINE };
+    let fg = if resp.hovered() {
+        ACCENT_WHITE
+    } else {
+        TEXT_SECONDARY
+    };
     let p = ui.painter();
-    p.rect_filled(rect, Rounding::same(999.0), fill);
-    p.rect_stroke(rect, Rounding::same(999.0), Stroke::new(1.0_f32, border));
-
     let c = rect.center();
-    let s = size * 0.18;
+    let s = size * 0.19;
     if is_next {
         let tri = vec![
             pos2(c.x - s, c.y - s),
             pos2(c.x + s * 0.6, c.y),
             pos2(c.x - s, c.y + s),
         ];
-        p.add(egui::Shape::convex_polygon(tri, ACCENT_WHITE, Stroke::NONE));
+        p.add(egui::Shape::convex_polygon(tri, fg, Stroke::NONE));
         p.rect_filled(
             Rect::from_min_max(pos2(c.x + s * 0.7, c.y - s), pos2(c.x + s * 1.15, c.y + s)),
             Rounding::same(1.0),
-            ACCENT_WHITE,
+            fg,
         );
     } else {
         let tri = vec![
@@ -573,17 +588,17 @@ pub fn transport_icon_button(ui: &mut Ui, is_next: bool, size: f32) -> Response 
             pos2(c.x - s * 0.6, c.y),
             pos2(c.x + s, c.y + s),
         ];
-        p.add(egui::Shape::convex_polygon(tri, ACCENT_WHITE, Stroke::NONE));
+        p.add(egui::Shape::convex_polygon(tri, fg, Stroke::NONE));
         p.rect_filled(
             Rect::from_min_max(pos2(c.x - s * 1.15, c.y - s), pos2(c.x - s * 0.7, c.y + s)),
             Rounding::same(1.0),
-            ACCENT_WHITE,
+            fg,
         );
     }
     resp
 }
 
-/// Clean dotless horizontal slider: dark track rail + solid white progress bar (zero thumb dots).
+/// Clean borderless Spotify-style horizontal slider: #4D4D4D rail + white bar turning #1ED760 green on hover/drag.
 pub fn beats_slider(
     ui: &mut Ui,
     value: &mut f32,
@@ -615,7 +630,9 @@ pub fn beats_slider(
     let t = ((*value - min) / span).clamp(0.0, 1.0);
     let cy = rect.center().y;
     let fill_x = rail_left + t * rail_w;
-    let half_h = if resp.hovered() || resp.dragged() { 3.0 } else { 2.2 };
+    let active = resp.hovered() || resp.dragged();
+    let half_h = if active { 2.6 } else { 2.0 };
+    let fill_col = if active { ACCENT_GREEN } else { ACCENT_WHITE };
     let p = ui.painter();
 
     let rail_rect = Rect::from_min_max(pos2(rail_left, cy - half_h), pos2(rail_right, cy + half_h));
@@ -623,13 +640,13 @@ pub fn beats_slider(
 
     if fill_x > rail_left + 0.5 {
         let fill_rect = Rect::from_min_max(pos2(rail_left, cy - half_h), pos2(fill_x, cy + half_h));
-        p.rect_filled(fill_rect, Rounding::same(half_h), ACCENT_WHITE);
+        p.rect_filled(fill_rect, Rounding::same(half_h), fill_col);
     }
 
     resp
 }
 
-/// Clean dotless vertical slider for the 10-band Equalizer: dark rail + white center-anchored bar (zero dots).
+/// Clean borderless vertical slider for the 10-band Equalizer: #4D4D4D rail + white/green center-anchored bar.
 pub fn beats_vslider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, height: f32) -> Response {
     let min = *range.start();
     let max = *range.end();
@@ -658,7 +675,9 @@ pub fn beats_vslider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusi
     let val_y = bottom - t * rail_h;
     let zero_t = ((0.0 - min) / span).clamp(0.0, 1.0);
     let zero_y = bottom - zero_t * rail_h;
-    let half_w = if resp.hovered() || resp.dragged() { 3.2 } else { 2.4 };
+    let active = resp.hovered() || resp.dragged();
+    let half_w = if active { 3.0 } else { 2.3 };
+    let fill_col = if active { ACCENT_GREEN } else { ACCENT_WHITE };
     let p = ui.painter();
 
     let rail_rect = Rect::from_min_max(pos2(cx - half_w, top), pos2(cx + half_w, bottom));
@@ -670,33 +689,30 @@ pub fn beats_vslider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusi
         p.rect_filled(
             Rect::from_min_max(pos2(cx - half_w, f_top), pos2(cx + half_w, f_bot)),
             Rounding::same(half_w),
-            ACCENT_WHITE,
+            fill_col,
         );
     } else {
         p.rect_filled(
             Rect::from_min_max(pos2(cx - half_w - 1.0, zero_y - 1.0), pos2(cx + half_w + 1.0, zero_y + 1.0)),
             Rounding::same(1.0),
-            ACCENT_WHITE,
+            fill_col,
         );
     }
 
     resp
 }
 
-/// Custom vector Fullscreen expand / exit icon button (placed beside volume slider).
+/// Borderless vector Fullscreen expand / exit icon button.
 pub fn fullscreen_icon_button(ui: &mut Ui, is_fullscreen: bool, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    let (fill, fg, border) = if is_fullscreen {
-        (ACCENT_WHITE, BG_BLACK, ACCENT_WHITE)
+    let fg = if is_fullscreen {
+        ACCENT_GREEN
     } else if resp.hovered() {
-        (SURFACE_HOVER, ACCENT_WHITE, ACCENT_WHITE)
+        ACCENT_WHITE
     } else {
-        (BG_BLACK, TEXT_SECONDARY, BORDER_HAIRLINE)
+        TEXT_SECONDARY
     };
     let p = ui.painter();
-    p.rect_filled(rect, Rounding::same(8.0), fill);
-    p.rect_stroke(rect, Rounding::same(8.0), Stroke::new(1.0_f32, border));
-
     let c = rect.center();
     let r = size * 0.23;
     let arm = size * 0.12;
@@ -735,4 +751,3 @@ pub fn fmt_time(sec: f64) -> String {
         format!("{m}:{s:02}")
     }
 }
-
