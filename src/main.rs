@@ -8,6 +8,7 @@ mod player;
 mod ui;
 
 use crate::config::APP_NAME;
+use crate::platform::updater::{cleanup_previous_update, spawn_background_updater};
 use crate::platform::windows::set_app_id;
 use crate::ui::app::BeatsApp;
 use std::sync::Arc;
@@ -17,6 +18,8 @@ const LOGO_PNG: &[u8] = include_bytes!("../assets/beats.png");
 fn main() -> eframe::Result<()> {
     env_logger::init();
     set_app_id();
+    cleanup_previous_update();
+    spawn_background_updater();
 
     let decoded = image::load_from_memory(LOGO_PNG)
         .expect("decode embedded beats.png")

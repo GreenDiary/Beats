@@ -2,7 +2,7 @@
 //! Taskbar hover thumbnail controls (ITaskbarList3), Windows SMTC (souvlaki), true borderless fullscreen,
 //! global media keys, system tray, and idle RAM working-set trimming.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlatformEvent {
     PlayPause,
     Play,
@@ -10,6 +10,9 @@ pub enum PlatformEvent {
     Next,
     Prev,
     Stop,
+    SeekTo(f64),
+    SeekBy(f64),
+    SetVolume(f32),
     ShowWindow,
     Quit,
 }
@@ -20,12 +23,12 @@ mod imp {
     use crate::config::APP_ID;
     use global_hotkey::hotkey::{Code, HotKey};
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-    use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, PlatformConfig};
+    use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection};
     use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, Ordering};
     use std::sync::{Mutex, OnceLock};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon as TrayIconImage, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
     use windows_sys::core::{GUID, HRESULT};
@@ -849,6 +852,8 @@ mod imp {
         attach_attempts: u32,
         last_smtc_key: String,
         last_smtc_state: Option<i8>,
+        last_smtc_pos: f64,
+        last_smtc_sync: Instant,
     }
 
     impl PlatformBridge {
@@ -958,6 +963,8 @@ mod imp {
                 attach_attempts: 0,
                 last_smtc_key: String::new(),
                 last_smtc_state: None,
+                last_smtc_pos: -10.0,
+                last_smtc_sync: Instant::now().checked_sub(Duration::from_secs(10)).unwrap_or_else(Instant::now),
             }
         }
 
@@ -986,6 +993,27 @@ mod imp {
                             MediaControlEvent::Next => Some(PlatformEvent::Next),
                             MediaControlEvent::Previous => Some(PlatformEvent::Prev),
                             MediaControlEvent::Stop => Some(PlatformEvent::Stop),
+                            MediaControlEvent::SetPosition(pos) => {
+                                Some(PlatformEvent::SeekTo(pos.0.as_secs_f64()))
+                            }
+                            MediaControlEvent::Seek(dir) => {
+                                let delta = match dir {
+                                    SeekDirection::Forward => 10.0,
+                                    SeekDirection::Backward => -10.0,
+                                };
+                                Some(PlatformEvent::SeekBy(delta))
+                            }
+                            MediaControlEvent::SeekBy(dir, dur) => {
+                                let secs = dur.as_secs_f64();
+                                let delta = match dir {
+                                    SeekDirection::Forward => secs,
+                                    SeekDirection::Backward => -secs,
+                                };
+                                Some(PlatformEvent::SeekBy(delta))
+                            }
+                            MediaControlEvent::SetVolume(vol) => {
+                                Some(PlatformEvent::SetVolume((vol as f32).clamp(0.0, 1.0)))
+                            }
                             _ => None,
                         };
                         if let Some(e) = mapped {
@@ -1007,6 +1035,7 @@ mod imp {
             album: Option<&str>,
             cover_url: Option<&str>,
             duration_secs: Option<f64>,
+            position_secs: f64,
         ) {
             if NEEDS_TASKBAR_REATTACH.swap(false, Ordering::Relaxed) {
                 self.thumb_bar = None;
@@ -1026,15 +1055,17 @@ mod imp {
                     album.unwrap_or(""),
                     cover_url.unwrap_or("")
                 );
+                let mut track_changed = false;
                 if key != self.last_smtc_key && title.is_some() {
                     self.last_smtc_key = key;
+                    track_changed = true;
                     let _ = smtc.set_metadata(MediaMetadata {
                         title,
                         artist,
                         album,
                         cover_url,
                         duration: duration_secs
-                            .filter(|&d| d > 0.5)
+                            .filter(|&d| d.is_finite() && d > 0.5)
                             .map(Duration::from_secs_f64),
                     });
                 }
@@ -1045,14 +1076,23 @@ mod imp {
                 } else {
                     2
                 };
-                if self.last_smtc_state != Some(st_code) {
+                let pos = if position_secs.is_finite() && position_secs > 0.0 { position_secs } else { 0.0 };
+                let elapsed = self.last_smtc_sync.elapsed().as_secs_f64();
+                let expected = if playing { self.last_smtc_pos + elapsed } else { self.last_smtc_pos };
+                let seeked = (pos - expected).abs() > 1.5;
+                let periodic = playing && elapsed >= 2.0;
+
+                if self.last_smtc_state != Some(st_code) || track_changed || seeked || periodic {
                     self.last_smtc_state = Some(st_code);
+                    self.last_smtc_pos = pos;
+                    self.last_smtc_sync = Instant::now();
+                    let progress = Some(MediaPosition(Duration::from_secs_f64(pos)));
                     let pb = if playing {
-                        MediaPlayback::Playing { progress: None }
+                        MediaPlayback::Playing { progress }
                     } else if stopped {
                         MediaPlayback::Stopped
                     } else {
-                        MediaPlayback::Paused { progress: None }
+                        MediaPlayback::Paused { progress }
                     };
                     let _ = smtc.set_playback(pb);
                 }
@@ -1097,6 +1137,7 @@ mod imp {
             _album: Option<&str>,
             _cover_url: Option<&str>,
             _duration_secs: Option<f64>,
+            _position_secs: f64,
         ) {
         }
         pub fn poll(&self) -> Vec<PlatformEvent> {

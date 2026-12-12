@@ -293,7 +293,7 @@ impl BeatsApp {
             home_total_tracks: 0,
             home_starter_cards: Vec::new(),
             home_recent_tracks: Vec::new(),
-            last_ram_trim: Instant::now() - Duration::from_secs(42),
+            last_ram_trim: Instant::now().checked_sub(Duration::from_secs(42)).unwrap_or_else(Instant::now),
             cached_ytdlp: ytdlp_path(),
             cached_ffmpeg: ffmpeg_path(),
             sort_order: "artist".into(),
@@ -658,6 +658,42 @@ impl BeatsApp {
                 PlatformEvent::Next => self.player.next(&self.settings),
                 PlatformEvent::Prev => self.player.prev(&self.settings),
                 PlatformEvent::Stop => self.player.engine.stop(),
+                PlatformEvent::SeekTo(secs) => {
+                    if secs.is_finite() {
+                        let dur = self
+                            .player
+                            .current
+                            .as_ref()
+                            .map(|t| if t.duration > 0.1 { t.duration } else { self.player.engine.format.duration })
+                            .unwrap_or(self.player.engine.format.duration);
+                        let target = if dur.is_finite() && dur > 0.1 { secs.clamp(0.0, dur) } else { secs.max(0.0) };
+                        self.player.engine.seek(target);
+                    }
+                }
+                PlatformEvent::SeekBy(delta) => {
+                    if delta.is_finite() {
+                        let dur = self
+                            .player
+                            .current
+                            .as_ref()
+                            .map(|t| if t.duration > 0.1 { t.duration } else { self.player.engine.format.duration })
+                            .unwrap_or(self.player.engine.format.duration);
+                        let cur = self.player.engine.position();
+                        let next = (cur + delta).max(0.0);
+                        let target = if dur.is_finite() && dur > 0.1 { next.clamp(0.0, dur) } else { next };
+                        self.player.engine.seek(target);
+                    }
+                }
+                PlatformEvent::SetVolume(vol) => {
+                    if !vol.is_finite() {
+                        continue;
+                    }
+                    self.settings.volume = vol.clamp(0.0, 1.0);
+                    if self.settings.volume > 0.0 && self.settings.muted {
+                        self.settings.muted = false;
+                    }
+                    self.player.engine.set_volume(if self.settings.muted { 0.0 } else { self.settings.volume });
+                }
                 PlatformEvent::ShowWindow => {
                     restore_and_focus_window();
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
@@ -2696,6 +2732,7 @@ impl eframe::App for BeatsApp {
                 cur.map(|t| t.album.as_str()),
                 self.smtc_cover_url.as_deref(),
                 cur.map(|t| if t.duration > 0.1 { t.duration } else { self.player.engine.format.duration }),
+                self.player.engine.position(),
             );
         }
 

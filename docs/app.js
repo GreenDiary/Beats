@@ -13,7 +13,7 @@
       src: "screenshots/home.png",
       title: "Home Dashboard",
       desc: "Quick-mix shortcuts, horizontal starter playlists, adaptive cover-art glow, and live Queue.",
-      glow: "30, 86, 130"
+      glow: "106, 68, 56"
     },
     songs: {
       src: "screenshots/songs.png",
