@@ -3,6 +3,7 @@ use crate::config::{cache_dir, APP_NAME, APP_REPO, APP_VERSION};
 use crate::library::db::Track;
 use crate::library::tags::{get_embedded_lyrics, write_tags, TagPatch};
 use regex::Regex;
+use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
@@ -71,7 +72,8 @@ impl Lyrics {
 
 pub fn parse_lrc(text: &str) -> Vec<LyricLine> {
     let text = text.trim_start_matches('\u{feff}');
-    let re = Regex::new(r"[\[\u{ff3b}](\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?[\]\u{ff3d}]").unwrap();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"[\[\u{ff3b}](\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?[\]\u{ff3d}]").unwrap());
     let mut lines = Vec::new();
     for raw in text.lines() {
         let mut stamps = Vec::new();
@@ -134,10 +136,12 @@ fn http_client() -> Result<reqwest::blocking::Client, String> {
 
 /// Clean YouTube/streaming noise while preserving all Unicode regional scripts (Bengali, Hindi, Tamil, etc.).
 fn clean_meta_for_lyrics(s: &str) -> String {
-    let re_brackets = Regex::new(r"(?i)[(\[{][^)\]}]*(?:official|video|audio|lyric|lyrical|full|song|hd|4k|status|feat\.?|ft\.?|from|ost|original|motion|picture|soundtrack|slowed|reverb)[^)\]}]*[)\]}]").unwrap();
+    static RE_BRACKETS: OnceLock<Regex> = OnceLock::new();
+    let re_brackets = RE_BRACKETS.get_or_init(|| Regex::new(r"(?i)[(\[{][^)\]}]*(?:official|video|audio|lyric|lyrical|full|song|hd|4k|status|feat\.?|ft\.?|from|ost|original|motion|picture|soundtrack|slowed|reverb)[^)\]}]*[)\]}]").unwrap());
     let s = re_brackets.replace_all(s, " ");
     let first = s.split('|').next().unwrap_or(&s);
-    let re_ws = Regex::new(r"\s+").unwrap();
+    static RE_WS: OnceLock<Regex> = OnceLock::new();
+    let re_ws = RE_WS.get_or_init(|| Regex::new(r"\s+").unwrap());
     re_ws.replace_all(first.trim(), " ").to_string()
 }
 

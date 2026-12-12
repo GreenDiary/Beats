@@ -9,6 +9,7 @@ use regex::Regex;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 
 #[derive(Debug, Clone, Default)]
@@ -413,7 +414,8 @@ pub fn parse_from_filename(path: &Path) -> (Option<i32>, Option<String>, String)
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .trim();
-    let re = Regex::new(r"^(?:(\d{1,3})\s*[-._]\s*)?(?:(.+?)\s*-\s*)?(.+)$").unwrap();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"^(?:(\d{1,3})\s*[-._]\s*)?(?:(.+?)\s*-\s*)?(.+)$").unwrap());
     if let Some(caps) = re.captures(stem) {
         let track = caps.get(1).and_then(|m| m.as_str().parse::<i32>().ok());
         let artist = caps.get(2).map(|m| m.as_str().trim().to_string());

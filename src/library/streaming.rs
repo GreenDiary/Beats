@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 #[derive(Debug, Clone)]
@@ -171,6 +172,7 @@ pub fn search_youtube(query: &str, limit: usize, cookies: &str) -> Result<Vec<St
         &[
             "--flat-playlist".into(),
             "--dump-single-json".into(),
+            "--".into(),
             spec,
         ],
         cookies,
@@ -233,6 +235,7 @@ pub fn resolve_stream_url(
             "bestaudio/best".into(),
             "--dump-single-json".into(),
             "--no-playlist".into(),
+            "--".into(),
             target,
         ],
         cookies,
@@ -259,7 +262,8 @@ pub fn resolve_stream_url(
 }
 
 pub fn is_supported_link(text: &str) -> bool {
-    let re = Regex::new(r"(open\.spotify\.com/|spotify:(track|album|playlist):|youtube\.com/|youtu\.be/)").unwrap();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"(open\.spotify\.com/|spotify:(track|album|playlist):|youtube\.com/|youtu\.be/)").unwrap());
     re.is_match(text)
 }
 
@@ -276,6 +280,7 @@ pub fn fetch_youtube_playlist(link: &str, cookies: &str) -> Result<ImportedColle
         &[
             "--flat-playlist".into(),
             "--dump-single-json".into(),
+            "--".into(),
             link.to_string(),
         ],
         cookies,
@@ -324,7 +329,8 @@ pub fn fetch_youtube_playlist(link: &str, cookies: &str) -> Result<ImportedColle
 }
 
 pub fn fetch_spotify(link: &str, settings: &Settings) -> Result<ImportedCollection, String> {
-    let re = Regex::new(r"(?:open\.spotify\.com/(?:intl-\w+/)?|spotify:)(track|album|playlist)[/:]([A-Za-z0-9]+)").unwrap();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"(?:open\.spotify\.com/(?:intl-\w+/)?|spotify:)(track|album|playlist)[/:]([A-Za-z0-9]+)").unwrap());
     let caps = re
         .captures(link)
         .ok_or_else(|| "Unrecognized Spotify link".to_string())?;
@@ -345,7 +351,8 @@ pub fn fetch_spotify(link: &str, settings: &Settings) -> Result<ImportedCollecti
         .text()
         .map_err(|e| e.to_string())?;
 
-    let next_re = Regex::new(r#"<script id="__NEXT_DATA__"[^>]*>(.*?)</script>"#).unwrap();
+    static NEXT_RE: OnceLock<Regex> = OnceLock::new();
+    let next_re = NEXT_RE.get_or_init(|| Regex::new(r#"<script id="__NEXT_DATA__"[^>]*>(.*?)</script>"#).unwrap());
     let json_str = next_re
         .captures(&html)
         .and_then(|c| c.get(1))

@@ -11,6 +11,22 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const RELEASES_API_URL: &str = "https://api.github.com/repos/GreenDiary/Beats/releases/latest";
+const MAX_UPDATE_BYTES: u64 = 100 * 1024 * 1024;
+
+/// Strictly allow only HTTPS downloads from official GitHub Release hosts.
+fn is_trusted_github_asset_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    matches!(
+        host,
+        "github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+            | "github-releases.githubusercontent.com"
+    )
+}
 
 /// Parse `"v1.2.3"` or `"1.2.3"` into `(major, minor, patch)`.
 fn parse_semver(tag: &str) -> Option<(u32, u32, u32)> {
@@ -113,8 +129,11 @@ fn check_and_apply_update() -> Result<(), ()> {
         .get("browser_download_url")
         .and_then(|v| v.as_str())
         .ok_or(())?;
+    if !is_trusted_github_asset_url(download_url) {
+        return Ok(());
+    }
     let expected_size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-    if expected_size < 1_000_000 {
+    if !(1_000_000..=MAX_UPDATE_BYTES).contains(&expected_size) {
         return Ok(());
     }
 
@@ -150,8 +169,11 @@ fn check_and_apply_update() -> Result<(), ()> {
                 header[header_read..header_read + take].copy_from_slice(&buf[..take]);
                 header_read += take;
             }
-            out.write_all(&buf[..n]).map_err(|_| ())?;
             total_written += n as u64;
+            if total_written > expected_size {
+                return Err(());
+            }
+            out.write_all(&buf[..n]).map_err(|_| ())?;
         }
         out.flush().map_err(|_| ())?;
         Ok((total_written, header))
@@ -207,5 +229,13 @@ mod tests {
         assert!(!is_newer("v1.2.0", "1.2.0"));
         assert!(!is_newer("v1.1.9", "1.2.0"));
         assert!(!is_newer("invalid", "1.2.0"));
+    }
+
+    #[test]
+    fn validates_github_asset_urls_strictly() {
+        assert!(is_trusted_github_asset_url("https://github.com/GreenDiary/Beats/releases/download/v1.2.1/Beats.exe"));
+        assert!(is_trusted_github_asset_url("https://objects.githubusercontent.com/some/asset"));
+        assert!(!is_trusted_github_asset_url("http://github.com/GreenDiary/Beats/releases/download/v1.2.1/Beats.exe"));
+        assert!(!is_trusted_github_asset_url("https://evil.example.com/Beats.exe"));
     }
 }

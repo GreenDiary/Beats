@@ -230,7 +230,7 @@ fn run_one_download(
     if !cookies.is_empty() && cookies != "none" {
         cmd.args(["--cookies-from-browser", cookies]);
     }
-    cmd.arg(&target)
+    cmd.arg("--").arg(&target)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
