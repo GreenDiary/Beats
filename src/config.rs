@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 pub const APP_NAME: &str = "Beats";
-pub const APP_VERSION: &str = "1.2.0";
+pub const APP_VERSION: &str = "1.3.0";
 pub const APP_TAGLINE: &str = "Pure black. Pure sound.";
 pub const APP_REPO: &str = "https://github.com/GreenDiary/Beats";
 pub const APP_ID: &str = "GreenDiary.Beats";
@@ -216,7 +216,11 @@ impl Settings {
         let tmp = path.with_extension("json.tmp");
         if let Ok(text) = serde_json::to_string_pretty(self) {
             if fs::write(&tmp, text).is_ok() {
-                let _ = fs::rename(&tmp, &path);
+                if fs::rename(&tmp, &path).is_err() {
+                    let _ = fs::remove_file(&tmp);
+                }
+            } else {
+                let _ = fs::remove_file(&tmp);
             }
         }
     }

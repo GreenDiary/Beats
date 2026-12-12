@@ -1,6 +1,6 @@
 # Beats — System Architecture & Technical Reference
 
-> **Version**: `1.2.0` · **Target**: `x86_64-pc-windows-msvc` (Windows 11) · **Language**: Rust (Edition 2021)  
+> **Version**: `1.3.0` · **Target**: `x86_64-pc-windows-msvc` (Windows 11) · **Language**: Rust (Edition 2021)  
 > For the user-facing overview, screenshots, and download links, see [README.md](README.md).
 
 ---
@@ -61,7 +61,7 @@ Beats is engineered as a **single-binary, native Windows 11 desktop music player
 
 ## 3. Module-by-Module Codebase Map
 
-The codebase comprises **24 Rust source files** organized into four domain packages plus top-level entry/coordinator modules:
+The codebase comprises **25 Rust source files** organized into four domain packages plus top-level entry/coordinator modules:
 
 ```text
 src/
@@ -84,7 +84,8 @@ src/
 │   └── downloader.rs        # 3-worker download queue, format conversion, metadata/cover embedding, track promotion
 ├── platform/
 │   ├── mod.rs               # Cross-platform re-export facade
-│   └── windows.rs           # Win32 native integration (DWM, WndProc, ITaskbarList3, SMTC, hotkeys, tray, RAM trim)
+│   ├── updater.rs           # Silent, panic-isolated GitHub Releases background auto-updater (atomic swap)
+│   └── windows.rs           # Win32 native integration (DWM, WndProc, ITaskbarList3, SMTC seeking, hotkeys, tray)
 └── ui/
     ├── mod.rs               # UI subsystem exports
     ├── style.rs             # Borderless tonal design tokens, custom vector controls, reactive 3-bar visualizer, icons
@@ -149,7 +150,7 @@ src/
   - `40ms` (25 fps): Playing on Now Playing with Signal Analyzer enabled, or during an active library scan.
   - `66ms` (~15 fps): Playing on other pages (drives the 3-bar audio-reactive visualizer and seek bar smoothly with minimal CPU).
   - `400ms` (2.5 fps): Paused/idle window.
-  - `500ms` (2 fps): Minimized window — also trims `ArtCache` down to the currently playing track and calls `trim_working_set()`. Every 45 seconds while running, unused OS pages are gently trimmed to keep steady-state RAM low.
+  - `500ms` (2 fps): Minimized window — also trims `ArtCache` down to the currently playing track and calls `trim_working_set()`. Working-set trimming runs only once on minimize (eliminating periodic `pagefile.sys` writes), slider settings are debounced (`600 ms`), and all temp files are deleted immediately on completion or error.
 
 ---
 
@@ -172,7 +173,7 @@ src/
 - **Release Profile (`Cargo.toml`)**: `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`, plus Windows manifest & icon embedding via `build.rs` (`winresource`).
 - **Unit Tests**: DSP soft-limiter ceiling verification, flat-EQ 0 dB unity response verification, and `.lrc` timestamp parsing tests (`cargo test --target x86_64-pc-windows-msvc`).
 - **GitHub Actions (`.github/workflows/build.yml`)**:
-  - **Branch pushes (`main`) / PRs**: Runs unit tests, builds the optimized MSVC release binary, and uploads a single **`Beats-1.2.0-portable-x64.exe`** artifact for fast testing.
+  - **Branch pushes (`main`) / PRs**: Runs unit tests, builds the optimized MSVC release binary, and uploads a single **`Beats-1.3.0-portable-x64.exe`** artifact for fast testing.
   - **Version tags (`v*`)**: Builds and attaches all three distribution packages to a GitHub Release:
     1. `Beats-<version>-portable-x64.exe` (single-file portable executable)
     2. `Beats-<version>-portable-x64.zip` (portable bundle with `README.md` and `LICENSE`)

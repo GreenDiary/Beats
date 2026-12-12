@@ -99,11 +99,16 @@ fn strip_prepended_id3v2_from_flac(path: &Path) -> Result<bool, String> {
     let flac_start = id3_end + rel;
 
     let tmp_path = path.with_extension("flac.beats_tmp");
-    {
+    let write_res: Result<(), String> = (|| {
         let mut out = fs::File::create(&tmp_path).map_err(|e| format!("temp create failed: {e}"))?;
         out.write_all(&raw[flac_start..])
             .map_err(|e| format!("temp write failed: {e}"))?;
         out.flush().map_err(|e| format!("temp flush failed: {e}"))?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
     }
     fs::rename(&tmp_path, path).map_err(|e| {
         let _ = fs::remove_file(&tmp_path);

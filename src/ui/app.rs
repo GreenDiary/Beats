@@ -165,7 +165,7 @@ pub struct BeatsApp {
     home_total_tracks: usize,
     home_starter_cards: Vec<HomeStarterCard>,
     home_recent_tracks: Vec<Track>,
-    last_ram_trim: Instant,
+    settings_dirty_at: Option<Instant>,
     cached_ytdlp: Option<String>,
     cached_ffmpeg: Option<String>,
     pub sort_order: String,
@@ -293,7 +293,7 @@ impl BeatsApp {
             home_total_tracks: 0,
             home_starter_cards: Vec::new(),
             home_recent_tracks: Vec::new(),
-            last_ram_trim: Instant::now().checked_sub(Duration::from_secs(42)).unwrap_or_else(Instant::now),
+            settings_dirty_at: None,
             cached_ytdlp: ytdlp_path(),
             cached_ffmpeg: ffmpeg_path(),
             sort_order: "artist".into(),
@@ -1348,7 +1348,7 @@ impl BeatsApp {
                                 self.settings.muted = false;
                                 self.player.engine.set_volume(vol);
                                 self.player.engine.set_muted(false);
-                                self.settings.save();
+                                self.settings_dirty_at = Some(Instant::now());
                             }
                             let mute_lbl = if self.settings.muted { "MUTE" } else { "VOL" };
                             if chip_button(ui, mute_lbl, self.settings.muted).clicked() {
@@ -2596,7 +2596,7 @@ impl BeatsApp {
         });
 
         if changed {
-            self.settings.save();
+            self.settings_dirty_at = Some(Instant::now());
             self.player.sync_settings(&self.settings);
         }
     }
@@ -2718,6 +2718,7 @@ impl eframe::App for BeatsApp {
         } else if self.smtc_cover_track_id.is_some() {
             self.smtc_cover_track_id = None;
             self.smtc_cover_url = None;
+            cleanup_smtc_covers();
         }
 
         let playing = self.player.engine.state == PlaybackState::Playing;
@@ -2763,10 +2764,12 @@ impl eframe::App for BeatsApp {
             self.was_minimized = false;
         }
 
-        // Periodically trim unused startup/OpenGL/cache pages so steady-state Windows RAM stays minimal (< 50 MB).
-        if self.last_ram_trim.elapsed() >= Duration::from_secs(45) {
-            self.last_ram_trim = Instant::now();
-            trim_working_set();
+        // Flush debounced slider settings writes once movement settles (prevents per-frame C: writes).
+        if let Some(dirty_at) = self.settings_dirty_at {
+            if dirty_at.elapsed() >= Duration::from_millis(600) {
+                self.settings_dirty_at = None;
+                self.settings.save();
+            }
         }
 
         // Update live 3-bar audio equalizer levels (non-blocking try_lock on audio ring).

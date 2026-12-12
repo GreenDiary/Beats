@@ -89,50 +89,53 @@ pub fn download_ffmpeg_binary() -> Result<String, String> {
         let tmp_dir = std::env::temp_dir().join("beats_ffmpeg_install");
         let _ = fs::remove_dir_all(&tmp_dir);
         fs::create_dir_all(&tmp_dir).map_err(|e| format!("temp dir failed: {e}"))?;
-        let zip_path = tmp_dir.join("ffmpeg-essentials.zip");
-        {
-            let mut file = fs::File::create(&zip_path).map_err(|e| format!("create zip failed: {e}"))?;
-            std::io::copy(&mut resp, &mut file).map_err(|e| format!("write zip failed: {e}"))?;
-        }
 
-        let extract_dir = tmp_dir.join("extracted");
-        let ps_cmd = format!(
-            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
-            zip_path.to_string_lossy().replace("'", "''"),
-            extract_dir.to_string_lossy().replace("'", "''"),
-        );
-        let out = Command::new("powershell")
-            .creation_flags(0x08000000)
-            .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|e| format!("extract failed: {e}"))?;
-        if !out.status.success() {
-            let _ = fs::remove_dir_all(&tmp_dir);
-            return Err("Failed to extract FFmpeg archive".into());
-        }
-
-        let target_bin = bin_dir();
-        let mut installed_ffmpeg: Option<std::path::PathBuf> = None;
-        for entry in walkdir::WalkDir::new(&extract_dir).into_iter().flatten() {
-            if !entry.file_type().is_file() {
-                continue;
+        let result: Result<String, String> = (|| {
+            let zip_path = tmp_dir.join("ffmpeg-essentials.zip");
+            {
+                let mut file = fs::File::create(&zip_path).map_err(|e| format!("create zip failed: {e}"))?;
+                std::io::copy(&mut resp, &mut file).map_err(|e| format!("write zip failed: {e}"))?;
             }
-            let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if fname == "ffmpeg.exe" || fname == "ffprobe.exe" {
-                let dst = target_bin.join(&fname);
-                fs::copy(entry.path(), &dst).map_err(|e| format!("copy {fname} failed: {e}"))?;
-                if fname == "ffmpeg.exe" {
-                    installed_ffmpeg = Some(dst);
+
+            let extract_dir = tmp_dir.join("extracted");
+            let ps_cmd = format!(
+                "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+                zip_path.to_string_lossy().replace("'", "''"),
+                extract_dir.to_string_lossy().replace("'", "''"),
+            );
+            let out = Command::new("powershell")
+                .creation_flags(0x08000000)
+                .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+                .map_err(|e| format!("extract failed: {e}"))?;
+            if !out.status.success() {
+                return Err("Failed to extract FFmpeg archive".into());
+            }
+
+            let target_bin = bin_dir();
+            let mut installed_ffmpeg: Option<std::path::PathBuf> = None;
+            for entry in walkdir::WalkDir::new(&extract_dir).into_iter().flatten() {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if fname == "ffmpeg.exe" || fname == "ffprobe.exe" {
+                    let dst = target_bin.join(&fname);
+                    fs::copy(entry.path(), &dst).map_err(|e| format!("copy {fname} failed: {e}"))?;
+                    if fname == "ffmpeg.exe" {
+                        installed_ffmpeg = Some(dst);
+                    }
                 }
             }
-        }
+            installed_ffmpeg
+                .map(|p| p.to_string_lossy().to_string())
+                .ok_or_else(|| "ffmpeg.exe was not found inside the downloaded archive".into())
+        })();
         let _ = fs::remove_dir_all(&tmp_dir);
-        installed_ffmpeg
-            .map(|p| p.to_string_lossy().to_string())
-            .ok_or_else(|| "ffmpeg.exe was not found inside the downloaded archive".into())
+        result
     }
 }
 
