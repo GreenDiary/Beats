@@ -8,7 +8,9 @@ pub const BG_BLACK: Color32 = Color32::from_rgb(0, 0, 0);
 pub const SURFACE_CARD: Color32 = Color32::from_rgb(0, 0, 0);
 pub const SURFACE_HOVER: Color32 = Color32::from_rgb(18, 18, 18);
 pub const SURFACE_ACTIVE: Color32 = Color32::from_rgb(24, 24, 24);
-pub const BORDER_HAIRLINE: Color32 = Color32::from_rgb(34, 34, 34);
+pub const BORDER_HAIRLINE: Color32 = Color32::from_rgb(64, 64, 64);
+/// Striking crisp white partition divider line separating primary UI regions.
+pub const DIVIDER_WHITE: Color32 = Color32::from_rgb(215, 215, 215);
 pub const TRACK_RAIL: Color32 = Color32::from_rgb(48, 48, 48);
 pub const ACCENT_WHITE: Color32 = Color32::from_rgb(255, 255, 255);
 pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(255, 255, 255);
@@ -17,6 +19,8 @@ pub const TEXT_MUTED: Color32 = Color32::from_rgb(92, 92, 92);
 /// Signature Beats red accent.
 pub const ACCENT_RED: Color32 = Color32::from_rgb(215, 25, 33);
 pub const ACCENT_RED_HOVER: Color32 = Color32::from_rgb(238, 38, 48);
+/// Success status accent (e.g. saved tags).
+pub const ACCENT_GREEN: Color32 = Color32::from_rgb(34, 197, 94);
 
 /// Load Windows system regional Unicode fallback font (Bengali, Hindi/Devanagari, Tamil, Telugu, etc.)
 /// while keeping RAM minimal by loading only the single best comprehensive Indic font present.
@@ -98,7 +102,7 @@ pub fn apply_amoled_style(ctx: &Context) {
 
     visuals.widgets.noninteractive.bg_fill = BG_BLACK;
     visuals.widgets.noninteractive.weak_bg_fill = BG_BLACK;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_HAIRLINE);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, DIVIDER_WHITE);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.noninteractive.rounding = Rounding::same(10.0);
 
@@ -137,15 +141,6 @@ pub fn apply_amoled_style(ctx: &Context) {
     style.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.0));
 
     ctx.set_style(style);
-}
-
-/// Pure-black AMOLED curved floating container frame with crisp 1px dark hairline border.
-pub fn panel_frame(margin_x: f32, margin_y: f32) -> egui::Frame {
-    egui::Frame::none()
-        .fill(BG_BLACK)
-        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-        .rounding(Rounding::same(16.0))
-        .inner_margin(egui::Margin::symmetric(margin_x, margin_y))
 }
 
 pub fn card_frame() -> egui::Frame {

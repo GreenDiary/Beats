@@ -29,7 +29,7 @@ mod imp {
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon as TrayIconImage, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
     use windows_sys::core::{GUID, HRESULT};
-    use windows_sys::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
     use windows_sys::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -42,13 +42,13 @@ mod imp {
     use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, ChangeWindowMessageFilterEx, CreateIcon, DestroyIcon, EnumWindows,
-        GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
-        IsWindowVisible, IsZoomed, LoadImageW, PostMessageW, RegisterWindowMessageW, SendMessageW,
-        SetForegroundWindow, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow,
+        GetWindowLongW, GetWindowPlacement, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
+        LoadImageW, PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow,
+        SetWindowLongPtrW, SetWindowLongW, SetWindowPlacement, SetWindowPos, ShowWindow,
         GWLP_WNDPROC, GWL_STYLE, HICON, HWND_TOP, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED,
-        MSGFLT_ALLOW, SWP_FRAMECHANGED, SWP_NOOWNERZORDER, SWP_NOZORDER, SWP_SHOWWINDOW,
-        SW_MAXIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE, WM_COMMAND, WM_SETICON, WNDPROC,
-        WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
+        MSGFLT_ALLOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SW_RESTORE,
+        WINDOWPLACEMENT, WM_CLOSE, WM_COMMAND, WM_SETICON, WNDPROC, WS_CAPTION, WS_MAXIMIZE,
+        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
     };
 
     #[link(name = "kernel32")]
@@ -154,16 +154,15 @@ mod imp {
     static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
     static SUBCLASSED_HWND: AtomicIsize = AtomicIsize::new(0);
     static NEEDS_TASKBAR_REATTACH: AtomicBool = AtomicBool::new(false);
-    static SAVED_WINDOW_RECT: OnceLock<Mutex<Option<RECT>>> = OnceLock::new();
+    static SAVED_WINDOW_PLACEMENT: OnceLock<Mutex<Option<WINDOWPLACEMENT>>> = OnceLock::new();
     static SAVED_WINDOW_STYLE: AtomicI32 = AtomicI32::new(0);
-    static SAVED_WAS_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 
     fn events_queue() -> &'static Mutex<Vec<PlatformEvent>> {
         SHARED_EVENTS.get_or_init(|| Mutex::new(Vec::new()))
     }
 
-    fn saved_rect_store() -> &'static Mutex<Option<RECT>> {
-        SAVED_WINDOW_RECT.get_or_init(|| Mutex::new(None))
+    fn saved_placement_store() -> &'static Mutex<Option<WINDOWPLACEMENT>> {
+        SAVED_WINDOW_PLACEMENT.get_or_init(|| Mutex::new(None))
     }
 
     /// Reliably locate Beats's own main visible top-level HWND by process ID.
@@ -591,24 +590,37 @@ mod imp {
         }
     }
 
-    /// True borderless edge-to-edge fullscreen stretching over the entire monitor & hiding Windows taskbar.
+    /// Zero-jitter, zero-flash borderless edge-to-edge fullscreen stretching over the entire monitor.
+    /// Freezes DWM transitions and redraws during the atomic style + placement swap so maximized windows
+    /// never shrink/expand for a frame before entering or exiting fullscreen.
     pub fn set_borderless_fullscreen(enable: bool) {
         let hwnd = find_main_hwnd();
         if hwnd.is_null() {
             return;
         }
+        const WM_SETREDRAW: u32 = 0x000B;
+        const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
+        const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+        const DWMWCP_DONOTROUND: i32 = 1;
+        const DWMWCP_ROUND: i32 = 2;
+
         unsafe {
+            let disable_anim: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                &disable_anim as *const i32 as *const c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+            SendMessageW(hwnd, WM_SETREDRAW, 0, 0);
+
             if enable {
-                let was_max = IsZoomed(hwnd) != 0;
-                SAVED_WAS_MAXIMIZED.store(was_max, Ordering::Relaxed);
-                if was_max {
-                    let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
-                }
-                let mut cur: RECT = std::mem::zeroed();
-                if GetWindowRect(hwnd, &mut cur) != 0 {
-                    if let Ok(mut saved) = saved_rect_store().lock() {
+                let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+                wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+                if GetWindowPlacement(hwnd, &mut wp) != 0 {
+                    if let Ok(mut saved) = saved_placement_store().lock() {
                         if saved.is_none() {
-                            *saved = Some(cur);
+                            *saved = Some(wp);
                         }
                     }
                 }
@@ -616,8 +628,16 @@ mod imp {
                 if SAVED_WINDOW_STYLE.load(Ordering::Relaxed) == 0 {
                     SAVED_WINDOW_STYLE.store(style, Ordering::Relaxed);
                 }
-                let strip = (WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX) as i32;
+                let strip = (WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_MAXIMIZE) as i32;
                 let _ = SetWindowLongW(hwnd, GWL_STYLE, style & !strip);
+
+                let corner = DWMWCP_DONOTROUND;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    &corner as *const i32 as *const c_void,
+                    std::mem::size_of::<i32>() as u32,
+                );
 
                 let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
                 let mut mi: MONITORINFO = std::mem::zeroed();
@@ -633,7 +653,7 @@ mod imp {
                         r.top,
                         r.right - r.left,
                         (r.bottom - r.top) + 1,
-                        SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
+                        SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
                     );
                 }
                 mark_taskbar_fullscreen(hwnd, true);
@@ -641,25 +661,30 @@ mod imp {
                 mark_taskbar_fullscreen(hwnd, false);
                 let orig_style = SAVED_WINDOW_STYLE.swap(0, Ordering::Relaxed);
                 if orig_style != 0 {
-                    let _ = SetWindowLongW(hwnd, GWL_STYLE, orig_style);
+                    let _ = SetWindowLongW(hwnd, GWL_STYLE, orig_style & !(WS_MAXIMIZE as i32));
                 }
-                if let Ok(mut saved) = saved_rect_store().lock() {
-                    if let Some(r) = saved.take() {
-                        let _ = SetWindowPos(
-                            hwnd,
-                            std::ptr::null_mut(),
-                            r.left,
-                            r.top,
-                            (r.right - r.left).max(960),
-                            (r.bottom - r.top).max(620),
-                            SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
-                        );
+                let corner = DWMWCP_ROUND;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    &corner as *const i32 as *const c_void,
+                    std::mem::size_of::<i32>() as u32,
+                );
+                if let Ok(mut saved) = saved_placement_store().lock() {
+                    if let Some(wp) = saved.take() {
+                        let _ = SetWindowPlacement(hwnd, &wp);
                     }
                 }
-                if SAVED_WAS_MAXIMIZED.swap(false, Ordering::Relaxed) {
-                    let _ = ShowWindow(hwnd, SW_MAXIMIZE);
-                }
             }
+
+            SendMessageW(hwnd, WM_SETREDRAW, 1, 0);
+            let enable_anim: i32 = 0;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                &enable_anim as *const i32 as *const c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
         }
     }
 
@@ -932,6 +957,7 @@ mod imp {
             _title: Option<&str>,
             _artist: Option<&str>,
             _album: Option<&str>,
+            _cover_url: Option<&str>,
             _duration_secs: Option<f64>,
         ) {
         }
@@ -945,3 +971,38 @@ pub use imp::{
     apply_dark_rounded_frame, restore_and_focus_window, set_app_id,
     set_borderless_fullscreen, trim_working_set, PlatformBridge,
 };
+
+/// Returns the current local clock hour (0..=23) for time-of-day greetings.
+pub fn local_hour() -> u32 {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetLocalTime(lp_system_time: *mut SystemTime);
+        }
+        unsafe {
+            let mut st: SystemTime = std::mem::zeroed();
+            GetLocalTime(&mut st);
+            st.hour as u32
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        ((secs / 3600) % 24) as u32
+    }
+}

@@ -689,6 +689,48 @@ impl Library {
         rows.filter_map(|r| r.ok()).collect()
     }
 
+    /// Returns playlists ordered by most recently played track inside each playlist (falling back to creation time),
+    /// paired with a sample track ID for rendering playlist cover artwork.
+    pub fn list_recent_playlists(&self, limit: usize) -> Vec<(Playlist, Option<i64>)> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            r#"
+            SELECT p.id, p.name, p.created, COALESCE(p.description,''), p.origin, p.link, p.thumb, p.synced,
+                   COUNT(pi.track_id) AS cnt,
+                   (SELECT pi2.track_id FROM playlist_items pi2 WHERE pi2.playlist_id = p.id ORDER BY pi2.pos ASC LIMIT 1) AS sample_tid,
+                   COALESCE(MAX(t.last_played), 0.0) AS recent_ts
+            FROM playlists p
+            LEFT JOIN playlist_items pi ON pi.playlist_id = p.id
+            LEFT JOIN tracks t ON t.id = pi.track_id
+            GROUP BY p.id
+            ORDER BY recent_ts DESC, p.created DESC
+            LIMIT ?1
+            "#,
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(params![limit as i64], |r| {
+            let pl = Playlist {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                created: r.get::<_, Option<f64>>(2)?.unwrap_or(0.0),
+                description: r.get(3)?,
+                origin: r.get(4)?,
+                link: r.get(5)?,
+                thumb: r.get(6)?,
+                synced: r.get(7)?,
+                count: r.get::<_, i64>(8)? as usize,
+            };
+            let sample_tid: Option<i64> = r.get(9)?;
+            Ok((pl, sample_tid))
+        }) else {
+            return Vec::new();
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
     pub fn create_playlist(
         &self,
         name: &str,

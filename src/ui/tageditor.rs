@@ -7,7 +7,7 @@ use crate::library::tags::{
 };
 use crate::ui::art::decode_square_thumb;
 use crate::ui::style::{
-    card_frame, pill_button, ACCENT_RED, ACCENT_WHITE, BG_BLACK, BORDER_HAIRLINE,
+    card_frame, pill_button, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE, BG_BLACK, BORDER_HAIRLINE,
     TEXT_SECONDARY,
 };
 use egui::{Context, TextureHandle, TextureOptions, ViewportBuilder, ViewportId};
@@ -42,6 +42,7 @@ pub struct TagEditorState {
     pub art_changed: bool,
     pub art_tex: Option<TextureHandle>,
     pub status: String,
+    pub status_is_error: bool,
     tx: Sender<AsyncMsg>,
     rx: Receiver<AsyncMsg>,
 }
@@ -71,6 +72,7 @@ impl TagEditorState {
             art_changed: false,
             art_tex: None,
             status: String::new(),
+            status_is_error: false,
             tx,
             rx,
         }
@@ -85,6 +87,7 @@ impl TagEditorState {
         self.art_changed = false;
         self.art_removed = false;
         self.status.clear();
+        self.status_is_error = false;
 
         let first = &self.tracks[0];
         let multi = self.tracks.len() > 1;
@@ -157,13 +160,21 @@ impl TagEditorState {
                     self.art_removed = false;
                     self.refresh_tex(ctx);
                     self.status = "Fetched artwork from iTunes".into();
+                    self.status_is_error = false;
                 }
-                AsyncMsg::Art(Err(e)) => self.status = format!("Artwork lookup failed: {e}"),
+                AsyncMsg::Art(Err(e)) => {
+                    self.status = format!("Artwork lookup failed: {e}");
+                    self.status_is_error = true;
+                }
                 AsyncMsg::Lyrics(Some(l)) => {
                     self.lyrics = l;
                     self.status = "Fetched lyrics from LRCLIB".into();
+                    self.status_is_error = false;
                 }
-                AsyncMsg::Lyrics(None) => self.status = "No lyrics found on LRCLIB".into(),
+                AsyncMsg::Lyrics(None) => {
+                    self.status = "No lyrics found on LRCLIB".into();
+                    self.status_is_error = true;
+                }
             }
         }
 
@@ -264,6 +275,7 @@ impl TagEditorState {
                                                     self.art_removed = false;
                                                     self.refresh_tex(vctx);
                                                     self.status = "Pasted artwork from clipboard".into();
+                                                    self.status_is_error = false;
                                                 }
                                             }
                                         }
@@ -279,6 +291,7 @@ impl TagEditorState {
                                                 self.art_removed = false;
                                                 self.refresh_tex(vctx);
                                                 self.status = "Loaded folder artwork".into();
+                                                self.status_is_error = false;
                                             }
                                         }
                                     }
@@ -293,6 +306,7 @@ impl TagEditorState {
                                     };
                                     let tx = self.tx.clone();
                                     self.status = "Searching iTunes…".into();
+                                    self.status_is_error = false;
                                     thread::spawn(move || {
                                         let _ = tx.send(AsyncMsg::Art(fetch_itunes_artwork(&a, &q)));
                                     });
@@ -378,6 +392,7 @@ impl TagEditorState {
                                         }
                                         modified = true;
                                         self.status = format!("Auto-numbered {total} tracks");
+                                        self.status_is_error = false;
                                     }
                                     if ui.small_button("Title Case").clicked() {
                                         self.title = to_title_case(&self.title);
@@ -399,6 +414,7 @@ impl TagEditorState {
                                         if let Some(first) = self.tracks.first().cloned() {
                                             let tx = self.tx.clone();
                                             self.status = "Fetching lyrics…".into();
+                                            self.status_is_error = false;
                                             thread::spawn(move || {
                                                 let _ = tx.send(AsyncMsg::Lyrics(lrclib_fetch(&first)));
                                             });
@@ -425,6 +441,7 @@ impl TagEditorState {
                                             }
                                         }
                                         self.status = format!("Renamed {count} file(s) — rescan folder to refresh");
+                                        self.status_is_error = false;
                                     }
                                 });
                             });
@@ -444,12 +461,15 @@ impl TagEditorState {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if !self.status.is_empty() {
-                            ui.label(egui::RichText::new(&self.status).small().color(ACCENT_RED));
+                            let status_col = if self.status_is_error { ACCENT_RED } else { ACCENT_GREEN };
+                            ui.label(egui::RichText::new(&self.status).small().color(status_col));
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if pill_button(ui, "Save Tags", true).clicked() {
                                 let multi = self.tracks.len() > 1;
                                 let mut saved = 0usize;
+                                let mut failed = 0usize;
+                                let mut last_err: Option<String> = None;
                                 for t in &self.tracks {
                                     if t.source != "local" {
                                         continue;
@@ -478,17 +498,35 @@ impl TagEditorState {
                                             None
                                         },
                                     };
-                                    if write_tags(Path::new(&t.path), &patch).is_ok() {
-                                        if !multi && !self.lyrics.trim().is_empty() {
-                                            let _ = save_lyrics(t, &self.lyrics, "lrc");
+                                    match write_tags(Path::new(&t.path), &patch) {
+                                        Ok(()) => {
+                                            if !multi && !self.lyrics.trim().is_empty() {
+                                                let _ = save_lyrics(t, &self.lyrics, "lrc");
+                                            }
+                                            let rescanned = read_tags(Path::new(&t.path), &t.folder);
+                                            let _ = lib.upsert_track(&rescanned);
+                                            saved += 1;
                                         }
-                                        let rescanned = read_tags(Path::new(&t.path), &t.folder);
-                                        let _ = lib.upsert_track(&rescanned);
-                                        saved += 1;
+                                        Err(e) => {
+                                            failed += 1;
+                                            last_err = Some(e);
+                                        }
                                     }
                                 }
-                                modified = true;
-                                self.status = format!("Saved {saved} track(s)");
+                                if saved > 0 {
+                                    modified = true;
+                                }
+                                if failed == 0 && saved > 0 {
+                                    self.status = format!("Saved {saved} track(s)");
+                                    self.status_is_error = false;
+                                } else if saved > 0 {
+                                    self.status = format!("Saved {saved} track(s), {failed} failed");
+                                    self.status_is_error = true;
+                                } else {
+                                    let reason = last_err.unwrap_or_else(|| "no editable local tracks".into());
+                                    self.status = format!("Failed to save tags: {reason}");
+                                    self.status_is_error = true;
+                                }
                             }
                             if pill_button(ui, "Close", false).clicked() {
                                 self.open = false;
