@@ -257,9 +257,11 @@ impl FfmpegPipeDecoder {
             if !self.headers.is_empty() {
                 let mut hdr = String::new();
                 for (k, v) in &self.headers {
-                    hdr.push_str(k);
+                    let ck = k.replace(['\r', '\n'], "");
+                    let cv = v.replace(['\r', '\n'], "");
+                    hdr.push_str(&ck);
                     hdr.push_str(": ");
-                    hdr.push_str(v);
+                    hdr.push_str(&cv);
                     hdr.push_str("\r\n");
                 }
                 cmd.args(["-headers", &hdr]);

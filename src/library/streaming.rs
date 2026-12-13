@@ -36,12 +36,76 @@ pub fn ytdlp_path() -> Option<String> {
 
 pub const YTDLP_OFFICIAL_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest";
 pub const FFMPEG_OFFICIAL_URL: &str = "https://ffmpeg.org/download.html#build-windows";
+pub const DENO_OFFICIAL_URL: &str = "https://deno.com/";
 
 pub fn ffmpeg_path() -> Option<String> {
     find_binary("ffmpeg")
 }
 
-/// Download the official Windows yt-dlp.exe binary into `%APPDATA%\Beats\bin\yt-dlp.exe`.
+/// Detect a supported JavaScript runtime for yt-dlp's YouTube EJS challenge solver.
+/// Returns `(ytdlp_runtime_name, resolved_binary_path)` in yt-dlp's priority order.
+pub fn js_runtime_path() -> Option<(&'static str, String)> {
+    for (rt, bin) in [
+        ("deno", "deno"),
+        ("node", "node"),
+        ("quickjs", "qjs"),
+        ("quickjs", "quickjs"),
+        ("bun", "bun"),
+    ] {
+        if let Some(path) = find_binary(bin) {
+            return Some((rt, path));
+        }
+    }
+    None
+}
+
+/// Format `--js-runtimes` value (`runtime:path`) if a JS runtime is installed.
+pub fn js_runtime_arg() -> Option<String> {
+    js_runtime_path().map(|(rt, path)| format!("{rt}:{path}"))
+}
+
+/// Extract the real actionable error line from yt-dlp stderr, ignoring non-fatal
+/// `Deprecated Feature:` and `WARNING:` lines that precede the actual `ERROR:`.
+pub fn extract_ytdlp_error(stderr: &str) -> String {
+    let mut best_error: Option<&str> = None;
+    let mut first_non_warning: Option<&str> = None;
+    let mut last_non_empty: Option<&str> = None;
+
+    for raw in stderr.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        last_non_empty = Some(line);
+        if let Some(rest) = line.strip_prefix("ERROR:").or_else(|| line.strip_prefix("error:")) {
+            best_error = Some(rest.trim());
+        } else if first_non_warning.is_none()
+            && !line.starts_with("WARNING:")
+            && !line.starts_with("Deprecated Feature:")
+            && !line.starts_with("Please remove them")
+            && !line.starts_with("See https://")
+        {
+            first_non_warning = Some(line);
+        }
+    }
+
+    let core = best_error
+        .or(first_non_warning)
+        .or(last_non_empty)
+        .unwrap_or("unknown");
+
+    let low = core.to_ascii_lowercase();
+    if low.contains("requested format is not available")
+        || low.contains("javascript runtime")
+        || low.contains("n challenge")
+    {
+        format!("{core} (install Deno or update yt-dlp in Settings → Streaming)")
+    } else {
+        core.to_string()
+    }
+}
+
+/// Download or atomically update the official yt-dlp binary into `%APPDATA%\Beats\bin\yt-dlp.exe`.
 pub fn download_ytdlp_binary() -> Result<String, String> {
     let url = if cfg!(windows) {
         "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
@@ -52,15 +116,100 @@ pub fn download_ytdlp_binary() -> Result<String, String> {
         .timeout(Duration::from_secs(120))
         .build()
         .map_err(|e| format!("http client error: {e}"))?;
-    let bytes = client
+    let resp = client
         .get(url)
         .send()
-        .map_err(|e| format!("download failed: {e}"))?
-        .bytes()
-        .map_err(|e| format!("read failed: {e}"))?;
+        .map_err(|e| format!("download failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("official server returned HTTP {}", resp.status()));
+    }
+    let bytes = resp.bytes().map_err(|e| format!("read failed: {e}"))?;
+    if bytes.len() < 1_000_000 {
+        return Err("downloaded yt-dlp binary appears incomplete".into());
+    }
     let dest = bin_dir().join(if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" });
-    fs::write(&dest, &bytes).map_err(|e| format!("write failed: {e}"))?;
+    let tmp = bin_dir().join(if cfg!(windows) { "yt-dlp.exe.tmp" } else { "yt-dlp.tmp" });
+    fs::write(&tmp, &bytes).map_err(|e| format!("write failed: {e}"))?;
+    if let Err(e) = fs::rename(&tmp, &dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("replace failed (close active streams and retry): {e}"));
+    }
     Ok(dest.to_string_lossy().to_string())
+}
+
+/// Download the official Windows Deno runtime (`deno.exe`) into `%APPDATA%\Beats\bin\`
+/// so yt-dlp can solve YouTube's EJS JavaScript challenges automatically.
+pub fn download_deno_binary() -> Result<String, String> {
+    #[cfg(not(windows))]
+    {
+        return Err("Automatic Deno download is available on Windows; install Deno from deno.com.".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let url = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip";
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(180))
+            .build()
+            .map_err(|e| format!("http client error: {e}"))?;
+        let mut resp = client
+            .get(url)
+            .send()
+            .map_err(|e| format!("download failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("official server returned HTTP {}", resp.status()));
+        }
+
+        let tmp_dir = std::env::temp_dir().join("beats_deno_install");
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).map_err(|e| format!("temp dir failed: {e}"))?;
+
+        let result: Result<String, String> = (|| {
+            let zip_path = tmp_dir.join("deno.zip");
+            {
+                let mut file = fs::File::create(&zip_path).map_err(|e| format!("create zip failed: {e}"))?;
+                std::io::copy(&mut resp, &mut file).map_err(|e| format!("write zip failed: {e}"))?;
+            }
+
+            let extract_dir = tmp_dir.join("extracted");
+            let ps_cmd = format!(
+                "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+                zip_path.to_string_lossy().replace("'", "''"),
+                extract_dir.to_string_lossy().replace("'", "''"),
+            );
+            let out = Command::new("powershell")
+                .creation_flags(0x08000000)
+                .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+                .map_err(|e| format!("extract failed: {e}"))?;
+            if !out.status.success() {
+                return Err("Failed to extract Deno archive".into());
+            }
+
+            let target_bin = bin_dir();
+            for entry in walkdir::WalkDir::new(&extract_dir).into_iter().flatten() {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                if entry.file_name().to_string_lossy().eq_ignore_ascii_case("deno.exe") {
+                    let dst = target_bin.join("deno.exe");
+                    let tmp_dst = target_bin.join("deno.exe.tmp");
+                    fs::copy(entry.path(), &tmp_dst).map_err(|e| format!("copy deno.exe failed: {e}"))?;
+                    if let Err(e) = fs::rename(&tmp_dst, &dst) {
+                        let _ = fs::remove_file(&tmp_dst);
+                        return Err(format!("install deno.exe failed: {e}"));
+                    }
+                    return Ok(dst.to_string_lossy().to_string());
+                }
+            }
+            Err("deno.exe was not found inside the downloaded archive".into())
+        })();
+        let _ = fs::remove_dir_all(&tmp_dir);
+        result
+    }
 }
 
 /// Download the official Windows FFmpeg essentials build (Gyan.dev, linked from ffmpeg.org)
@@ -150,7 +299,10 @@ fn run_ytdlp(args: &[String], cookies: &str) -> Result<String, String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
-    cmd.args(["--no-warnings", "--no-call-home"]);
+    cmd.arg("--no-warnings");
+    if let Some(rt) = js_runtime_arg() {
+        cmd.args(["--js-runtimes", &rt]);
+    }
     if !cookies.is_empty() && cookies != "none" {
         cmd.args(["--cookies-from-browser", cookies]);
     }
@@ -164,7 +316,7 @@ fn run_ytdlp(args: &[String], cookies: &str) -> Result<String, String> {
         .map_err(|e| format!("failed to run yt-dlp: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("yt-dlp error: {}", err.lines().next().unwrap_or("unknown")));
+        return Err(format!("yt-dlp error: {}", extract_ytdlp_error(&err)));
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
@@ -220,6 +372,61 @@ pub fn search_youtube(query: &str, limit: usize, cookies: &str) -> Result<Vec<St
     Ok(items)
 }
 
+fn collect_headers(primary: &Value, fallback: &Value) -> HashMap<String, String> {
+    let mut headers = HashMap::new();
+    let obj = primary["http_headers"]
+        .as_object()
+        .or_else(|| fallback["http_headers"].as_object());
+    if let Some(obj) = obj {
+        for (k, val) in obj {
+            if let Some(s) = val.as_str() {
+                headers.insert(k.clone(), s.to_string());
+            }
+        }
+    }
+    headers
+}
+
+/// Extract a direct playable audio URL + HTTP headers from yt-dlp JSON,
+/// handling top-level `url`, `requested_formats`, and `formats` arrays.
+pub fn extract_playable_url(entry: &Value) -> Option<(String, HashMap<String, String>)> {
+    if let Some(u) = entry["url"].as_str().filter(|s| !s.is_empty()) {
+        return Some((u.to_string(), collect_headers(entry, entry)));
+    }
+    if let Some(reqs) = entry["requested_formats"].as_array() {
+        if let Some(fmt) = reqs
+            .iter()
+            .find(|f| f["acodec"].as_str().unwrap_or("none") != "none" && f["url"].as_str().is_some_and(|s| !s.is_empty()))
+            .or_else(|| reqs.iter().find(|f| f["url"].as_str().is_some_and(|s| !s.is_empty())))
+        {
+            if let Some(u) = fmt["url"].as_str() {
+                return Some((u.to_string(), collect_headers(fmt, entry)));
+            }
+        }
+    }
+    if let Some(fmts) = entry["formats"].as_array() {
+        let best_audio = fmts
+            .iter()
+            .filter(|f| {
+                f["acodec"].as_str().unwrap_or("none") != "none"
+                    && f["url"].as_str().is_some_and(|s| s.starts_with("http"))
+            })
+            .max_by(|a, b| {
+                let a_only = a["vcodec"].as_str().unwrap_or("none") == "none";
+                let b_only = b["vcodec"].as_str().unwrap_or("none") == "none";
+                let a_br = a["abr"].as_f64().or_else(|| a["tbr"].as_f64()).unwrap_or(0.0);
+                let b_br = b["abr"].as_f64().or_else(|| b["tbr"].as_f64()).unwrap_or(0.0);
+                a_only.cmp(&b_only).then_with(|| a_br.total_cmp(&b_br))
+            });
+        if let Some(fmt) = best_audio {
+            if let Some(u) = fmt["url"].as_str() {
+                return Some((u.to_string(), collect_headers(fmt, entry)));
+            }
+        }
+    }
+    None
+}
+
 pub fn resolve_stream_url(
     source_kind: &str,
     url: Option<&str>,
@@ -232,36 +439,52 @@ pub fn resolve_stream_url(
     } else {
         url.unwrap_or_default().to_string()
     };
-    let stdout = run_ytdlp(
+
+    let primary = run_ytdlp(
         &[
             "-f".into(),
             "bestaudio/best".into(),
             "--dump-single-json".into(),
             "--no-playlist".into(),
             "--".into(),
-            target,
+            target.clone(),
         ],
         cookies,
-    )?;
+    );
+
+    let stdout = match primary {
+        Ok(s) => s,
+        Err(first_err) => {
+            // Resilient fallback for YouTube SABR / missing JS runtime / locked browser cookie DB:
+            // retry anonymously with mobile/VR player clients and broader audio-capable fallback format.
+            let fallback = run_ytdlp(
+                &[
+                    "--extractor-args".into(),
+                    "youtube:player_client=android_vr,android,ios,mweb".into(),
+                    "-f".into(),
+                    "bestaudio/best/18".into(),
+                    "--dump-single-json".into(),
+                    "--no-playlist".into(),
+                    "--".into(),
+                    target,
+                ],
+                "none",
+            );
+            match fallback {
+                Ok(s) => s,
+                Err(_) => return Err(first_err),
+            }
+        }
+    };
+
     let v: Value = serde_json::from_str(&stdout).map_err(|e| format!("resolve json: {e}"))?;
     let entry = if let Some(arr) = v["entries"].as_array() {
         arr.first().unwrap_or(&v)
     } else {
         &v
     };
-    let direct = entry["url"]
-        .as_str()
-        .ok_or_else(|| "no playable audio URL returned".to_string())?
-        .to_string();
-    let mut headers = HashMap::new();
-    if let Some(obj) = entry["http_headers"].as_object() {
-        for (k, val) in obj {
-            if let Some(s) = val.as_str() {
-                headers.insert(k.clone(), s.to_string());
-            }
-        }
-    }
-    Ok((direct, headers))
+    extract_playable_url(entry)
+        .ok_or_else(|| "no playable audio URL returned (try updating yt-dlp or installing Deno in Settings → Streaming)".to_string())
 }
 
 pub fn is_supported_link(text: &str) -> bool {
@@ -517,4 +740,31 @@ fn fetch_spotify_token(
         .as_str()
         .map(|s| s.to_string())
         .ok_or_else(|| "missing spotify token".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_real_ytdlp_error_past_deprecation_warnings() {
+        let stderr = "Deprecated Feature: The following options have been deprecated: --no-call-home\nPlease remove them from your command/configuration to avoid future errors.\nWARNING: [youtube] No supported JavaScript runtime could be found.\nERROR: [youtube] abc123: Requested format is not available. Use --list-formats for a list of available formats.\n";
+        let msg = extract_ytdlp_error(stderr);
+        assert!(msg.contains("Requested format is not available"));
+        assert!(msg.contains("install Deno"));
+        assert!(!msg.contains("--no-call-home"));
+    }
+
+    #[test]
+    fn extracts_url_from_requested_formats_when_top_level_missing() {
+        let v: Value = serde_json::json!({
+            "requested_formats": [
+                { "vcodec": "avc1", "acodec": "none", "url": "https://example.com/video" },
+                { "vcodec": "none", "acodec": "opus", "url": "https://example.com/audio", "http_headers": { "User-Agent": "Test" } }
+            ]
+        });
+        let (url, hdrs) = extract_playable_url(&v).expect("should find audio url");
+        assert_eq!(url, "https://example.com/audio");
+        assert_eq!(hdrs.get("User-Agent").map(String::as_str), Some("Test"));
+    }
 }

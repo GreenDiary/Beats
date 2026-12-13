@@ -1,4 +1,4 @@
-//! Beats v1.3.0 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
+//! Beats v1.3.1 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
 //! zero lines/borders, ambient cross-fade header glow, and vibrant #1ED760 green + #FFFFFF accents).
 use egui::{
     epaint::{Mesh, Vertex, WHITE_UV},
@@ -808,6 +808,68 @@ pub fn fullscreen_icon_button(ui: &mut Ui, is_fullscreen: bool, size: f32) -> Re
         p.line_segment([pos2(c.x + m, c.y + r), pos2(c.x + m, c.y + m)], st);
     }
     resp
+}
+
+/// Paint a crisp vector download icon: 270° circular arc with two dots in the
+/// upper-right quadrant and a centered downward arrow (zero font-glyph dependency).
+pub fn paint_download_icon(p: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
+    let sw = (radius * 0.22).clamp(1.25, 2.2);
+    let st = Stroke::new(sw, color);
+
+    // 270° arc from 3 o'clock (0 rad) clockwise around bottom & left to 12 o'clock (3π/2)
+    const STEPS: usize = 28;
+    let end_ang = std::f32::consts::FRAC_PI_2 * 3.0;
+    let mut pts = Vec::with_capacity(STEPS + 1);
+    for i in 0..=STEPS {
+        let a = end_ang * (i as f32 / STEPS as f32);
+        pts.push(pos2(center.x + radius * a.cos(), center.y + radius * a.sin()));
+    }
+    p.add(egui::Shape::line(pts, st));
+
+    // Two dots along the open upper-right quadrant (-60° and -30°)
+    let dot_r = (sw * 0.62).max(1.0);
+    for ang in [-std::f32::consts::FRAC_PI_3, -std::f32::consts::FRAC_PI_6] {
+        p.circle_filled(
+            pos2(center.x + radius * ang.cos(), center.y + radius * ang.sin()),
+            dot_r,
+            color,
+        );
+    }
+
+    // Centered downward arrow (shaft + 45° chevron)
+    let tip_y = center.y + radius * 0.40;
+    p.line_segment(
+        [pos2(center.x, center.y - radius * 0.44), pos2(center.x, tip_y - sw * 0.25)],
+        st,
+    );
+    p.add(egui::Shape::line(
+        vec![
+            pos2(center.x - radius * 0.34, center.y + radius * 0.06),
+            pos2(center.x, tip_y),
+            pos2(center.x + radius * 0.34, center.y + radius * 0.06),
+        ],
+        st,
+    ));
+}
+
+/// Borderless circular vector download button matching the Beats pill aesthetic.
+pub fn download_icon_button(ui: &mut Ui, size: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let (fill, fg) = if resp.hovered() {
+        (Color32::from_rgba_unmultiplied(255, 255, 255, 32), ACCENT_WHITE)
+    } else {
+        (SURFACE_PILL, TEXT_SECONDARY)
+    };
+    let p = ui.painter();
+    p.circle_filled(rect.center(), size * 0.5, fill);
+    paint_download_icon(p, rect.center(), size * 0.31, fg);
+    resp
+}
+
+/// Compact vector download icon for the top-bar active downloads indicator.
+pub fn paint_download_indicator(ui: &mut Ui, size: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    paint_download_icon(ui.painter(), rect.center(), size * 0.40, color);
 }
 
 pub fn fmt_time(sec: f64) -> String {

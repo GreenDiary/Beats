@@ -8,9 +8,9 @@ use crate::library::downloader::{DownloadEvent, DownloadStatus, Downloader};
 use crate::library::lyrics::{load_lyrics, BatchLyricsEvent, Lyrics, LyricsBatchRunner};
 use crate::library::scanner::{ScanEvent, Scanner};
 use crate::library::streaming::{
-    download_ffmpeg_binary, download_ytdlp_binary, fetch_link, ffmpeg_path, is_supported_link,
-    search_youtube, ytdlp_path, ImportedCollection, StreamItem, FFMPEG_OFFICIAL_URL,
-    YTDLP_OFFICIAL_URL,
+    download_deno_binary, download_ffmpeg_binary, download_ytdlp_binary, fetch_link, ffmpeg_path,
+    is_supported_link, js_runtime_path, search_youtube, ytdlp_path, ImportedCollection, StreamItem,
+    DENO_OFFICIAL_URL, FFMPEG_OFFICIAL_URL, YTDLP_OFFICIAL_URL,
 };
 use crate::platform::windows::{apply_dark_rounded_frame, is_window_maximized, local_hour, minimize_window, restore_and_focus_window, set_borderless_fullscreen, toggle_maximize_window, trim_working_set, PlatformBridge, PlatformEvent};
 use crate::player::{Player, SleepMode};
@@ -18,6 +18,7 @@ use crate::ui::art::{cleanup_smtc_covers, export_smtc_cover, ArtCache};
 use crate::ui::lyrics_search::LyricsSearchState;
 use crate::ui::style::{
     apply_amoled_style, beats_slider, beats_vslider, card_frame, chip_button, close_button,
+    download_icon_button, paint_download_indicator,
     fmt_time, fullscreen_icon_button, home_circle_button, install_system_fallback_fonts,
     nav_arrow_button, nothing_nav_button, paint_nothing_text, paint_panel_crossfade,
     paint_playing_bars, paint_search_icon, paint_status_dot, panel_frame, pill_button, play_pause_icon_button,
@@ -77,6 +78,7 @@ enum BgResult {
     PlaylistSynced(i64, Result<ImportedCollection, String>),
     YtDlpInstall(Result<String, String>),
     FfmpegInstall(Result<String, String>),
+    DenoInstall(Result<String, String>),
 }
 
 #[derive(Clone)]
@@ -168,6 +170,7 @@ pub struct BeatsApp {
     settings_dirty_at: Option<Instant>,
     cached_ytdlp: Option<String>,
     cached_ffmpeg: Option<String>,
+    cached_js_runtime: Option<(&'static str, String)>,
     pub sort_order: String,
     pub track_filter: String,
     pub global_search: String,
@@ -188,6 +191,7 @@ pub struct BeatsApp {
     pub stream_collection: Option<ImportedCollection>,
     ytdlp_downloading: bool,
     ffmpeg_downloading: bool,
+    deno_downloading: bool,
 
     // New playlist input
     pub new_playlist_open: bool,
@@ -296,6 +300,7 @@ impl BeatsApp {
             settings_dirty_at: None,
             cached_ytdlp: ytdlp_path(),
             cached_ffmpeg: ffmpeg_path(),
+            cached_js_runtime: js_runtime_path(),
             sort_order: "artist".into(),
             track_filter: String::new(),
             global_search: String::new(),
@@ -310,6 +315,7 @@ impl BeatsApp {
             stream_collection: None,
             ytdlp_downloading: false,
             ffmpeg_downloading: false,
+            deno_downloading: false,
             new_playlist_open: false,
             new_playlist_name: String::new(),
             output_devices: list_output_devices(),
@@ -437,6 +443,7 @@ impl BeatsApp {
             Page::Stream { .. } | Page::Settings(SettingsTab::Streaming) => {
                 self.cached_ytdlp = ytdlp_path();
                 self.cached_ffmpeg = ffmpeg_path();
+                self.cached_js_runtime = js_runtime_path();
             }
             Page::Songs => self.track_cache = self.lib.all_tracks(&self.sort_order),
             Page::Albums => {
@@ -637,6 +644,14 @@ impl BeatsApp {
                     match r {
                         Ok(path) => self.toast(format!("Installed FFmpeg at {path}")),
                         Err(e) => self.toast(format!("FFmpeg download failed: {e}")),
+                    }
+                }
+                BgResult::DenoInstall(r) => {
+                    self.deno_downloading = false;
+                    self.cached_js_runtime = js_runtime_path();
+                    match r {
+                        Ok(path) => self.toast(format!("Installed Deno JS runtime at {path}")),
+                        Err(e) => self.toast(format!("Deno download failed: {e}")),
                     }
                 }
             }
@@ -921,7 +936,8 @@ impl BeatsApp {
                         let dl_cnt = self.downloader.active_count();
                         if dl_cnt > 0 {
                             ui.add_space(8.0);
-                            ui.label(RichText::new(format!("↓ {dl_cnt}")).small().strong().color(ACCENT_GREEN));
+                            paint_download_indicator(ui, 14.0, ACCENT_GREEN);
+                            ui.label(RichText::new(format!("{dl_cnt}")).small().strong().color(ACCENT_GREEN));
                         }
                     });
                 });
@@ -2120,7 +2136,8 @@ impl BeatsApp {
         );
         let ytdlp_missing = self.cached_ytdlp.is_none();
         let ffmpeg_missing = self.cached_ffmpeg.is_none();
-        if ytdlp_missing || ffmpeg_missing {
+        let js_missing = self.cached_js_runtime.is_none();
+        if ytdlp_missing || ffmpeg_missing || js_missing {
             ui.add_space(8.0);
             card_frame().show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -2155,6 +2172,20 @@ impl BeatsApp {
                         }
                         if chip_button(ui, "FFmpeg Official Site", false).clicked() {
                             let _ = open::that(FFMPEG_OFFICIAL_URL);
+                        }
+                    }
+                    if js_missing {
+                        let lbl = if self.deno_downloading { "Downloading Deno…" } else { "Download Deno JS Runtime" };
+                        if pill_button(ui, lbl, !ytdlp_missing && !ffmpeg_missing).clicked() && !self.deno_downloading {
+                            self.deno_downloading = true;
+                            let tx = self.bg_tx.clone();
+                            self.toast("Downloading official Deno runtime for YouTube streaming…");
+                            thread::spawn(move || {
+                                let _ = tx.send(BgResult::DenoInstall(download_deno_binary()));
+                            });
+                        }
+                        if chip_button(ui, "Deno Official Site", false).clicked() {
+                            let _ = open::that(DENO_OFFICIAL_URL);
                         }
                     }
                 });
@@ -2233,7 +2264,7 @@ impl BeatsApp {
                         let ids = self.upsert_stream_items(std::slice::from_ref(item));
                         self.player.play_tracks(ids, 0, &self.settings);
                     }
-                    if chip_button(ui, "↓", false).on_hover_text("Download offline").clicked() {
+                    if download_icon_button(ui, 24.0).on_hover_text("Download offline").clicked() {
                         let ids = self.upsert_stream_items(std::slice::from_ref(item));
                         if let Some(&id) = ids.first() {
                             if let Some(t) = self.lib.get_track(id) {
@@ -2450,6 +2481,7 @@ impl BeatsApp {
                 card_frame().show(ui, |ui| {
                     let ytdlp_ok = self.cached_ytdlp.clone();
                     let ffmpeg_ok = self.cached_ffmpeg.clone();
+                    let js_ok = self.cached_js_runtime.clone();
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("yt-dlp:").monospace().color(TEXT_SECONDARY));
                         ui.label(
@@ -2469,6 +2501,16 @@ impl BeatsApp {
                             }
                             if chip_button(ui, "Official Source", false).clicked() {
                                 let _ = open::that(YTDLP_OFFICIAL_URL);
+                            }
+                        } else {
+                            let lbl = if self.ytdlp_downloading { "Updating…" } else { "Update yt-dlp" };
+                            if chip_button(ui, lbl, false).clicked() && !self.ytdlp_downloading {
+                                self.ytdlp_downloading = true;
+                                let tx = self.bg_tx.clone();
+                                self.toast("Updating yt-dlp.exe to latest release…");
+                                thread::spawn(move || {
+                                    let _ = tx.send(BgResult::YtDlpInstall(download_ytdlp_binary()));
+                                });
                             }
                         }
                     });
@@ -2496,8 +2538,35 @@ impl BeatsApp {
                         }
                     });
                     ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("js runtime:").monospace().color(TEXT_SECONDARY));
+                        let js_text = js_ok
+                            .as_ref()
+                            .map(|(rt, p)| format!("{rt} ({p})"))
+                            .unwrap_or_else(|| "Not installed (recommended for YouTube)".to_string());
+                        ui.label(
+                            RichText::new(js_text)
+                                .monospace()
+                                .color(if js_ok.is_some() { ACCENT_WHITE } else { ACCENT_RED }),
+                        );
+                        if js_ok.is_none() {
+                            let lbl = if self.deno_downloading { "Downloading…" } else { "Download Deno (Official)" };
+                            if pill_button(ui, lbl, true).clicked() && !self.deno_downloading {
+                                self.deno_downloading = true;
+                                let tx = self.bg_tx.clone();
+                                self.toast("Downloading official Deno runtime…");
+                                thread::spawn(move || {
+                                    let _ = tx.send(BgResult::DenoInstall(download_deno_binary()));
+                                });
+                            }
+                            if chip_button(ui, "Official Source", false).clicked() {
+                                let _ = open::that(DENO_OFFICIAL_URL);
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
                     ui.label(
-                        RichText::new("Note: Beats uses FFmpeg installed on your device (auto-detected from system PATH or the Beats folder) to convert streaming downloads (M4A/MP3/Opus/FLAC) and embed cover art & metadata tags. Local playback itself uses built-in Symphonia decoders and does not require FFmpeg.")
+                        RichText::new("Note: YouTube streaming uses yt-dlp + FFmpeg + a JS runtime (Deno, Node.js, QuickJS, or Bun — auto-detected from PATH or the Beats folder). Local playback uses built-in Symphonia decoders and requires no external tools.")
                             .small()
                             .color(TEXT_SECONDARY),
                     );
@@ -2573,7 +2642,7 @@ impl BeatsApp {
                             ("Space", "Play / Pause"),
                             ("Ctrl + ← / →", "Previous / Next track"),
                             ("← / →  (Shift)", "Seek ±5s (±30s)"),
-                            ("Ctrl + ↑ / ↓", "Volume up / down"),
+                            ("Ctrl + Up / Down", "Volume up / down"),
                             ("M", "Mute / Unmute"),
                             ("Ctrl + S / R", "Toggle Shuffle / Cycle Repeat"),
                             ("Ctrl + K", "Global Search"),

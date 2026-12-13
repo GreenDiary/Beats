@@ -2,7 +2,7 @@
 //! with automatic metadata/artwork tagging and stream-to-local library replacement.
 use crate::config::Settings;
 use crate::library::db::{Library, Track};
-use crate::library::streaming::{ffmpeg_path, ytdlp_path};
+use crate::library::streaming::{extract_ytdlp_error, ffmpeg_path, js_runtime_arg, ytdlp_path};
 use crate::library::tags::{read_tags, write_tags, TagPatch};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -205,41 +205,62 @@ fn run_one_download(
         t.url.clone().unwrap_or_default()
     };
 
-    let mut cmd = Command::new(bin);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    cmd.args([
-        "--no-warnings",
-        "--no-playlist",
-        "-f",
-        "bestaudio[ext=m4a]/bestaudio/best",
-        "-o",
-        &out_template.to_string_lossy(),
-        "--print",
-        "after_move:filepath",
-    ]);
-    if has_ffmpeg && format != "native" {
-        cmd.args(["-x", "--audio-format", format]);
-        if format == "mp3" {
-            cmd.args(["--audio-quality", "320K"]);
+    let run_cmd = |use_fallback_client: bool| -> Result<std::process::Output, String> {
+        let mut cmd = Command::new(&bin);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
         }
-    }
-    if !cookies.is_empty() && cookies != "none" {
-        cmd.args(["--cookies-from-browser", cookies]);
-    }
-    cmd.arg("--").arg(&target)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        cmd.args(["--no-warnings", "--no-playlist"]);
+        if let Some(rt) = js_runtime_arg() {
+            cmd.args(["--js-runtimes", &rt]);
+        }
+        if use_fallback_client {
+            cmd.args([
+                "--extractor-args",
+                "youtube:player_client=android_vr,android,ios,mweb",
+                "-f",
+                "bestaudio[ext=m4a]/bestaudio/best/18",
+            ]);
+        } else {
+            cmd.args(["-f", "bestaudio[ext=m4a]/bestaudio/best"]);
+        }
+        cmd.args([
+            "-o",
+            &out_template.to_string_lossy(),
+            "--print",
+            "after_move:filepath",
+        ]);
+        if has_ffmpeg && format != "native" {
+            cmd.args(["-x", "--audio-format", format]);
+            if format == "mp3" {
+                cmd.args(["--audio-quality", "320K"]);
+            }
+        }
+        if !use_fallback_client && !cookies.is_empty() && cookies != "none" {
+            cmd.args(["--cookies-from-browser", cookies]);
+        }
+        cmd.arg("--")
+            .arg(&target)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd.output().map_err(|e| format!("yt-dlp launch: {e}"))
+    };
 
-    let out = cmd.output().map_err(|e| format!("yt-dlp launch: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(err.lines().next().unwrap_or("download failed").to_string());
-    }
+    let first_out = run_cmd(false)?;
+    let out = if first_out.status.success() {
+        first_out
+    } else {
+        match run_cmd(true) {
+            Ok(fb) if fb.status.success() => fb,
+            _ => {
+                let err = String::from_utf8_lossy(&first_out.stderr);
+                return Err(extract_ytdlp_error(&err));
+            }
+        }
+    };
     let filepath = String::from_utf8_lossy(&out.stdout)
         .lines()
         .last()

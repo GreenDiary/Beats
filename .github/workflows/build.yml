@@ -42,7 +42,7 @@ jobs:
         shell: pwsh
         run: |
           $isTag = $env:GITHUB_REF -like 'refs/tags/v*'
-          $version = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $Matches[1] } else { "1.3.0" }
+          $version = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $Matches[1] } else { "1.3.1" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
 
           # 1. Single-file portable executable (always built)
