@@ -7,11 +7,11 @@ use crate::audio::wasapi_exclusive::WasapiExclusiveBackend;
 use cpal::traits::{DeviceTrait, HostTrait};
 use rodio::{OutputStream, OutputStreamHandle, Sink, Source};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const BLOCK_FRAMES: usize = 2048;
 const MAX_QUEUED_FRAMES: usize = 48000 / 2; // ~0.5s buffer
@@ -146,12 +146,14 @@ pub struct BeatsAudioSource {
     paused: Arc<AtomicBool>,
     volume_bits: Arc<AtomicU32>,
     muted: Arc<AtomicBool>,
+    consumer_ticks: Arc<AtomicU64>,
     fade_step: f32,
     pending_r: Option<f32>,
     tap_accum: Vec<[f32; 2]>,
 }
 
 impl BeatsAudioSource {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         buf: Arc<Mutex<SharedPlaybackBuf>>,
         analyzer: Arc<SharedAnalyzer>,
@@ -159,6 +161,7 @@ impl BeatsAudioSource {
         paused: Arc<AtomicBool>,
         volume_bits: Arc<AtomicU32>,
         muted: Arc<AtomicBool>,
+        consumer_ticks: Arc<AtomicU64>,
         fade_pause_ms: u32,
     ) -> Self {
         let fade_samples = ((sample_rate as f32) * (fade_pause_ms.max(10) as f32 / 1000.0)).max(1.0);
@@ -169,6 +172,7 @@ impl BeatsAudioSource {
             paused,
             volume_bits,
             muted,
+            consumer_ticks,
             fade_step: 1.0 / fade_samples,
             pending_r: None,
             tap_accum: Vec::with_capacity(256),
@@ -184,6 +188,7 @@ impl Iterator for BeatsAudioSource {
             return Some(r);
         }
 
+        self.consumer_ticks.fetch_add(1, Ordering::Relaxed);
         let is_paused = self.paused.load(Ordering::Relaxed);
         let vol = if self.muted.load(Ordering::Relaxed) {
             0.0
@@ -482,8 +487,13 @@ fn producer_loop(
     base_pos_bits: Arc<Mutex<f64>>,
     exclusive_active: Arc<AtomicBool>,
 ) {
+    let consumer_ticks = Arc::new(AtomicU64::new(0));
+    let exclusive_lost = Arc::new(AtomicBool::new(false));
     let mut shared_backend = RodioWasapiSharedBackend::new();
-    let mut excl_backend = WasapiExclusiveBackend::new();
+    let mut excl_backend = WasapiExclusiveBackend::new(Arc::clone(&exclusive_lost));
+    let mut last_tick: u64 = 0;
+    let mut last_tick_at = Instant::now();
+    let mut stream_opened_at = Instant::now();
 
     let make_source = |sr: u32| -> BeatsAudioSource {
         BeatsAudioSource::new(
@@ -493,6 +503,7 @@ fn producer_loop(
             Arc::clone(&paused),
             Arc::clone(&volume_bits),
             Arc::clone(&muted),
+            Arc::clone(&consumer_ticks),
             fade_pause_ms,
         )
     };
@@ -567,14 +578,22 @@ fn producer_loop(
                 EngineCmd::SetDevice(dev) => {
                     device_name = dev;
                     if stream_open && stream_sr > 0 {
-                        if let Err(e) = open_output(
+                        match open_output(
                             &mut shared_backend,
                             &mut excl_backend,
                             exclusive_mode,
                             device_name.as_deref(),
                             stream_sr,
                         ) {
-                            let _ = ev_tx.send(EngineEvent::Error(e));
+                            Ok(_) => {
+                                stream_opened_at = Instant::now();
+                                last_tick = consumer_ticks.load(Ordering::Relaxed);
+                                last_tick_at = Instant::now();
+                                exclusive_lost.store(false, Ordering::Relaxed);
+                            }
+                            Err(e) => {
+                                let _ = ev_tx.send(EngineEvent::Error(e));
+                            }
                         }
                     }
                 }
@@ -595,14 +614,23 @@ fn producer_loop(
                                 stream_sr,
                             ) {
                                 Ok(Some(fallback_reason)) if exclusive_mode => {
+                                    stream_opened_at = Instant::now();
+                                    last_tick = consumer_ticks.load(Ordering::Relaxed);
+                                    last_tick_at = Instant::now();
+                                    exclusive_lost.store(false, Ordering::Relaxed);
                                     let _ = ev_tx.send(EngineEvent::Error(format!(
                                         "{fallback_reason} — fell back to Shared Mode"
                                     )));
                                 }
+                                Ok(_) => {
+                                    stream_opened_at = Instant::now();
+                                    last_tick = consumer_ticks.load(Ordering::Relaxed);
+                                    last_tick_at = Instant::now();
+                                    exclusive_lost.store(false, Ordering::Relaxed);
+                                }
                                 Err(e) => {
                                     let _ = ev_tx.send(EngineEvent::Error(e));
                                 }
-                                _ => {}
                             }
                         } else if !exclusive_mode {
                             exclusive_active.store(false, Ordering::Relaxed);
@@ -697,6 +725,10 @@ fn producer_loop(
                                     continue;
                                 }
                                 stream_open = true;
+                                stream_opened_at = Instant::now();
+                                last_tick = consumer_ticks.load(Ordering::Relaxed);
+                                last_tick_at = Instant::now();
+                                exclusive_lost.store(false, Ordering::Relaxed);
                             }
                             if let Ok(mut bp) = base_pos_bits.lock() {
                                 *bp = start_sec.max(0.0);
@@ -734,6 +766,74 @@ fn producer_loop(
             excl_backend.stop_stream();
             exclusive_active.store(false, Ordering::Relaxed);
             break;
+        }
+
+        // Auto-reopen output stream when user resumes playback after a device disconnect
+        let is_paused_now = paused.load(Ordering::Relaxed);
+        if !is_paused_now && !stream_open && active_dec.is_some() && stream_sr > 0 {
+            match open_output(
+                &mut shared_backend,
+                &mut excl_backend,
+                exclusive_mode,
+                device_name.as_deref(),
+                stream_sr,
+            ) {
+                Ok(_) => {
+                    stream_open = true;
+                    stream_opened_at = Instant::now();
+                    last_tick = consumer_ticks.load(Ordering::Relaxed);
+                    last_tick_at = Instant::now();
+                    exclusive_lost.store(false, Ordering::Relaxed);
+                }
+                Err(e) => {
+                    paused.store(true, Ordering::Relaxed);
+                    let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Paused));
+                    let _ = ev_tx.send(EngineEvent::Error(e));
+                }
+            }
+        }
+
+        // Watchdog: detect disconnected headphones/DAC or stalled virtual endpoint
+        if stream_open {
+            let cur_tick = consumer_ticks.load(Ordering::Relaxed);
+            if cur_tick != last_tick {
+                last_tick = cur_tick;
+                last_tick_at = Instant::now();
+            } else if exclusive_lost.swap(false, Ordering::Relaxed)
+                || last_tick_at.elapsed() >= Duration::from_millis(700)
+            {
+                if exclusive_active.load(Ordering::Relaxed)
+                    && stream_opened_at.elapsed() < Duration::from_secs(3)
+                {
+                    // Exclusive endpoint accepted init but never pulled audio — fall back to Shared Mode
+                    if open_output(
+                        &mut shared_backend,
+                        &mut excl_backend,
+                        false,
+                        device_name.as_deref(),
+                        stream_sr,
+                    )
+                    .is_ok()
+                    {
+                        stream_opened_at = Instant::now();
+                        last_tick = consumer_ticks.load(Ordering::Relaxed);
+                        last_tick_at = Instant::now();
+                    }
+                } else {
+                    // Output device was unplugged / invalidated (e.g., wired earphones disconnected)
+                    shared_backend.stop_stream();
+                    excl_backend.stop_stream();
+                    stream_open = false;
+                    exclusive_active.store(false, Ordering::Relaxed);
+                    if !is_paused_now && active_dec.is_some() {
+                        paused.store(true, Ordering::Relaxed);
+                        let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Paused));
+                        let _ = ev_tx.send(EngineEvent::Error(
+                            "Audio output disconnected — playback paused".into(),
+                        ));
+                    }
+                }
+            }
         }
 
         // Check buffer headroom

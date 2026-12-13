@@ -796,6 +796,10 @@ impl BeatsApp {
                 "seek_m30" => self.player.seek_rel(-30.0),
                 "vol_up" => {
                     self.settings.volume = (self.settings.volume + 0.05).min(1.0);
+                    if self.settings.muted && self.settings.volume > 0.0 {
+                        self.settings.muted = false;
+                        self.player.engine.set_muted(false);
+                    }
                     self.player.engine.set_volume(self.settings.volume);
                     self.settings.save();
                 }

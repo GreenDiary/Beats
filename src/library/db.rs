@@ -210,7 +210,6 @@ impl Library {
         let _ = conn.execute_batch("PRAGMA journal_mode=WAL;
             PRAGMA cache_size=-512;
             PRAGMA mmap_size=0;
-            PRAGMA mmap_size=0;
             PRAGMA temp_store=MEMORY; PRAGMA synchronous=NORMAL;");
         conn.execute_batch(SCHEMA)
             .map_err(|e| format!("db schema failed: {e}"))?;

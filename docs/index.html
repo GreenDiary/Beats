@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Beats — Lightweight Native Rust Music Player for Windows 11</title>
-  <meta name="description" content="Beats is a fast, borderless, lossless-friendly desktop music player for Windows 11 built in Rust. Under 50 MB RAM, tiny app footprint, 10-band parametric EQ, EBU R128 analyzer, synced lyrics, and YouTube Music streaming." />
+  <meta name="description" content="Beats is a fast, borderless, bit-perfect desktop music player for Windows 11 built in Rust. ~20 MB packaged app, 55–60 MB active RAM (15–20 MB idle), WASAPI Exclusive Mode, 10-band parametric EQ, EBU R128 analyzer, synced lyrics, and YouTube Music streaming." />
   <meta name="theme-color" content="#000000" />
   <link rel="icon" type="image/png" href="beats.png" />
   <link rel="stylesheet" href="styles.css" />
@@ -38,17 +38,17 @@
         <div class="hero-content">
           <div class="version-pill">
             <span class="eq-bars" aria-hidden="true"><span></span><span></span><span></span></span>
-            <span>Native Rust · Windows 11 x64 · <span data-version>v1.4.0</span></span>
+            <span>Native Rust · Windows 11 x64 · <span data-version>v1.4.1</span></span>
           </div>
           <h1 class="hero-title">
             Studio-grade audio.<br />
-            <span class="accent">Under 50 MB of RAM.</span>
+            <span class="accent">15–20 MB idle. 55–60 MB active.</span>
           </h1>
           <p class="hero-sub">
-            Beats is a borderless, ultra-lightweight desktop music player built natively in Rust — combining Hi-Res lossless playback, real-time EBU R128 loudness metering, a 10-band parametric EQ, synced lyrics, and YouTube Music streaming in one tiny binary.
+            Beats is a borderless, ultra-lightweight desktop music player built natively in Rust — combining bit-perfect WASAPI Exclusive Mode, Hi-Res lossless &amp; DSD playback, real-time EBU R128 loudness metering, a 10-band parametric EQ, synced lyrics, and YouTube Music streaming in a compact ~20 MB app.
           </p>
           <div class="hero-cta">
-            <a id="hero-dl-btn" class="btn btn-primary" href="https://github.com/GreenDiary/Beats/releases/latest/download/Beats-1.4.0-setup-x64.exe">
+            <a id="hero-dl-btn" class="btn btn-primary" href="https://github.com/GreenDiary/Beats/releases/latest/download/Beats-1.4.1-setup-x64.exe">
               Download for Windows 11
             </a>
             <a class="btn btn-white" href="#download">Portable &amp; All Options</a>
@@ -81,14 +81,14 @@
       <div class="container">
         <div class="metrics-grid reveal">
           <div class="metric-card">
-            <div class="metric-value">&lt; 50 MB</div>
-            <div class="metric-label">Steady-State RAM</div>
-            <p class="metric-desc">No Chromium browser engine. Virtualized lists and a bounded 96-slot LRU artwork cache keep memory whisper-low.</p>
+            <div class="metric-value">55–60 MB</div>
+            <div class="metric-label">Active RAM · 15–20 MB Idle</div>
+            <p class="metric-desc">No Chromium browser engine. Virtualized lists, a bounded 96-slot LRU artwork cache, and automatic Windows working-set trimming drop idle RAM to 15–20 MB.</p>
           </div>
           <div class="metric-card">
-            <div class="metric-value" id="metric-size">~10 MB</div>
-            <div class="metric-label">Tiny Single-File Footprint</div>
-            <p class="metric-desc">Compiled with Rust LTO &amp; stripped symbols — full DSP, SQLite DB, tagger, and native Win11 UI in one lean executable.</p>
+            <div class="metric-value" id="metric-size">~20 MB</div>
+            <div class="metric-label">Compact Packaged Footprint</div>
+            <p class="metric-desc">Compiled with Rust LTO &amp; stripped symbols — full WASAPI Exclusive engine, DSP, SQLite DB, tagger, and native Win11 UI in one lean ~20 MB app.</p>
           </div>
           <div class="metric-card">
             <div class="metric-value">12+</div>
@@ -115,7 +115,7 @@
               Typical web-wrapped music players bundle an entire browser just to play audio, easily burning 350–600 MB of RAM and 150+ MB of disk space. Beats is written from scratch in native Rust and OpenGL so your music stays effortless even while gaming, coding, or multitasking.
             </p>
             <ul class="perf-bullets">
-              <li><span><strong>Always under 50 MB RAM:</strong> Bounded single-worker LIFO artwork decoding (<code>128×128</code> true-LRU cache) plus automatic Windows working-set trimming when idle or minimized.</span></li>
+              <li><span><strong>15–20 MB idle · 55–60 MB active RAM:</strong> Bounded single-worker LIFO artwork decoding (<code>128×128</code> true-LRU cache) plus automatic Windows working-set trimming when idle or minimized.</span></li>
               <li><span><strong>Zero-Spike Scrolling:</strong> Songs, Albums, Artists, and Queue use strict row virtualization — scroll thousands of tracks with flat CPU usage.</span></li>
               <li><span><strong>Adaptive Repaint Cadence:</strong> Drops to 2.5 fps when paused and 2 fps when minimized, waking smoothly only for active audio meters and visuals.</span></li>
               <li><span><strong>Zero-Allocation Visualizer:</strong> Live 3-bar playing indicators run directly on the audio ring buffer in 256 scalar operations with zero heap churn.</span></li>
@@ -125,10 +125,17 @@
           <div class="bar-group" aria-label="Resource footprint comparison">
             <div>
               <div class="bar-item-head">
-                <span>Beats (Native Rust · Playing)</span>
-                <span style="color: var(--accent-green);">&lt; 50 MB RAM</span>
+                <span>Beats (Native Rust · Idle)</span>
+                <span style="color: var(--accent-green);">15–20 MB RAM</span>
               </div>
-              <div class="bar-track"><div class="bar-fill beats" style="width: 11%;"></div></div>
+              <div class="bar-track"><div class="bar-fill beats" style="width: 5%;"></div></div>
+            </div>
+            <div>
+              <div class="bar-item-head">
+                <span>Beats (Native Rust · Playing)</span>
+                <span style="color: var(--accent-green);">55–60 MB RAM</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill beats" style="width: 14%;"></div></div>
             </div>
             <div>
               <div class="bar-item-head">
@@ -139,10 +146,10 @@
             </div>
             <div style="margin-top: 12px;">
               <div class="bar-item-head">
-                <span>Beats Portable Executable</span>
-                <span style="color: var(--accent-green);">~10 MB Disk</span>
+                <span>Beats Packaged App</span>
+                <span style="color: var(--accent-green);">~20 MB Disk</span>
               </div>
-              <div class="bar-track"><div class="bar-fill beats" style="width: 7%;"></div></div>
+              <div class="bar-track"><div class="bar-fill beats" style="width: 10%;"></div></div>
             </div>
             <div>
               <div class="bar-item-head">
@@ -166,6 +173,12 @@
         </div>
 
         <div class="features-grid">
+          <article class="feature-card reveal">
+            <span class="feature-badge">Bit-Perfect WASAPI</span>
+            <h3>WASAPI Exclusive Mode</h3>
+            <p>Bypasses the Windows Audio Mixer to send native 44.1–192 kHz+ Hi-Res &amp; DSD-to-PCM streams straight to your DAC with bit-perfect DSP bypass, Windows-to-Beats volume hierarchy, virtual mixer safety (FxSound/FxStudio), and automatic Shared Mode fallback.</p>
+          </article>
+
           <article class="feature-card reveal">
             <span class="feature-badge">Audio &amp; DSP</span>
             <h3>10-Band Parametric EQ &amp; Limiter</h3>
@@ -198,8 +211,8 @@
 
           <article class="feature-card reveal">
             <span class="feature-badge">Windows 11</span>
-            <h3>Native OS Integration</h3>
-            <p>True Win11 minimize/maximize/Aero Snap behavior, rounded DWM corners, taskbar hover controls (ITaskbarList3), Windows SMTC overlay, global media keys, system tray, and F11 fullscreen.</p>
+            <h3>Native OS Integration &amp; Auto-Updates</h3>
+            <p>True Win11 Aero Snap, rounded DWM corners, taskbar hover controls (ITaskbarList3), SMTC progress seeking, global media keys, system tray, zero-jitter F11 fullscreen, and silent atomic GitHub auto-updates.</p>
           </article>
 
           <article class="feature-card reveal">
@@ -212,12 +225,6 @@
             <span class="feature-badge">Streaming</span>
             <h3>YouTube Music &amp; Spotify Import</h3>
             <p>Search and stream YouTube Music or import YouTube &amp; Spotify playlists via yt-dlp, with a 3-worker offline download queue that auto-tags tracks and swaps streams to local files.</p>
-          </article>
-
-          <article class="feature-card reveal">
-            <span class="feature-badge">Always Current</span>
-            <h3>Silent Auto-Updates &amp; F11 Fullscreen</h3>
-            <p>Checks GitHub Releases silently in the background and swaps binaries atomically without interrupting playback, plus zero-jitter borderless Fullscreen (F11) and SMTC progress-bar seeking.</p>
           </article>
         </div>
       </div>
@@ -390,7 +397,7 @@
     <section class="section" id="download">
       <div class="container">
         <div class="section-head reveal">
-          <span class="eyebrow">Get Beats · <span data-version>v1.4.0</span></span>
+          <span class="eyebrow">Get Beats · <span data-version>v1.4.1</span></span>
           <h2 class="section-title">Choose the build that fits your setup.</h2>
           <p class="section-desc">Free, open-source (MIT), and built directly via GitHub Actions on Windows 11 x64 — zero telemetry, zero ads, zero background updaters.</p>
         </div>
@@ -400,11 +407,11 @@
             <div>
               <span class="feature-badge">Recommended</span>
               <h3>Windows Setup Installer</h3>
-              <div class="dl-file" id="dl-setup-name">Beats-1.4.0-setup-x64.exe</div>
+              <div class="dl-file" id="dl-setup-name">Beats-1.4.1-setup-x64.exe</div>
               <p>Best for everyday use. Installs Beats cleanly into Windows with Start Menu &amp; Desktop shortcuts and a standard Windows uninstaller.</p>
               <div class="dl-meta" id="dl-setup-size">Windows 11 x64 · Inno Setup Installer</div>
             </div>
-            <a id="dl-setup-btn" class="btn btn-primary" href="https://github.com/GreenDiary/Beats/releases/latest/download/Beats-1.4.0-setup-x64.exe">
+            <a id="dl-setup-btn" class="btn btn-primary" href="https://github.com/GreenDiary/Beats/releases/latest/download/Beats-1.4.1-setup-x64.exe">
               Download Installer
             </a>
           </div>
@@ -413,11 +420,11 @@
             <div>
               <span class="feature-badge">Zero Install</span>
               <h3>Single-File Portable EXE</h3>
-              <div class="dl-file" id="dl-portable-name">Beats-1.4.0-portable-x64.exe</div>
+              <div class="dl-file" id="dl-portable-name">Beats-1.4.1-portable-x64.exe</div>
               <p>Drop this single executable onto any folder or USB drive and double-click to launch immediately — no installation or admin rights needed.</p>
               <div class="dl-meta" id="dl-portable-size">Windows 11 x64 · Standalone Binary</div>
             </div>
-            <a id="dl-portable-btn" class="btn btn-white" href="https://github.com/GreenDiary/Beats/releases/latest/download/Beats-1.4.0-portable-x64.exe">
+            <a id="dl-portable-btn" class="btn btn-white" href="https://github.com/GreenDiary/Beats/releases/latest/download/Beats-1.4.1-portable-x64.exe">
               Download Portable EXE
             </a>
           </div>
@@ -426,11 +433,11 @@
             <div>
               <span class="feature-badge">Archive</span>
               <h3>Portable ZIP Bundle</h3>
-              <div class="dl-file" id="dl-zip-name">Beats-1.4.0-portable-x64.zip</div>
+              <div class="dl-file" id="dl-zip-name">Beats-1.4.1-portable-x64.zip</div>
               <p>Contains the portable Beats executable alongside offline documentation (README) and MIT license — ideal for archiving or sharing.</p>
               <div class="dl-meta" id="dl-zip-size">Windows 11 x64 · Compressed Bundle</div>
             </div>
-            <a id="dl-zip-btn" class="btn btn-ghost" href="https://github.com/GreenDiary/Beats/releases/latest/download/Beats-1.4.0-portable-x64.zip">
+            <a id="dl-zip-btn" class="btn btn-ghost" href="https://github.com/GreenDiary/Beats/releases/latest/download/Beats-1.4.1-portable-x64.zip">
               Download Portable ZIP
             </a>
           </div>
