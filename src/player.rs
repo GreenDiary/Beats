@@ -353,7 +353,9 @@ impl Player {
 
     pub fn set_sleep(&mut self, mode: SleepMode, s: &Settings) {
         self.sleep_mode = mode;
-        self.sleep_orig_vol = None;
+        if let Some(orig) = self.sleep_orig_vol.take() {
+            self.engine.set_volume(orig);
+        }
         match mode {
             SleepMode::Off => self.sleep_deadline = None,
             SleepMode::Minutes(m) => {

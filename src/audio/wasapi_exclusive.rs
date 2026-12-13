@@ -169,6 +169,7 @@ impl AudioBackend for WasapiExclusiveBackend {
                 use windows::Win32::Media::Audio::IAudioRenderClient;
                 use windows::Win32::System::Com::CLSCTX_ALL;
 
+                crate::platform::windows::elevate_audio_thread_priority(true);
                 let _ = wasapi::initialize_mta();
 
                 let setup = || -> Result<
@@ -411,7 +412,7 @@ impl AudioBackend for WasapiExclusiveBackend {
                     if frames_to_write == 0 {
                         continue;
                     }
-                    if last_vol_poll.elapsed() >= Duration::from_millis(60) {
+                    if last_vol_poll.elapsed() >= Duration::from_millis(120) {
                         sys_gain = read_system_gain(&endpoint_vol);
                         last_vol_poll = Instant::now();
                     }

@@ -203,7 +203,7 @@ impl Default for DspParams {
             mono: false,
             stereo_width: 1.0,
             balance: 0.0,
-            limiter: true,
+            limiter: false,
         }
     }
 }

@@ -2,7 +2,7 @@
 use crate::audio::analyzer::SpectrumAnalyzer;
 use crate::audio::dsp::{EQ_LABELS, EQ_PRESETS};
 use crate::audio::engine::{list_output_devices, PlaybackState};
-use crate::config::{Settings, APP_NAME, APP_REPO, APP_TAGLINE, APP_VERSION};
+use crate::config::{Settings, APP_NAME, APP_REPO, APP_VERSION};
 use crate::library::db::{AlbumSummary, ArtistSummary, GenreSummary, Library, Playlist, Track};
 use crate::library::downloader::{DownloadEvent, DownloadStatus, Downloader};
 use crate::library::lyrics::{load_lyrics, BatchLyricsEvent, Lyrics, LyricsBatchRunner};
@@ -709,7 +709,8 @@ impl BeatsApp {
                     if self.settings.volume > 0.0 && self.settings.muted {
                         self.settings.muted = false;
                     }
-                    self.player.engine.set_volume(if self.settings.muted { 0.0 } else { self.settings.volume });
+                    self.player.engine.set_muted(self.settings.muted);
+                    self.player.engine.set_volume(self.settings.volume);
                 }
                 PlatformEvent::ShowWindow => {
                     restore_and_focus_window();
@@ -1014,8 +1015,19 @@ impl BeatsApp {
                                         ui.painter().line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], Stroke::new(1.5, col));
                                         if clr_resp.clicked() {
                                             self.global_search.clear();
+                                            search_resp.surrender_focus();
+                                            if self.page == Page::Search {
+                                                let mut target = Page::Home;
+                                                while let Some(prev) = self.nav_back.pop() {
+                                                    if prev != Page::Search {
+                                                        target = prev;
+                                                        break;
+                                                    }
+                                                }
+                                                self.page = target;
+                                                self.track_filter.clear();
+                                            }
                                             self.refresh_page_data();
-                                            search_resp.request_focus();
                                         }
                                     }
                                     if self.focus_search {
@@ -2434,7 +2446,7 @@ impl BeatsApp {
                         changed = true;
                     }
                     ui.label(
-                        RichText::new("Bypasses the Windows mixer to send native sample rates directly to your DAC.\nDisables crossfade while active and falls back to Shared Mode if unsupported.")
+                        RichText::new("Bypasses the Windows mixer, DSP, EQ, and crossfade to send bit-perfect PCM at native sample rates to your DAC.\nSet Beats and Windows volume to 100% for unmodified output; falls back to Shared Mode if unsupported.")
                             .small()
                             .color(TEXT_MUTED),
                     );
@@ -2799,7 +2811,7 @@ impl BeatsApp {
                 }
                 ui.add_space(10.0);
                 ui.label(RichText::new(APP_NAME).size(26.0).strong().color(ACCENT_WHITE));
-                ui.label(RichText::new(format!("v{APP_VERSION} · {APP_TAGLINE}")).color(TEXT_SECONDARY));
+                ui.label(RichText::new(format!("v{APP_VERSION}")).color(TEXT_SECONDARY));
                 ui.add_space(10.0);
                 ui.label(
                     RichText::new(format!(
@@ -3002,7 +3014,9 @@ impl eframe::App for BeatsApp {
             if !self.was_minimized {
                 self.was_minimized = true;
                 self.art.trim_to(self.player.current.as_ref().map(|t| t.id));
-                trim_working_set();
+                if !playing {
+                    trim_working_set();
+                }
             }
             ctx.request_repaint_after(Duration::from_millis(500));
             return;

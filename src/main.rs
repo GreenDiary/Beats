@@ -9,7 +9,7 @@ mod ui;
 
 use crate::config::APP_NAME;
 use crate::platform::updater::{cleanup_previous_update, spawn_background_updater};
-use crate::platform::windows::set_app_id;
+use crate::platform::windows::{disable_power_throttling, set_app_id};
 use crate::ui::app::BeatsApp;
 use std::sync::Arc;
 
@@ -18,6 +18,7 @@ const LOGO_PNG: &[u8] = include_bytes!("../assets/beats.png");
 fn main() -> eframe::Result<()> {
     env_logger::init();
     set_app_id();
+    disable_power_throttling();
     cleanup_previous_update();
     spawn_background_updater();
 

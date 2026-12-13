@@ -195,7 +195,8 @@ fn row_to_track(r: &Row<'_>) -> rusqlite::Result<Track> {
 
 #[derive(Clone)]
 pub struct Library {
-    conn: Arc<Mutex<Connection>>,
+    write_conn: Arc<Mutex<Connection>>,
+    read_conn: Arc<Mutex<Connection>>,
 }
 
 impl Library {
@@ -205,20 +206,41 @@ impl Library {
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {
-        let conn = Connection::open(path).map_err(|e| format!("db open failed: {e}"))?;
-        let _ = conn.execute_batch("PRAGMA journal_mode=WAL;
-            PRAGMA cache_size=-512;
-            PRAGMA mmap_size=0;
-            PRAGMA temp_store=MEMORY; PRAGMA synchronous=NORMAL;");
-        conn.execute_batch(SCHEMA)
+        let write_conn = Connection::open(path).map_err(|e| format!("db open failed: {e}"))?;
+        let _ = write_conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA busy_timeout=5000;
+             PRAGMA cache_size=-512;
+             PRAGMA mmap_size=0;
+             PRAGMA temp_store=MEMORY;
+             PRAGMA synchronous=NORMAL;",
+        );
+        write_conn
+            .execute_batch(SCHEMA)
             .map_err(|e| format!("db schema failed: {e}"))?;
+        let write_arc = Arc::new(Mutex::new(write_conn));
+        // Dedicated WAL read-only connection so UI queries never block on background folder scans/writes
+        let read_arc = if path == Path::new(":memory:") {
+            Arc::clone(&write_arc)
+        } else {
+            let read_conn = Connection::open(path).map_err(|e| format!("db read open failed: {e}"))?;
+            let _ = read_conn.execute_batch(
+                "PRAGMA query_only=ON;
+                 PRAGMA busy_timeout=5000;
+                 PRAGMA cache_size=-512;
+                 PRAGMA mmap_size=0;
+                 PRAGMA temp_store=MEMORY;",
+            );
+            Arc::new(Mutex::new(read_conn))
+        };
         Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
+            write_conn: write_arc,
+            read_conn: read_arc,
         })
     }
 
     pub fn upsert_track(&self, t: &Track) -> Result<i64, String> {
-        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let conn = self.write_conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         let added = if t.added > 0.0 { t.added } else { now_ts() };
         conn.execute(
             r#"
@@ -307,7 +329,7 @@ impl Library {
     }
 
     pub fn get_track(&self, id: i64) -> Option<Track> {
-        let conn = self.conn.lock().ok()?;
+        let conn = self.read_conn.lock().ok()?;
         conn.query_row("SELECT * FROM tracks WHERE id = ?1", params![id], row_to_track)
             .optional()
             .ok()
@@ -315,7 +337,7 @@ impl Library {
     }
 
     pub fn get_track_by_path(&self, path: &str) -> Option<Track> {
-        let conn = self.conn.lock().ok()?;
+        let conn = self.read_conn.lock().ok()?;
         conn.query_row(
             "SELECT * FROM tracks WHERE path = ?1",
             params![path],
@@ -399,7 +421,7 @@ impl Library {
     }
 
     fn query_tracks<P: rusqlite::Params>(&self, sql: &str, params: P) -> Vec<Track> {
-        let Ok(conn) = self.conn.lock() else {
+        let Ok(conn) = self.read_conn.lock() else {
             return Vec::new();
         };
         let Ok(mut stmt) = conn.prepare(sql) else {
@@ -412,7 +434,7 @@ impl Library {
     }
 
     pub fn list_albums(&self) -> Vec<AlbumSummary> {
-        let Ok(conn) = self.conn.lock() else {
+        let Ok(conn) = self.read_conn.lock() else {
             return Vec::new();
         };
         let Ok(mut stmt) = conn.prepare(
@@ -445,7 +467,7 @@ impl Library {
     }
 
     pub fn list_artists(&self) -> Vec<ArtistSummary> {
-        let Ok(conn) = self.conn.lock() else {
+        let Ok(conn) = self.read_conn.lock() else {
             return Vec::new();
         };
         let Ok(mut stmt) = conn.prepare(
@@ -476,7 +498,7 @@ impl Library {
     }
 
     pub fn list_genres(&self) -> Vec<GenreSummary> {
-        let Ok(conn) = self.conn.lock() else {
+        let Ok(conn) = self.read_conn.lock() else {
             return Vec::new();
         };
         let Ok(mut stmt) = conn.prepare(
@@ -496,7 +518,7 @@ impl Library {
     }
 
     pub fn stats(&self) -> LibraryStats {
-        let Ok(conn) = self.conn.lock() else {
+        let Ok(conn) = self.read_conn.lock() else {
             return LibraryStats::default();
         };
         conn.query_row(
@@ -526,7 +548,7 @@ impl Library {
 
     // ── Folders
     pub fn list_folders(&self) -> Vec<(String, usize)> {
-        let Ok(conn) = self.conn.lock() else {
+        let Ok(conn) = self.read_conn.lock() else {
             return Vec::new();
         };
         let Ok(mut stmt) = conn.prepare(
@@ -543,7 +565,7 @@ impl Library {
     }
 
     pub fn add_folder(&self, path: &str) {
-        if let Ok(conn) = self.conn.lock() {
+        if let Ok(conn) = self.write_conn.lock() {
             let _ = conn.execute(
                 "INSERT OR IGNORE INTO folders(path, added) VALUES (?1, ?2)",
                 params![path, now_ts()],
@@ -552,7 +574,7 @@ impl Library {
     }
 
     pub fn remove_folder(&self, path: &str) {
-        if let Ok(conn) = self.conn.lock() {
+        if let Ok(conn) = self.write_conn.lock() {
             let _ = conn.execute("DELETE FROM folders WHERE path = ?1", params![path]);
             let _ = conn.execute(
                 "DELETE FROM tracks WHERE source = 'local' AND folder = ?1",
@@ -562,7 +584,7 @@ impl Library {
     }
 
     pub fn prune_missing_in_folder(&self, folder: &str, seen_paths: &std::collections::HashSet<String>) {
-        if let Ok(conn) = self.conn.lock() {
+        if let Ok(conn) = self.write_conn.lock() {
             let existing: Vec<(i64, String)> = conn
                 .prepare("SELECT id, path FROM tracks WHERE source='local' AND folder=?1")
                 .and_then(|mut s| {
@@ -581,7 +603,7 @@ impl Library {
 
     pub fn folder_mtimes(&self, folder: &str) -> std::collections::HashMap<String, f64> {
         let mut map = std::collections::HashMap::new();
-        if let Ok(conn) = self.conn.lock() {
+        if let Ok(conn) = self.read_conn.lock() {
             if let Ok(mut stmt) =
                 conn.prepare("SELECT path, mtime FROM tracks WHERE source='local' AND folder=?1")
             {
@@ -599,7 +621,7 @@ impl Library {
 
     // ── Playback stats & analysis
     pub fn touch_last_played(&self, track_id: i64) {
-        if let Ok(conn) = self.conn.lock() {
+        if let Ok(conn) = self.write_conn.lock() {
             let ts = now_ts();
             let _ = conn.execute(
                 "UPDATE tracks SET last_played = ?2 WHERE id = ?1",
@@ -609,7 +631,7 @@ impl Library {
     }
 
     pub fn record_play(&self, track_id: i64) {
-        if let Ok(conn) = self.conn.lock() {
+        if let Ok(conn) = self.write_conn.lock() {
             let ts = now_ts();
             let _ = conn.execute(
                 "UPDATE tracks SET play_count = play_count + 1, last_played = ?2 WHERE id = ?1",
@@ -623,7 +645,7 @@ impl Library {
     }
 
     pub fn record_skip(&self, track_id: i64) {
-        if let Ok(conn) = self.conn.lock() {
+        if let Ok(conn) = self.write_conn.lock() {
             let _ = conn.execute(
                 "UPDATE tracks SET skip_count = skip_count + 1 WHERE id = ?1",
                 params![track_id],
@@ -632,7 +654,7 @@ impl Library {
     }
 
     pub fn set_favorite(&self, track_id: i64, fav: bool) {
-        if let Ok(conn) = self.conn.lock() {
+        if let Ok(conn) = self.write_conn.lock() {
             let _ = conn.execute(
                 "UPDATE tracks SET favorite = ?2 WHERE id = ?1",
                 params![track_id, if fav { 1 } else { 0 }],
@@ -641,7 +663,7 @@ impl Library {
     }
 
     pub fn save_analysis(&self, track_id: i64, lufs: Option<f64>, peak: Option<f64>, dr: Option<f64>) {
-        if let Ok(conn) = self.conn.lock() {
+        if let Ok(conn) = self.write_conn.lock() {
             let _ = conn.execute(
                 "UPDATE tracks SET lufs = COALESCE(?2, lufs), peak = COALESCE(?3, peak), dr = COALESCE(?4, dr) WHERE id = ?1",
                 params![track_id, lufs, peak, dr],
@@ -650,7 +672,7 @@ impl Library {
     }
 
     pub fn reset_stats(&self) {
-        if let Ok(conn) = self.conn.lock() {
+        if let Ok(conn) = self.write_conn.lock() {
             let _ = conn.execute(
                 "UPDATE tracks SET play_count = 0, skip_count = 0, last_played = NULL",
                 [],
@@ -661,7 +683,7 @@ impl Library {
 
     // ── Playlists
     pub fn list_playlists(&self) -> Vec<Playlist> {
-        let Ok(conn) = self.conn.lock() else {
+        let Ok(conn) = self.read_conn.lock() else {
             return Vec::new();
         };
         let Ok(mut stmt) = conn.prepare(
@@ -695,7 +717,7 @@ impl Library {
     /// Returns playlists ordered by most recently played track inside each playlist (falling back to creation time),
     /// paired with a sample track ID for rendering playlist cover artwork.
     pub fn list_recent_playlists(&self, limit: usize) -> Vec<(Playlist, Option<i64>)> {
-        let Ok(conn) = self.conn.lock() else {
+        let Ok(conn) = self.read_conn.lock() else {
             return Vec::new();
         };
         let Ok(mut stmt) = conn.prepare(
@@ -741,7 +763,7 @@ impl Library {
         link: Option<&str>,
         thumb: Option<&str>,
     ) -> Result<i64, String> {
-        let conn = self.conn.lock().map_err(|_| "db lock".to_string())?;
+        let conn = self.write_conn.lock().map_err(|_| "db lock".to_string())?;
         let ts = now_ts();
         conn.execute(
             "INSERT INTO playlists(name, created, origin, link, thumb, synced) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -753,7 +775,7 @@ impl Library {
 
 
     pub fn delete_playlist(&self, id: i64) {
-        if let Ok(conn) = self.conn.lock() {
+        if let Ok(conn) = self.write_conn.lock() {
             let _ = conn.execute("DELETE FROM playlist_items WHERE playlist_id = ?1", params![id]);
             let _ = conn.execute("DELETE FROM playlists WHERE id = ?1", params![id]);
         }
@@ -772,7 +794,7 @@ impl Library {
     }
 
     pub fn add_to_playlist(&self, pid: i64, track_ids: &[i64]) {
-        if let Ok(conn) = self.conn.lock() {
+        if let Ok(conn) = self.write_conn.lock() {
             let mut pos: i64 = conn
                 .query_row(
                     "SELECT COALESCE(MAX(pos), -1) + 1 FROM playlist_items WHERE playlist_id = ?1",
@@ -791,7 +813,7 @@ impl Library {
     }
 
     pub fn replace_playlist_items(&self, pid: i64, track_ids: &[i64]) {
-        if let Ok(conn) = self.conn.lock() {
+        if let Ok(conn) = self.write_conn.lock() {
             let _ = conn.execute("DELETE FROM playlist_items WHERE playlist_id = ?1", params![pid]);
             for (pos, &tid) in track_ids.iter().enumerate() {
                 let _ = conn.execute(
@@ -809,7 +831,7 @@ impl Library {
     /// Replace a streamed track ID with its newly downloaded local track ID across all playlists,
     /// preserving play counts and favorite state.
     pub fn replace_stream_with_local(&self, stream_track_id: i64, local_track_id: i64) {
-        if let Ok(conn) = self.conn.lock() {
+        if let Ok(conn) = self.write_conn.lock() {
             if let Ok((plays, fav)) = conn.query_row(
                 "SELECT play_count, favorite FROM tracks WHERE id = ?1",
                 params![stream_track_id],

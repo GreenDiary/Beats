@@ -5,8 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 pub const APP_NAME: &str = "Beats";
-pub const APP_VERSION: &str = "1.4.3";
-pub const APP_TAGLINE: &str = "Pure black. Pure sound.";
+pub const APP_VERSION: &str = "1.4.4";
 pub const APP_REPO: &str = "https://github.com/GreenDiary/Beats";
 pub const APP_ID: &str = "GreenDiary.Beats";
 
@@ -153,7 +152,7 @@ impl Default for Settings {
             leveling: "off".into(),
             leveling_target: -14.0,
             leveling_preamp: 0.0,
-            limiter: true,
+            limiter: false,
             mono: false,
             swap_channels: false,
             balance: 0.0,

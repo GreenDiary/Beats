@@ -65,6 +65,21 @@ mod imp {
             dwminimumworkingsetsize: usize,
             dwmaximumworkingsetsize: usize,
         ) -> BOOL;
+        fn GetCurrentThread() -> HANDLE;
+        fn SetThreadPriority(hthread: HANDLE, npriority: i32) -> BOOL;
+        fn SetProcessInformation(
+            hprocess: HANDLE,
+            processinformationclass: u32,
+            processinformation: *const c_void,
+            processinformationsize: u32,
+        ) -> BOOL;
+    }
+
+    #[repr(C)]
+    struct ProcessPowerThrottlingState {
+        version: u32,
+        control_mask: u32,
+        state_mask: u32,
     }
 
     #[link(name = "comctl32")]
@@ -837,10 +852,42 @@ mod imp {
         }
     }
 
-    /// Ask Windows to trim unused working-set pages when idle/minimized to keep RAM minimal.
+    /// Ask Windows to trim unused working-set pages when idle/minimized (paused) to keep RAM minimal.
     pub fn trim_working_set() {
         unsafe {
             let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        }
+    }
+
+    /// Prevent Windows 11 EcoQoS / background power throttling and timer coalescing
+    /// from starving audio decoding and render threads while Beats is minimized.
+    pub fn disable_power_throttling() {
+        const PROCESS_POWER_THROTTLING_CLASS: u32 = 4;
+        const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
+        const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x1;
+        const PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION: u32 = 0x4;
+        let state = ProcessPowerThrottlingState {
+            version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            control_mask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+                | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+            state_mask: 0,
+        };
+        unsafe {
+            let _ = SetProcessInformation(
+                GetCurrentProcess(),
+                PROCESS_POWER_THROTTLING_CLASS,
+                (&state as *const ProcessPowerThrottlingState).cast::<c_void>(),
+                std::mem::size_of::<ProcessPowerThrottlingState>() as u32,
+            );
+        }
+    }
+
+    /// Elevate audio thread priority so decoding and WASAPI rendering never glitch under load.
+    pub fn elevate_audio_thread_priority(realtime_render: bool) {
+        // THREAD_PRIORITY_HIGHEST = 2, THREAD_PRIORITY_ABOVE_NORMAL = 1
+        let prio = if realtime_render { 2 } else { 1 };
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), prio);
         }
     }
 
@@ -1120,6 +1167,8 @@ mod imp {
     pub fn set_borderless_fullscreen(_enable: bool) {}
     pub fn restore_and_focus_window() {}
     pub fn trim_working_set() {}
+    pub fn disable_power_throttling() {}
+    pub fn elevate_audio_thread_priority(_realtime_render: bool) {}
     pub fn minimize_window() {}
     pub fn toggle_maximize_window() {}
     pub fn is_window_maximized() -> bool { false }
@@ -1147,9 +1196,9 @@ mod imp {
 }
 
 pub use imp::{
-    apply_dark_rounded_frame, is_window_maximized, minimize_window, restore_and_focus_window,
-    set_app_id, set_borderless_fullscreen, toggle_maximize_window, trim_working_set,
-    PlatformBridge,
+    apply_dark_rounded_frame, disable_power_throttling, elevate_audio_thread_priority,
+    is_window_maximized, minimize_window, restore_and_focus_window, set_app_id,
+    set_borderless_fullscreen, toggle_maximize_window, trim_working_set, PlatformBridge,
 };
 
 /// Returns the current local clock hour (0..=23) for time-of-day greetings.

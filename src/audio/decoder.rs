@@ -141,9 +141,54 @@ impl SymphoniaDecoder {
                     let samples = sb.samples();
                     self.pending.clear();
                     self.pending_pos = 0;
+                    const SQRT_HALF: f32 = 0.707_106_78;
                     for chunk in samples.chunks(ch) {
-                        let l = chunk[0];
-                        let r = if ch >= 2 { chunk[1] } else { l };
+                        let (l, r) = match chunk.len() {
+                            0 => continue,
+                            1 => (chunk[0], chunk[0]),
+                            2 => (chunk[0], chunk[1]),
+                            3 => {
+                                // L, R, C
+                                const INV: f32 = 1.0 / (1.0 + SQRT_HALF);
+                                let c = chunk[2] * SQRT_HALF;
+                                ((chunk[0] + c) * INV, (chunk[1] + c) * INV)
+                            }
+                            4 => {
+                                // FL, FR, BL, BR
+                                const INV: f32 = 1.0 / (1.0 + SQRT_HALF);
+                                (
+                                    (chunk[0] + chunk[2] * SQRT_HALF) * INV,
+                                    (chunk[1] + chunk[3] * SQRT_HALF) * INV,
+                                )
+                            }
+                            5 => {
+                                // FL, FR, FC, BL, BR
+                                const INV: f32 = 1.0 / (1.0 + SQRT_HALF + SQRT_HALF);
+                                let c = chunk[2] * SQRT_HALF;
+                                (
+                                    (chunk[0] + c + chunk[3] * SQRT_HALF) * INV,
+                                    (chunk[1] + c + chunk[4] * SQRT_HALF) * INV,
+                                )
+                            }
+                            6 | 7 => {
+                                // 5.1: FL, FR, FC, LFE, BL, BR
+                                const INV: f32 = 1.0 / (1.0 + SQRT_HALF + SQRT_HALF);
+                                let c = chunk[2] * SQRT_HALF;
+                                (
+                                    (chunk[0] + c + chunk[4] * SQRT_HALF) * INV,
+                                    (chunk[1] + c + chunk[5] * SQRT_HALF) * INV,
+                                )
+                            }
+                            _ => {
+                                // 7.1+: FL, FR, FC, LFE, BL, BR, SL, SR
+                                const INV: f32 = 1.0 / (1.0 + SQRT_HALF * 3.0);
+                                let c = chunk[2] * SQRT_HALF;
+                                (
+                                    (chunk[0] + c + (chunk[4] + chunk[6]) * SQRT_HALF) * INV,
+                                    (chunk[1] + c + (chunk[5] + chunk[7]) * SQRT_HALF) * INV,
+                                )
+                            }
+                        };
                         self.pending.push([l, r]);
                     }
                     if !self.pending.is_empty() {

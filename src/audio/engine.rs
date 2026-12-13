@@ -6,8 +6,9 @@ use crate::audio::dsp::{DspChain, DspParams, LinearResampler};
 use crate::audio::wasapi_exclusive::WasapiExclusiveBackend;
 use cpal::traits::{DeviceTrait, HostTrait};
 use rodio::{OutputStream, OutputStreamHandle, Sink, Source};
-use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::cell::UnsafeCell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -15,7 +16,10 @@ use std::time::{Duration, Instant};
 
 const BLOCK_FRAMES: usize = 2048;
 const AUDIO_CHUNK_FRAMES: usize = 512;
-const INITIAL_BUF_CAPACITY: usize = 48000 * 2;
+/// Power-of-two lock-free SPSC ring capacity: 262,144 stereo frames = 2.0 MB fixed RAM
+/// (~5.9s at 44.1 kHz, ~5.5s at 48 kHz, ~2.7s at 96 kHz, ~1.36s at 192 kHz).
+const RING_CAP: usize = 262_144;
+const RING_MASK: usize = RING_CAP - 1;
 
 #[derive(Debug, Clone)]
 pub struct TrackSource {
@@ -132,15 +136,116 @@ pub fn list_output_devices() -> Vec<String> {
     names
 }
 
-struct SharedPlaybackBuf {
-    queue: VecDeque<[f32; 2]>,
+/// Lock-free, wait-free single-producer single-consumer (SPSC) stereo audio ring buffer.
+/// Producer (`beats-audio` thread) only writes `tail` and `drop_until`/`flush_gen`.
+/// Consumer (real-time audio callback) only writes `head`.
+/// Zero mutexes and zero heap allocations on the real-time audio callback thread.
+pub(crate) struct SpscAudioRing {
+    buf: Box<[UnsafeCell<[f32; 2]>]>,
+    head: AtomicUsize,
+    tail: AtomicUsize,
+    drop_until: AtomicUsize,
+    flush_gen: AtomicU64,
 }
 
-/// Custom `rodio::Source<Item = f32>` pulling DSP-processed stereo frames in 512-frame batches
-/// to minimize mutex contention on the real-time audio callback thread.
+// SAFETY: Single producer writes strictly into `[tail .. head + RING_CAP)` and publishes with
+// Release ordering. Single consumer reads strictly from `[head .. tail)` after Acquire ordering
+// and advances `head` with Release ordering. Disjoint slots are never mutably aliased.
+unsafe impl Sync for SpscAudioRing {}
+unsafe impl Send for SpscAudioRing {}
+
+impl SpscAudioRing {
+    fn new() -> Self {
+        let mut v = Vec::with_capacity(RING_CAP);
+        for _ in 0..RING_CAP {
+            v.push(UnsafeCell::new([0.0_f32, 0.0_f32]));
+        }
+        Self {
+            buf: v.into_boxed_slice(),
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+            drop_until: AtomicUsize::new(0),
+            flush_gen: AtomicU64::new(0),
+        }
+    }
+
+    /// Approximate number of unplayed frames queued (called from producer thread).
+    #[inline]
+    fn len(&self) -> usize {
+        let tail = self.tail.load(Ordering::Relaxed);
+        let head = self.head.load(Ordering::Acquire);
+        let du = self.drop_until.load(Ordering::Acquire);
+        let eff_head = if du.wrapping_sub(head) <= RING_CAP && tail.wrapping_sub(du) <= RING_CAP {
+            du
+        } else {
+            head
+        };
+        tail.wrapping_sub(eff_head).min(RING_CAP)
+    }
+
+    /// Lock-free flush request (called from producer on Stop/Seek/Load).
+    #[inline]
+    fn request_flush(&self) {
+        let tail = self.tail.load(Ordering::Relaxed);
+        self.drop_until.store(tail, Ordering::Release);
+        self.flush_gen.fetch_add(1, Ordering::Release);
+    }
+
+    /// Push stereo frames into the ring (producer thread only). Returns number of frames pushed.
+    #[inline]
+    fn push_slice(&self, frames: &[[f32; 2]]) -> usize {
+        let tail = self.tail.load(Ordering::Relaxed);
+        let head = self.head.load(Ordering::Acquire);
+        let used = tail.wrapping_sub(head);
+        let free = RING_CAP.saturating_sub(used);
+        let n = frames.len().min(free);
+        for (i, &frame) in frames.iter().take(n).enumerate() {
+            // SAFETY: Slot is within `[tail .. head + RING_CAP)` owned exclusively by producer.
+            unsafe {
+                *self.buf[tail.wrapping_add(i) & RING_MASK].get() = frame;
+            }
+        }
+        if n > 0 {
+            self.tail.store(tail.wrapping_add(n), Ordering::Release);
+        }
+        n
+    }
+
+    /// Pop up to `max_frames` stereo frames into `dst` (consumer audio callback only).
+    #[inline]
+    fn pop_into(&self, dst: &mut Vec<[f32; 2]>, max_frames: usize, local_gen: &mut u64) {
+        let mut head = self.head.load(Ordering::Relaxed);
+        let cur_gen = self.flush_gen.load(Ordering::Acquire);
+        if cur_gen != *local_gen {
+            let target = self.drop_until.load(Ordering::Acquire);
+            let tail = self.tail.load(Ordering::Acquire);
+            if target.wrapping_sub(head) <= RING_CAP && tail.wrapping_sub(target) <= RING_CAP {
+                head = target;
+                self.head.store(head, Ordering::Release);
+            }
+            dst.clear();
+            *local_gen = cur_gen;
+        }
+        let tail = self.tail.load(Ordering::Acquire);
+        let avail = tail.wrapping_sub(head);
+        let take = avail.min(max_frames);
+        if take == 0 {
+            return;
+        }
+        for i in 0..take {
+            // SAFETY: Producer published `[head .. tail)` with Release ordering and will not
+            // overwrite these slots until `head` is advanced below with Release ordering.
+            let f = unsafe { *self.buf[head.wrapping_add(i) & RING_MASK].get() };
+            dst.push(f);
+        }
+        self.head.store(head.wrapping_add(take), Ordering::Release);
+    }
+}
+
+/// Custom `rodio::Source<Item = f32>` pulling stereo frames from the lock-free SPSC ring
+/// in 512-frame batches with zero mutexes on the real-time audio callback thread.
 pub struct BeatsAudioSource {
-    buf: Arc<Mutex<SharedPlaybackBuf>>,
-    buf_gen: Arc<AtomicU64>,
+    ring: Arc<SpscAudioRing>,
     played_frames: Arc<AtomicU64>,
     analyzer: Arc<SharedAnalyzer>,
     sample_rate: u32,
@@ -160,8 +265,7 @@ pub struct BeatsAudioSource {
 impl BeatsAudioSource {
     #[allow(clippy::too_many_arguments)]
     fn new(
-        buf: Arc<Mutex<SharedPlaybackBuf>>,
-        buf_gen: Arc<AtomicU64>,
+        ring: Arc<SpscAudioRing>,
         played_frames: Arc<AtomicU64>,
         analyzer: Arc<SharedAnalyzer>,
         sample_rate: u32,
@@ -172,10 +276,10 @@ impl BeatsAudioSource {
         fade_pause_ms: u32,
     ) -> Self {
         let fade_samples = ((sample_rate as f32) * (fade_pause_ms.max(10) as f32 / 1000.0)).max(1.0);
-        let initial_gen = buf_gen.load(Ordering::Acquire);
+        // Start one behind current flush_gen so any pending flush is applied immediately on first pop
+        let initial_gen = ring.flush_gen.load(Ordering::Acquire).wrapping_sub(1);
         Self {
-            buf,
-            buf_gen,
+            ring,
             played_frames,
             analyzer,
             sample_rate,
@@ -195,21 +299,11 @@ impl BeatsAudioSource {
 
     #[inline]
     fn pop_frame(&mut self) -> Option<[f32; 2]> {
-        let cur_gen = self.buf_gen.load(Ordering::Acquire);
-        if cur_gen != self.local_gen {
+        let cur_gen = self.ring.flush_gen.load(Ordering::Acquire);
+        if cur_gen != self.local_gen || self.local_pos >= self.local_buf.len() {
             self.local_buf.clear();
             self.local_pos = 0;
-            self.local_gen = cur_gen;
-        }
-        if self.local_pos >= self.local_buf.len() {
-            self.local_buf.clear();
-            self.local_pos = 0;
-            if let Ok(mut guard) = self.buf.lock() {
-                let take = guard.queue.len().min(AUDIO_CHUNK_FRAMES);
-                if take > 0 {
-                    self.local_buf.extend(guard.queue.drain(..take));
-                }
-            }
+            self.ring.pop_into(&mut self.local_buf, AUDIO_CHUNK_FRAMES, &mut self.local_gen);
         }
         if self.local_pos < self.local_buf.len() {
             let f = self.local_buf[self.local_pos];
@@ -340,10 +434,7 @@ impl AudioEngine {
         let paused = Arc::new(AtomicBool::new(true));
         let volume_bits = Arc::new(AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()));
         let muted_flag = Arc::new(AtomicBool::new(muted));
-        let playback_buf = Arc::new(Mutex::new(SharedPlaybackBuf {
-            queue: VecDeque::with_capacity(INITIAL_BUF_CAPACITY),
-        }));
-        let buf_gen = Arc::new(AtomicU64::new(0));
+        let ring = Arc::new(SpscAudioRing::new());
         let played_frames = Arc::new(AtomicU64::new(0));
         let current_sr = Arc::new(AtomicU32::new(48000));
         let base_pos_bits = Arc::new(Mutex::new(0.0_f64));
@@ -353,8 +444,7 @@ impl AudioEngine {
         let paused_t = Arc::clone(&paused);
         let vol_t = Arc::clone(&volume_bits);
         let muted_t = Arc::clone(&muted_flag);
-        let buf_t = Arc::clone(&playback_buf);
-        let gen_t = Arc::clone(&buf_gen);
+        let ring_t = Arc::clone(&ring);
         let played_t = Arc::clone(&played_frames);
         let sr_t = Arc::clone(&current_sr);
         let base_pos_t = Arc::clone(&base_pos_bits);
@@ -377,8 +467,7 @@ impl AudioEngine {
                     paused_t,
                     vol_t,
                     muted_t,
-                    buf_t,
-                    gen_t,
+                    ring_t,
                     played_t,
                     sr_t,
                     base_pos_t,
@@ -521,13 +610,13 @@ fn producer_loop(
     paused: Arc<AtomicBool>,
     volume_bits: Arc<AtomicU32>,
     muted: Arc<AtomicBool>,
-    playback_buf: Arc<Mutex<SharedPlaybackBuf>>,
-    buf_gen: Arc<AtomicU64>,
+    ring: Arc<SpscAudioRing>,
     played_frames: Arc<AtomicU64>,
     current_sr: Arc<AtomicU32>,
     base_pos_bits: Arc<Mutex<f64>>,
     exclusive_active: Arc<AtomicBool>,
 ) {
+    crate::platform::windows::elevate_audio_thread_priority(false);
     let consumer_ticks = Arc::new(AtomicU64::new(0));
     let exclusive_lost = Arc::new(AtomicBool::new(false));
     let mut shared_backend = RodioWasapiSharedBackend::new();
@@ -538,8 +627,7 @@ fn producer_loop(
 
     let make_source = |sr: u32| -> BeatsAudioSource {
         BeatsAudioSource::new(
-            Arc::clone(&playback_buf),
-            Arc::clone(&buf_gen),
+            Arc::clone(&ring),
             Arc::clone(&played_frames),
             Arc::clone(&analyzer),
             sr,
@@ -691,10 +779,7 @@ fn producer_loop(
                     xf_total = 0;
                     xf_pos = 0;
                     paused.store(true, Ordering::Relaxed);
-                    if let Ok(mut g) = playback_buf.lock() {
-                        g.queue.clear();
-                    }
-                    buf_gen.fetch_add(1, Ordering::Release);
+                    ring.request_flush();
                     played_frames.store(0, Ordering::Relaxed);
                     if let Ok(mut bp) = base_pos_bits.lock() {
                         *bp = 0.0;
@@ -707,10 +792,7 @@ fn producer_loop(
                 EngineCmd::Seek(sec) => {
                     if let Some(ref mut dec) = active_dec {
                         if let Ok(()) = dec.seek(sec) {
-                            if let Ok(mut g) = playback_buf.lock() {
-                                g.queue.clear();
-                            }
-                            buf_gen.fetch_add(1, Ordering::Release);
+                            ring.request_flush();
                             played_frames.store(0, Ordering::Relaxed);
                             if let Ok(mut bp) = base_pos_bits.lock() {
                                 *bp = sec.max(0.0);
@@ -744,10 +826,7 @@ fn producer_loop(
                     preload_failed_for = None;
                     xf_total = 0;
                     xf_pos = 0;
-                    if let Ok(mut g) = playback_buf.lock() {
-                        g.queue.clear();
-                    }
-                    buf_gen.fetch_add(1, Ordering::Release);
+                    ring.request_flush();
                     played_frames.store(0, Ordering::Relaxed);
                     match open_src(&src, start_sec) {
                         Ok(dec) => {
@@ -882,11 +961,11 @@ fn producer_loop(
             }
         }
 
-        // Check sample-rate-scaled buffer headroom (~1.5s at any sample rate)
-        let max_queued = (stream_sr as usize).max(48_000) * 3 / 2;
-        let queued = playback_buf.lock().map(|g| g.queue.len()).unwrap_or(0);
+        // Sample-rate-scaled buffer headroom (~2.0s ahead, leaving slack in the 262k lock-free ring)
+        let max_queued = ((stream_sr as usize).max(48_000) * 2).min(RING_CAP - BLOCK_FRAMES * 4);
+        let queued = ring.len();
         if active_dec.is_none() || queued >= max_queued {
-            thread::sleep(Duration::from_millis(4));
+            thread::sleep(Duration::from_millis(3));
             continue;
         }
 
@@ -984,7 +1063,7 @@ fn producer_loop(
         if frames.is_empty() {
             // If there is no gapless/crossfade next track queued, wait for remaining buffer to finish playing
             if next_dec.is_none() && !(gapless && (preloaded_next.is_some() || next_src_hint.is_some())) {
-                let rem = playback_buf.lock().map(|g| g.queue.len()).unwrap_or(0);
+                let rem = ring.len();
                 if rem > 0 {
                     thread::sleep(Duration::from_millis(12));
                     continue;
@@ -1003,7 +1082,7 @@ fn producer_loop(
                 // Crossfade handoff: preserve active resampler & exact elapsed position in incoming track
                 if let Some((nd, ns, resamp)) = next_dec.take() {
                     let fmt = nd.format();
-                    let queued_now = playback_buf.lock().map(|g| g.queue.len()).unwrap_or(0);
+                    let queued_now = ring.len();
                     let elapsed_sec =
                         xf_pos.saturating_sub(queued_now) as f64 / stream_sr.max(1) as f64;
                     active_dec = Some(nd);
@@ -1058,43 +1137,96 @@ fn producer_loop(
             continue;
         }
 
-        // Apply leveling gain
-        if (gain - 1.0).abs() > 0.001 {
-            for f in &mut frames {
-                f[0] *= gain;
-                f[1] *= gain;
+        // True bit-perfect bypass: when WASAPI Exclusive Mode is active, skip software
+        // loudness leveling, crossfade, EQ, stereo tools, and soft limiter so PCM reaches
+        // the DAC untouched (unmodified when Beats and Windows volume are at 100%).
+        let bit_perfect = exclusive_active.load(Ordering::Relaxed);
+
+        if !bit_perfect {
+            // Apply leveling gain
+            if (gain - 1.0).abs() > 0.001 {
+                for f in &mut frames {
+                    f[0] *= gain;
+                    f[1] *= gain;
+                }
+            }
+
+            // Mix crossfade if active (exact output-frame pulling eliminates silence gaps and skips)
+            if let Some((ref mut nd, ref ns, ref mut resamp)) = next_dec {
+                let next_frames = if let Some(rs) = resamp.as_mut() {
+                    rs.pull_frames(frames.len(), |n| nd.read_frames(n))
+                } else {
+                    nd.read_frames(frames.len())
+                };
+                let ng = ns.gain_linear;
+                for (i, f) in frames.iter_mut().enumerate() {
+                    let t = ((xf_pos + i) as f32 / xf_total.max(1) as f32).clamp(0.0, 1.0);
+                    let out_g = (1.0 - t).sqrt();
+                    let in_g = t.sqrt();
+                    let nf = next_frames.get(i).copied().unwrap_or([0.0, 0.0]);
+                    f[0] = f[0] * out_g + nf[0] * ng * in_g;
+                    f[1] = f[1] * out_g + nf[1] * ng * in_g;
+                }
+                xf_pos += frames.len();
             }
         }
 
-        // Mix crossfade if active (exact output-frame pulling eliminates silence gaps and skips)
-        if let Some((ref mut nd, ref ns, ref mut resamp)) = next_dec {
-            let next_frames = if let Some(rs) = resamp.as_mut() {
-                rs.pull_frames(frames.len(), |n| nd.read_frames(n))
-            } else {
-                nd.read_frames(frames.len())
-            };
-            let ng = ns.gain_linear;
-            for (i, f) in frames.iter_mut().enumerate() {
-                let t = ((xf_pos + i) as f32 / xf_total.max(1) as f32).clamp(0.0, 1.0);
-                let out_g = (1.0 - t).sqrt();
-                let in_g = t.sqrt();
-                let nf = next_frames.get(i).copied().unwrap_or([0.0, 0.0]);
-                f[0] = f[0] * out_g + nf[0] * ng * in_g;
-                f[1] = f[1] * out_g + nf[1] * ng * in_g;
-            }
-            xf_pos += frames.len();
-        }
-
-        // Feed loudness meter (pre-DSP or post-gain)
+        // Feed loudness meter (read-only analysis; never modifies PCM frames)
         if let Ok(mut l) = analyzer.loudness.lock() {
             l.push(&frames);
         }
 
-        // Apply 10-band EQ + stereo tools + soft limiter
-        dsp.process(&mut frames, stream_sr);
-
-        if let Ok(mut g) = playback_buf.lock() {
-            g.queue.extend(frames);
+        if !bit_perfect {
+            // Apply 10-band EQ + stereo tools + soft limiter
+            dsp.process(&mut frames, stream_sr);
         }
+
+        // Push into lock-free SPSC ring buffer (zero mutexes on the audio callback)
+        let mut offset = 0;
+        while offset < frames.len() {
+            let pushed = ring.push_slice(&frames[offset..]);
+            if pushed == 0 {
+                thread::sleep(Duration::from_millis(2));
+                if paused.load(Ordering::Relaxed) || !stream_open {
+                    break;
+                }
+            } else {
+                offset += pushed;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spsc_ring_push_pop_and_flush() {
+        let ring = SpscAudioRing::new();
+        let mut gen = ring.flush_gen.load(Ordering::Acquire);
+        let input: Vec<[f32; 2]> = (0..1024).map(|i| [i as f32, -(i as f32)]).collect();
+        assert_eq!(ring.push_slice(&input), 1024);
+        assert_eq!(ring.len(), 1024);
+
+        let mut out = Vec::new();
+        ring.pop_into(&mut out, 512, &mut gen);
+        assert_eq!(out.len(), 512);
+        assert_eq!(out[0], [0.0, 0.0]);
+        assert_eq!(out[511], [511.0, -511.0]);
+        assert_eq!(ring.len(), 512);
+
+        // Request lock-free flush and push new frames
+        ring.request_flush();
+        assert_eq!(ring.len(), 0);
+        let fresh = [[42.0_f32, -42.0_f32]; 8];
+        assert_eq!(ring.push_slice(&fresh), 8);
+        assert_eq!(ring.len(), 8);
+
+        out.clear();
+        ring.pop_into(&mut out, 64, &mut gen);
+        assert_eq!(out.len(), 8);
+        assert_eq!(out[0], [42.0, -42.0]);
+        assert_eq!(ring.len(), 0);
     }
 }
