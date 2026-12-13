@@ -2310,7 +2310,12 @@ impl BeatsApp {
             SettingsTab::Audio => {
                 card_frame().show(ui, |ui| {
                     ui.set_min_width(card_min_w - 28.0);
-                    ui.label(RichText::new("OUTPUT DEVICE (WASAPI SHARED)").monospace().small().color(TEXT_SECONDARY));
+                    let excl_on = self.player.engine.is_exclusive_active();
+                    if excl_on {
+                        ui.label(RichText::new("OUTPUT DEVICE (WASAPI EXCLUSIVE · BIT-PERFECT)").monospace().small().color(ACCENT_GREEN));
+                    } else {
+                        ui.label(RichText::new("OUTPUT DEVICE (WASAPI SHARED)").monospace().small().color(TEXT_SECONDARY));
+                    }
                     ui.add_space(6.0);
                     let cur_dev = self
                         .settings
@@ -2336,6 +2341,16 @@ impl BeatsApp {
                             }
                         });
                     ui.add_space(10.0);
+                    if ui.checkbox(&mut self.settings.exclusive_mode, "WASAPI Exclusive Mode (Bit-Perfect DAC Output)").changed() {
+                        self.player.engine.set_exclusive_mode(self.settings.exclusive_mode);
+                        changed = true;
+                    }
+                    ui.label(
+                        RichText::new("Bypasses the Windows mixer to send native sample rates directly to your DAC. Disables crossfade while active and falls back to Shared Mode if unsupported.")
+                            .small()
+                            .color(TEXT_MUTED),
+                    );
+                    ui.add_space(8.0);
                     changed |= ui.checkbox(&mut self.settings.gapless, "Gapless playback").changed();
                     ui.horizontal(|ui| {
                         ui.label("Crossfade");

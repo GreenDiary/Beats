@@ -92,9 +92,9 @@ Grab the latest Windows 11 (`x64`) release from the [**GitHub Releases**](https:
 
 | Package | File | Best For |
 | :--- | :--- | :--- |
-| **Windows Installer** | `Beats-1.3.1-setup-x64.exe` | Standard Windows installation with Start Menu / Desktop shortcuts and clean uninstaller. |
-| **Single-File Portable** | `Beats-1.3.1-portable-x64.exe` | Zero-install — drop anywhere and run immediately. |
-| **Portable Bundle** | `Beats-1.3.1-portable-x64.zip` | Portable executable bundled with documentation and MIT license. |
+| **Windows Installer** | `Beats-1.4.0-setup-x64.exe` | Standard Windows installation with Start Menu / Desktop shortcuts and clean uninstaller. |
+| **Single-File Portable** | `Beats-1.4.0-portable-x64.exe` | Zero-install — drop anywhere and run immediately. |
+| **Portable Bundle** | `Beats-1.4.0-portable-x64.zip` | Portable executable bundled with documentation and MIT license. |
 
 > **Optional Streaming Tools**: YouTube Music streaming, Spotify playlist import, and offline downloads automatically detect `yt-dlp.exe` and `ffmpeg.exe` on `PATH` or in `%APPDATA%\Beats\bin\`. You can download `yt-dlp.exe` in one click from **Settings → Streaming**, and install FFmpeg via `winget install Gyan.FFmpeg`.
 
@@ -119,7 +119,7 @@ Grab the latest Windows 11 (`x64`) release from the [**GitHub Releases**](https:
 
 ```text
 src/
-├── audio/        # Symphonia decoder, Rodio/CPAL engine, 10-band RBJ biquad DSP, EBU R128 LUFS & 3-band analyzer
+├── audio/        # Symphonia + ffprobe decoder, WASAPI Exclusive & Shared backends, bit-perfect 10-band RBJ DSP, EBU R128 LUFS analyzer
 ├── library/      # SQLite WAL DB, folder watcher/scanner, magic-byte Lofty tagger, LRCLIB lyrics, yt-dlp streaming
 ├── platform/     # Win32 DWM dark/rounded frame, WM_NCCALCSIZE/WM_NCHITTEST, ITaskbarList3, SMTC, hotkeys, tray
 └── ui/           # egui/eframe borderless shell, bounded LRU art worker, tag editor, lyrics search, signal visuals

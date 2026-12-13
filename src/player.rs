@@ -45,6 +45,7 @@ impl Player {
             settings.muted,
             settings.crossfade,
             settings.gapless,
+            settings.exclusive_mode,
             settings.output_device.clone(),
             settings.fade_pause_ms,
             resolver,
@@ -71,6 +72,7 @@ impl Player {
         self.engine.set_muted(s.muted);
         self.engine.set_crossfade(s.crossfade);
         self.engine.set_gapless(s.gapless);
+        self.engine.set_exclusive_mode(s.exclusive_mode);
         if let Ok(mut ck) = self.cookies.lock() {
             *ck = s.ytdlp_cookies.clone();
         }

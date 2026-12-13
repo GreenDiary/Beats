@@ -1,4 +1,5 @@
 //! DSP chain: 10-band RBJ parametric EQ, bass boost, stereo tools, soft limiter.
+use std::collections::VecDeque;
 use std::f64::consts::PI;
 
 pub const EQ_FREQS: [f64; 10] = [
@@ -247,8 +248,22 @@ impl DspChain {
         }
     }
 
+    /// Returns true when all DSP stages are flat/disabled so PCM passes bit-for-bit untouched.
+    pub fn is_bypass(&self) -> bool {
+        let eq_flat = !self.params.eq_enabled
+            || (self.params.eq_gains.iter().all(|g| g.abs() < 1e-4)
+                && self.params.bass_boost.abs() < 1e-4
+                && self.params.eq_preamp.abs() < 1e-4);
+        eq_flat
+            && (self.params.stereo_width - 1.0).abs() < 1e-4
+            && self.params.balance.abs() < 1e-4
+            && !self.params.mono
+            && !self.params.swap_channels
+            && !self.params.limiter
+    }
+
     pub fn process(&mut self, frames: &mut [[f32; 2]], sr: u32) {
-        if frames.is_empty() {
+        if frames.is_empty() || self.is_bypass() {
             return;
         }
         if sr != self.sr {
@@ -315,39 +330,71 @@ pub struct LinearResampler {
     ratio: f64,
     pos: f64,
     last: [f32; 2],
+    has_last: bool,
+    out_buf: VecDeque<[f32; 2]>,
 }
 
 impl LinearResampler {
     pub fn new(src_sr: u32, dst_sr: u32) -> Self {
         Self {
-            ratio: src_sr as f64 / dst_sr.max(1) as f64,
+            ratio: src_sr.max(1) as f64 / dst_sr.max(1) as f64,
             pos: 0.0,
             last: [0.0, 0.0],
+            has_last: false,
+            out_buf: VecDeque::new(),
         }
     }
 
-    pub fn process(&mut self, input: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    pub fn reset(&mut self) {
+        self.pos = 0.0;
+        self.last = [0.0, 0.0];
+        self.has_last = false;
+        self.out_buf.clear();
+    }
+
+    fn push_input(&mut self, input: &[[f32; 2]]) {
         if input.is_empty() {
-            return Vec::new();
+            return;
+        }
+        if !self.has_last {
+            self.last = input[0];
+            self.has_last = true;
         }
         let mut buf = Vec::with_capacity(input.len() + 1);
         buf.push(self.last);
         buf.extend_from_slice(input);
 
         let limit = (buf.len() - 1) as f64;
-        let mut out = Vec::new();
         while self.pos < limit {
             let i0 = self.pos as usize;
             let i1 = (i0 + 1).min(buf.len() - 1);
             let frac = (self.pos - i0 as f64) as f32;
             let l = buf[i0][0] * (1.0 - frac) + buf[i1][0] * frac;
             let r = buf[i0][1] * (1.0 - frac) + buf[i1][1] * frac;
-            out.push([l, r]);
+            self.out_buf.push_back([l, r]);
             self.pos += self.ratio;
         }
         self.pos -= limit;
         self.last = *buf.last().unwrap_or(&[0.0, 0.0]);
-        out
+    }
+
+    /// Pull exactly `needed` resampled stereo frames (or fewer only on source EOF),
+    /// buffering leftover frames across block boundaries so there are zero silence gaps or skips.
+    pub fn pull_frames<F>(&mut self, needed: usize, mut read_src: F) -> Vec<[f32; 2]>
+    where
+        F: FnMut(usize) -> Vec<[f32; 2]>,
+    {
+        while self.out_buf.len() < needed {
+            let deficit = needed - self.out_buf.len();
+            let req_src = (((deficit as f64) * self.ratio).ceil() as usize + 4).max(64);
+            let raw = read_src(req_src);
+            if raw.is_empty() {
+                break;
+            }
+            self.push_input(&raw);
+        }
+        let take = needed.min(self.out_buf.len());
+        self.out_buf.drain(..take).collect()
     }
 }
 
@@ -375,6 +422,32 @@ mod tests {
         for f in frames {
             assert!(f[0].abs() <= 1.0);
             assert!(f[1].abs() <= 1.0);
+        }
+    }
+
+    #[test]
+    fn resampler_downsampling_fills_exact_blocks() {
+        let mut rs = LinearResampler::new(96000, 44100);
+        for _ in 0..4 {
+            let out = rs.pull_frames(2048, |n| vec![[0.5, -0.25]; n]);
+            assert_eq!(out.len(), 2048);
+            for f in out {
+                assert!((f[0] - 0.5).abs() < 1e-4);
+                assert!((f[1] + 0.25).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn resampler_upsampling_fills_exact_blocks() {
+        let mut rs = LinearResampler::new(44100, 96000);
+        for _ in 0..4 {
+            let out = rs.pull_frames(2048, |n| vec![[-0.4, 0.75]; n]);
+            assert_eq!(out.len(), 2048);
+            for f in out {
+                assert!((f[0] + 0.4).abs() < 1e-4);
+                assert!((f[1] - 0.75).abs() < 1e-4);
+            }
         }
     }
 }

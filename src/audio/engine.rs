@@ -1,8 +1,9 @@
-//! Threaded audio engine powered by rodio (WASAPI Shared via cpal) + Symphonia,
-//! with a clean `AudioBackend` trait hook for future WASAPI Exclusive mode.
+//! Threaded audio engine powered by Symphonia + FFmpeg with dual WASAPI backends:
+//! RodioWasapiSharedBackend (Shared Mode) and WasapiExclusiveBackend (Bit-Perfect Exclusive Mode).
 use crate::audio::analyzer::{AnalysisSummary, SharedAnalyzer};
 use crate::audio::decoder::{open_decoder, AudioDecoder, StreamFormat};
 use crate::audio::dsp::{DspChain, DspParams, LinearResampler};
+use crate::audio::wasapi_exclusive::WasapiExclusiveBackend;
 use cpal::traits::{DeviceTrait, HostTrait};
 use rodio::{OutputStream, OutputStreamHandle, Sink, Source};
 use std::collections::{HashMap, VecDeque};
@@ -217,8 +218,11 @@ impl Iterator for BeatsAudioSource {
             self.tap_accum.clear();
         }
 
-        let l = frame[0] * vol;
-        let r = frame[1] * vol;
+        let (l, r) = if (vol - 1.0).abs() < 1e-6 {
+            (frame[0], frame[1])
+        } else {
+            (frame[0] * vol, frame[1] * vol)
+        };
         self.pending_r = Some(r);
         Some(l)
     }
@@ -251,6 +255,7 @@ enum EngineCmd {
     SetCrossfade(f32),
     SetGapless(bool),
     SetDevice(Option<String>),
+    SetExclusiveMode(bool),
     SetNextTrack(Option<TrackSource>),
     Shutdown,
 }
@@ -267,17 +272,20 @@ pub struct AudioEngine {
     playback_buf: Arc<Mutex<SharedPlaybackBuf>>,
     current_sr: Arc<AtomicU32>,
     base_pos_bits: Arc<Mutex<f64>>,
+    exclusive_active: Arc<AtomicBool>,
     pub state: PlaybackState,
     pub format: StreamFormat,
 }
 
 impl AudioEngine {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         dsp_params: DspParams,
         volume: f32,
         muted: bool,
         crossfade: f32,
         gapless: bool,
+        exclusive_mode: bool,
         device_name: Option<String>,
         fade_pause_ms: u32,
         resolver: StreamResolver,
@@ -295,6 +303,7 @@ impl AudioEngine {
         }));
         let current_sr = Arc::new(AtomicU32::new(48000));
         let base_pos_bits = Arc::new(Mutex::new(0.0_f64));
+        let exclusive_active = Arc::new(AtomicBool::new(false));
 
         let analyzer_t = Arc::clone(&analyzer);
         let paused_t = Arc::clone(&paused);
@@ -303,6 +312,7 @@ impl AudioEngine {
         let buf_t = Arc::clone(&playback_buf);
         let sr_t = Arc::clone(&current_sr);
         let base_pos_t = Arc::clone(&base_pos_bits);
+        let excl_active_t = Arc::clone(&exclusive_active);
 
         thread::Builder::new()
             .name("beats-audio".into())
@@ -313,6 +323,7 @@ impl AudioEngine {
                     dsp_params,
                     crossfade,
                     gapless,
+                    exclusive_mode,
                     device_name,
                     fade_pause_ms,
                     resolver,
@@ -323,6 +334,7 @@ impl AudioEngine {
                     buf_t,
                     sr_t,
                     base_pos_t,
+                    excl_active_t,
                 );
             })
             .expect("spawn audio producer thread");
@@ -337,6 +349,7 @@ impl AudioEngine {
             playback_buf,
             current_sr,
             base_pos_bits,
+            exclusive_active,
             state: PlaybackState::Stopped,
             format: StreamFormat::default(),
         }
@@ -408,6 +421,14 @@ impl AudioEngine {
         let _ = self.cmd_tx.send(EngineCmd::SetDevice(dev));
     }
 
+    pub fn set_exclusive_mode(&self, enabled: bool) {
+        let _ = self.cmd_tx.send(EngineCmd::SetExclusiveMode(enabled));
+    }
+
+    pub fn is_exclusive_active(&self) -> bool {
+        self.exclusive_active.load(Ordering::Relaxed)
+    }
+
     pub fn set_next_track(&self, next: Option<TrackSource>) {
         let _ = self.cmd_tx.send(EngineCmd::SetNextTrack(next));
     }
@@ -448,6 +469,7 @@ fn producer_loop(
     dsp_params: DspParams,
     mut crossfade: f32,
     mut gapless: bool,
+    mut exclusive_mode: bool,
     mut device_name: Option<String>,
     fade_pause_ms: u32,
     resolver: StreamResolver,
@@ -458,13 +480,57 @@ fn producer_loop(
     playback_buf: Arc<Mutex<SharedPlaybackBuf>>,
     current_sr: Arc<AtomicU32>,
     base_pos_bits: Arc<Mutex<f64>>,
+    exclusive_active: Arc<AtomicBool>,
 ) {
-    let mut backend: Box<dyn AudioBackend> = Box::new(RodioWasapiSharedBackend::new());
+    let mut shared_backend = RodioWasapiSharedBackend::new();
+    let mut excl_backend = WasapiExclusiveBackend::new();
+
+    let make_source = |sr: u32| -> BeatsAudioSource {
+        BeatsAudioSource::new(
+            Arc::clone(&playback_buf),
+            Arc::clone(&analyzer),
+            sr,
+            Arc::clone(&paused),
+            Arc::clone(&volume_bits),
+            Arc::clone(&muted),
+            fade_pause_ms,
+        )
+    };
+
+    let open_output = |shared: &mut RodioWasapiSharedBackend,
+                       excl: &mut WasapiExclusiveBackend,
+                       use_excl: bool,
+                       dev: Option<&str>,
+                       sr: u32|
+     -> Result<Option<String>, String> {
+        shared.stop_stream();
+        excl.stop_stream();
+        if use_excl {
+            match excl.open_stream(dev, sr, make_source(sr)) {
+                Ok(()) => {
+                    exclusive_active.store(true, Ordering::Relaxed);
+                    return Ok(None);
+                }
+                Err(excl_err) => {
+                    exclusive_active.store(false, Ordering::Relaxed);
+                    shared.open_stream(dev, sr, make_source(sr))?;
+                    return Ok(Some(excl_err));
+                }
+            }
+        }
+        exclusive_active.store(false, Ordering::Relaxed);
+        shared.open_stream(dev, sr, make_source(sr))?;
+        Ok(None)
+    };
     let mut dsp = DspChain::new(dsp_params);
     let mut active_dec: Option<Box<dyn AudioDecoder>> = None;
+    let mut active_resamp: Option<LinearResampler> = None;
     let mut active_src: Option<TrackSource> = None;
     let mut next_src_hint: Option<TrackSource> = None;
     let mut next_dec: Option<(Box<dyn AudioDecoder>, TrackSource, Option<LinearResampler>)> = None;
+    let mut pending_next_rx: Option<Receiver<Result<(Box<dyn AudioDecoder>, TrackSource), String>>> = None;
+    let mut preloaded_next: Option<(Box<dyn AudioDecoder>, TrackSource)> = None;
+    let mut preload_failed_for: Option<(i64, usize)> = None;
     let mut xf_total: usize = 0;
     let mut xf_pos: usize = 0;
     let mut stream_sr: u32 = 0;
@@ -494,28 +560,63 @@ fn producer_loop(
                 EngineCmd::SetNextTrack(n) => {
                     next_src_hint = n;
                     next_dec = None;
+                    pending_next_rx = None;
+                    preloaded_next = None;
+                    preload_failed_for = None;
                 }
                 EngineCmd::SetDevice(dev) => {
                     device_name = dev;
                     if stream_open && stream_sr > 0 {
-                        let source = BeatsAudioSource::new(
-                            Arc::clone(&playback_buf),
-                            Arc::clone(&analyzer),
+                        if let Err(e) = open_output(
+                            &mut shared_backend,
+                            &mut excl_backend,
+                            exclusive_mode,
+                            device_name.as_deref(),
                             stream_sr,
-                            Arc::clone(&paused),
-                            Arc::clone(&volume_bits),
-                            Arc::clone(&muted),
-                            fade_pause_ms,
-                        );
-                        if let Err(e) = backend.open_stream(device_name.as_deref(), stream_sr, source) {
+                        ) {
                             let _ = ev_tx.send(EngineEvent::Error(e));
+                        }
+                    }
+                }
+                EngineCmd::SetExclusiveMode(en) => {
+                    if en != exclusive_mode {
+                        exclusive_mode = en;
+                        if exclusive_mode {
+                            next_dec = None;
+                            xf_total = 0;
+                            xf_pos = 0;
+                        }
+                        if stream_open && stream_sr > 0 {
+                            match open_output(
+                                &mut shared_backend,
+                                &mut excl_backend,
+                                exclusive_mode,
+                                device_name.as_deref(),
+                                stream_sr,
+                            ) {
+                                Ok(Some(fallback_reason)) if exclusive_mode => {
+                                    let _ = ev_tx.send(EngineEvent::Error(format!(
+                                        "{fallback_reason} — fell back to Shared Mode"
+                                    )));
+                                }
+                                Err(e) => {
+                                    let _ = ev_tx.send(EngineEvent::Error(e));
+                                }
+                                _ => {}
+                            }
+                        } else if !exclusive_mode {
+                            exclusive_active.store(false, Ordering::Relaxed);
                         }
                     }
                 }
                 EngineCmd::Stop => {
                     active_dec = None;
+                    active_resamp = None;
                     active_src = None;
                     next_dec = None;
+                    pending_next_rx = None;
+                    preloaded_next = None;
+                    preload_failed_for = None;
                     xf_total = 0;
                     xf_pos = 0;
                     paused.store(true, Ordering::Relaxed);
@@ -545,7 +646,13 @@ fn producer_loop(
                                 l.invalidate();
                             }
                             dsp.reset();
+                            if let Some(ref mut rs) = active_resamp {
+                                rs.reset();
+                            }
                             next_dec = None;
+                            pending_next_rx = None;
+                            preloaded_next = None;
+                            preload_failed_for = None;
                             xf_total = 0;
                             xf_pos = 0;
                         }
@@ -557,7 +664,11 @@ fn producer_loop(
                     autoplay,
                 } => {
                     let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Buffering));
+                    active_resamp = None;
                     next_dec = None;
+                    pending_next_rx = None;
+                    preloaded_next = None;
+                    preload_failed_for = None;
                     xf_total = 0;
                     xf_pos = 0;
                     if let Ok(mut g) = playback_buf.lock() {
@@ -568,24 +679,19 @@ fn producer_loop(
                         Ok(dec) => {
                             let fmt = dec.format();
                             let sr = fmt.sample_rate.max(8000);
-                            if !stream_open || sr != stream_sr {
+                            if !stream_open || sr != stream_sr || (exclusive_mode && !exclusive_active.load(Ordering::Relaxed)) {
                                 stream_sr = sr;
                                 current_sr.store(sr, Ordering::Relaxed);
                                 if let Ok(mut asr) = analyzer.sample_rate.lock() {
                                     *asr = sr;
                                 }
-                                let source = BeatsAudioSource::new(
-                                    Arc::clone(&playback_buf),
-                                    Arc::clone(&analyzer),
+                                if let Err(e) = open_output(
+                                    &mut shared_backend,
+                                    &mut excl_backend,
+                                    exclusive_mode,
+                                    device_name.as_deref(),
                                     sr,
-                                    Arc::clone(&paused),
-                                    Arc::clone(&volume_bits),
-                                    Arc::clone(&muted),
-                                    fade_pause_ms,
-                                );
-                                if let Err(e) =
-                                    backend.open_stream(device_name.as_deref(), sr, source)
-                                {
+                                ) {
                                     let _ = ev_tx.send(EngineEvent::Error(e));
                                     active_dec = None;
                                     continue;
@@ -624,7 +730,9 @@ fn producer_loop(
             }
         }
         if should_exit {
-            backend.stop_stream();
+            shared_backend.stop_stream();
+            excl_backend.stop_stream();
+            exclusive_active.store(false, Ordering::Relaxed);
             break;
         }
 
@@ -635,33 +743,92 @@ fn producer_loop(
             continue;
         }
 
-        let gain = active_src.as_ref().map(|s| s.gain_linear).unwrap_or(1.0);
-        let mut frames = active_dec
-            .as_mut()
-            .map(|d| d.read_frames(BLOCK_FRAMES))
-            .unwrap_or_default();
+        // Poll background next-track preloader without ever blocking audio playback
+        if let Some(ref rx) = pending_next_rx {
+            match rx.try_recv() {
+                Ok(Ok(pair)) => {
+                    preloaded_next = Some(pair);
+                    pending_next_rx = None;
+                }
+                Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {
+                    if let Some(ref ns) = next_src_hint {
+                        preload_failed_for = Some((ns.track_id, ns.queue_index));
+                    }
+                    pending_next_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
 
-        // Check if we should begin crossfade
-        if crossfade > 0.1 && next_dec.is_none() && next_src_hint.is_some() {
+        let gain = active_src.as_ref().map(|s| s.gain_linear).unwrap_or(1.0);
+        let mut frames = if let Some(ref mut d) = active_dec {
+            if let Some(ref mut rs) = active_resamp {
+                rs.pull_frames(BLOCK_FRAMES, |n| d.read_frames(n))
+            } else {
+                d.read_frames(BLOCK_FRAMES)
+            }
+        } else {
+            Vec::new()
+        };
+
+        let eff_crossfade = if exclusive_mode { 0.0 } else { crossfade };
+        // Asynchronously preload upcoming track ahead of crossfade / gapless boundary
+        if (eff_crossfade > 0.1 || gapless)
+            && next_dec.is_none()
+            && preloaded_next.is_none()
+            && pending_next_rx.is_none()
+        {
+            if let (Some(ref src), Some(ref ns)) = (&active_src, &next_src_hint) {
+                if preload_failed_for != Some((ns.track_id, ns.queue_index)) {
+                    let dur = src.duration;
+                    let sr = stream_sr.max(1) as f64;
+                    let base = base_pos_bits.lock().map(|g| *g).unwrap_or(0.0);
+                    let played = playback_buf.lock().map(|g| g.played_frames).unwrap_or(0);
+                    let pos = base + (played + queued as u64) as f64 / sr;
+                    let preload_lead = if eff_crossfade > 0.1 {
+                        eff_crossfade as f64 + 4.5
+                    } else {
+                        4.5
+                    };
+                    if dur > 1.0 && dur - pos <= preload_lead {
+                        let (tx, rx) = mpsc::channel();
+                        let ns_clone = ns.clone();
+                        let res_clone = Arc::clone(&resolver);
+                        thread::spawn(move || {
+                            let opened = if ns_clone.source_kind == "local" {
+                                open_decoder(&ns_clone.path, HashMap::new(), 0.0, ns_clone.duration)
+                            } else {
+                                res_clone(&ns_clone).and_then(|(url, headers)| {
+                                    open_decoder(&url, headers, 0.0, ns_clone.duration)
+                                })
+                            };
+                            let _ = tx.send(opened.map(|d| (d, ns_clone)));
+                        });
+                        pending_next_rx = Some(rx);
+                    }
+                }
+            }
+        }
+
+        // Start crossfade once we enter the crossfade window and the preloaded decoder is ready
+        if eff_crossfade > 0.1 && next_dec.is_none() {
             if let Some(ref src) = active_src {
                 let dur = src.duration;
                 let sr = stream_sr.max(1) as f64;
                 let base = base_pos_bits.lock().map(|g| *g).unwrap_or(0.0);
                 let played = playback_buf.lock().map(|g| g.played_frames).unwrap_or(0);
                 let pos = base + (played + queued as u64) as f64 / sr;
-                if dur > crossfade as f64 + 1.0 && dur - pos <= crossfade as f64 {
-                    if let Some(ns) = next_src_hint.clone() {
-                        if let Ok(nd) = open_src(&ns, 0.0) {
-                            let nsr = nd.format().sample_rate.max(8000);
-                            let resamp = if nsr != stream_sr {
-                                Some(LinearResampler::new(nsr, stream_sr))
-                            } else {
-                                None
-                            };
-                            xf_total = (crossfade * stream_sr as f32) as usize;
-                            xf_pos = 0;
-                            next_dec = Some((nd, ns, resamp));
-                        }
+                if dur > eff_crossfade as f64 + 1.0 && dur - pos <= eff_crossfade as f64 {
+                    if let Some((nd, ns)) = preloaded_next.take() {
+                        let nsr = nd.format().sample_rate.max(8000);
+                        let resamp = if nsr != stream_sr {
+                            Some(LinearResampler::new(nsr, stream_sr))
+                        } else {
+                            None
+                        };
+                        xf_total = (eff_crossfade * stream_sr as f32) as usize;
+                        xf_pos = 0;
+                        next_dec = Some((nd, ns, resamp));
                     }
                 }
             }
@@ -669,7 +836,7 @@ fn producer_loop(
 
         if frames.is_empty() {
             // If there is no gapless/crossfade next track queued, wait for remaining buffer to finish playing
-            if next_dec.is_none() && !(gapless && next_src_hint.is_some()) {
+            if next_dec.is_none() && !(gapless && (preloaded_next.is_some() || next_src_hint.is_some())) {
                 let rem = playback_buf.lock().map(|g| g.queue.len()).unwrap_or(0);
                 if rem > 0 {
                     thread::sleep(Duration::from_millis(12));
@@ -686,15 +853,21 @@ fn producer_loop(
                         ));
                     }
                 }
-                // Gapless or crossfade handoff
-                if let Some((nd, ns, _)) = next_dec.take() {
+                // Crossfade handoff: preserve active resampler & exact elapsed position in incoming track
+                if let Some((nd, ns, resamp)) = next_dec.take() {
                     let fmt = nd.format();
+                    let queued_now = playback_buf.lock().map(|g| g.queue.len()).unwrap_or(0);
+                    let elapsed_sec =
+                        xf_pos.saturating_sub(queued_now) as f64 / stream_sr.max(1) as f64;
                     active_dec = Some(nd);
+                    active_resamp = resamp;
                     active_src = Some(ns.clone());
+                    next_src_hint = None;
+                    preload_failed_for = None;
                     xf_total = 0;
                     xf_pos = 0;
                     if let Ok(mut bp) = base_pos_bits.lock() {
-                        *bp = 0.0;
+                        *bp = elapsed_sec;
                     }
                     if let Ok(mut g) = playback_buf.lock() {
                         g.played_frames = 0;
@@ -706,30 +879,37 @@ fn producer_loop(
                     let _ = ev_tx.send(EngineEvent::TrackStarted(ns));
                     continue;
                 } else if gapless {
-                    if let Some(ns) = next_src_hint.take() {
-                        if let Ok(nd) = open_src(&ns, 0.0) {
-                            let fmt = nd.format();
-                            let nsr = fmt.sample_rate.max(8000);
-                            if nsr == stream_sr {
-                                active_dec = Some(nd);
-                                active_src = Some(ns.clone());
-                                if let Ok(mut bp) = base_pos_bits.lock() {
-                                    *bp = 0.0;
-                                }
-                                if let Ok(mut g) = playback_buf.lock() {
-                                    g.played_frames = 0;
-                                }
-                                if let Ok(mut l) = analyzer.loudness.lock() {
-                                    l.reset(stream_sr);
-                                }
-                                let _ = ev_tx.send(EngineEvent::FormatChanged(fmt));
-                                let _ = ev_tx.send(EngineEvent::TrackStarted(ns));
-                                continue;
+                    let candidate = preloaded_next.take().or_else(|| {
+                        next_src_hint.take().and_then(|ns| {
+                            open_src(&ns, 0.0).ok().map(|nd| (nd, ns))
+                        })
+                    });
+                    if let Some((nd, ns)) = candidate {
+                        let fmt = nd.format();
+                        let nsr = fmt.sample_rate.max(8000);
+                        if nsr == stream_sr {
+                            active_dec = Some(nd);
+                            active_resamp = None;
+                            active_src = Some(ns.clone());
+                            next_src_hint = None;
+                            preload_failed_for = None;
+                            if let Ok(mut bp) = base_pos_bits.lock() {
+                                *bp = 0.0;
                             }
+                            if let Ok(mut g) = playback_buf.lock() {
+                                g.played_frames = 0;
+                            }
+                            if let Ok(mut l) = analyzer.loudness.lock() {
+                                l.reset(stream_sr);
+                            }
+                            let _ = ev_tx.send(EngineEvent::FormatChanged(fmt));
+                            let _ = ev_tx.send(EngineEvent::TrackStarted(ns));
+                            continue;
                         }
                     }
                 }
                 active_dec = None;
+                active_resamp = None;
                 let _ = ev_tx.send(EngineEvent::TrackEnded(finished_src));
             }
             continue;
@@ -743,20 +923,19 @@ fn producer_loop(
             }
         }
 
-        // Mix crossfade if active
+        // Mix crossfade if active (exact output-frame pulling eliminates silence gaps and skips)
         if let Some((ref mut nd, ref ns, ref mut resamp)) = next_dec {
-            let raw_next = nd.read_frames(frames.len());
-            let mut next_frames = if let Some(rs) = resamp.as_mut() {
-                rs.process(&raw_next)
+            let next_frames = if let Some(rs) = resamp.as_mut() {
+                rs.pull_frames(frames.len(), |n| nd.read_frames(n))
             } else {
-                raw_next
+                nd.read_frames(frames.len())
             };
             let ng = ns.gain_linear;
             for (i, f) in frames.iter_mut().enumerate() {
                 let t = ((xf_pos + i) as f32 / xf_total.max(1) as f32).clamp(0.0, 1.0);
                 let out_g = (1.0 - t).sqrt();
                 let in_g = t.sqrt();
-                let nf = next_frames.get_mut(i).copied().unwrap_or([0.0, 0.0]);
+                let nf = next_frames.get(i).copied().unwrap_or([0.0, 0.0]);
                 f[0] = f[0] * out_g + nf[0] * ng * in_g;
                 f[1] = f[1] * out_g + nf[1] * ng * in_g;
             }

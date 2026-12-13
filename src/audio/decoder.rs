@@ -200,11 +200,147 @@ impl AudioDecoder for SymphoniaDecoder {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProbedAudio {
+    sample_rate: u32,
+    bit_depth: u32,
+    channels: u16,
+    codec: String,
+    lossless: bool,
+}
+
+fn parse_ffprobe_output(stdout: &str) -> Option<ProbedAudio> {
+    let mut raw_sr: u32 = 0;
+    let mut raw_bd: u32 = 0;
+    let mut fallback_bd: u32 = 0;
+    let mut channels: u16 = 2;
+    let mut codec_raw = String::new();
+
+    for line in stdout.lines() {
+        let Some((k, v)) = line.trim().split_once('=') else {
+            continue;
+        };
+        let val = v.trim();
+        match k.trim() {
+            "sample_rate" => {
+                if let Ok(n) = val.parse::<u32>() {
+                    raw_sr = n;
+                }
+            }
+            "bits_per_raw_sample" => {
+                if let Ok(n) = val.parse::<u32>() {
+                    raw_bd = n;
+                }
+            }
+            "bits_per_sample" => {
+                if let Ok(n) = val.parse::<u32>() {
+                    fallback_bd = n;
+                }
+            }
+            "channels" => {
+                if let Ok(n) = val.parse::<u16>() {
+                    if n > 0 {
+                        channels = n;
+                    }
+                }
+            }
+            "codec_name" => {
+                codec_raw = val.to_ascii_lowercase();
+            }
+            _ => {}
+        }
+    }
+
+    if raw_sr == 0 && codec_raw.is_empty() {
+        return None;
+    }
+
+    let is_dsd = codec_raw.starts_with("dsd_") || raw_sr >= 1_000_000;
+    if is_dsd {
+        // Map 1-bit DSD cleanly to exact 44.1 kHz-family PCM multiples (no 48 kHz cap)
+        let pcm_sr = if raw_sr >= 5_000_000 { 176_400 } else { 88_200 };
+        return Some(ProbedAudio {
+            sample_rate: pcm_sr,
+            bit_depth: 24,
+            channels: channels.clamp(1, 2),
+            codec: "DSD".into(),
+            lossless: true,
+        });
+    }
+
+    let sample_rate = if raw_sr >= 8000 {
+        raw_sr.clamp(8000, 384_000)
+    } else {
+        48_000
+    };
+    let lossless = matches!(
+        codec_raw.as_str(),
+        "flac" | "alac" | "ape" | "wavpack" | "mlp" | "truehd" | "tak" | "tta" | "shorten"
+    ) || codec_raw.starts_with("pcm_");
+
+    let bit_depth = if raw_bd > 0 {
+        raw_bd
+    } else if fallback_bd > 0 {
+        fallback_bd
+    } else if lossless {
+        24
+    } else {
+        16
+    };
+
+    let codec = if codec_raw.is_empty() {
+        "FFMPEG".into()
+    } else if codec_raw == "wavpack" {
+        "WV".into()
+    } else {
+        codec_raw.to_ascii_uppercase()
+    };
+
+    Some(ProbedAudio {
+        sample_rate,
+        bit_depth,
+        channels: channels.clamp(1, 2),
+        codec,
+        lossless,
+    })
+}
+
+fn probe_local_audio(path: &str) -> Option<ProbedAudio> {
+    let ffprobe = find_binary("ffprobe")?;
+    let mut cmd = Command::new(ffprobe);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    cmd.args([
+        "-v",
+        "error",
+        "-select_streams",
+        "a:0",
+        "-show_entries",
+        "stream=sample_rate,bits_per_raw_sample,bits_per_sample,channels,codec_name",
+        "-of",
+        "default=nw=1:nk=0",
+        path,
+    ])
+    .stdin(Stdio::null())
+    .stderr(Stdio::null());
+
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_ffprobe_output(&text)
+}
+
 /// FFmpeg subprocess pipe decoder (used for HTTP streams and exotic local codecs).
 pub struct FfmpegPipeDecoder {
     source: String,
     headers: HashMap<String, String>,
     ffmpeg_bin: String,
+    target_sr: u32,
     info: StreamFormat,
     child: Option<Child>,
     stdout: Option<ChildStdout>,
@@ -218,23 +354,45 @@ impl FfmpegPipeDecoder {
         start_sec: f64,
         duration: f64,
     ) -> Result<Self, String> {
-        let info = StreamFormat {
-            codec: if source.starts_with("http") {
-                "STREAM".into()
-            } else {
-                "FFMPEG".into()
-            },
-            sample_rate: 48000,
-            bit_depth: 32,
-            channels: 2,
-            bitrate: 0,
-            duration,
-            lossless: false,
+        let is_http = source.starts_with("http://") || source.starts_with("https://");
+        let probed = if !is_http {
+            probe_local_audio(&source)
+        } else {
+            None
         };
+
+        let target_sr = probed.as_ref().map(|p| p.sample_rate).unwrap_or(48_000);
+        let info = if let Some(p) = probed {
+            StreamFormat {
+                codec: p.codec,
+                sample_rate: p.sample_rate,
+                bit_depth: p.bit_depth,
+                channels: p.channels,
+                bitrate: 0,
+                duration,
+                lossless: p.lossless,
+            }
+        } else {
+            StreamFormat {
+                codec: if is_http {
+                    "STREAM".into()
+                } else {
+                    "FFMPEG".into()
+                },
+                sample_rate: target_sr,
+                bit_depth: 32,
+                channels: 2,
+                bitrate: 0,
+                duration,
+                lossless: false,
+            }
+        };
+
         let mut dec = Self {
             source,
             headers,
             ffmpeg_bin,
+            target_sr,
             info,
             child: None,
             stdout: None,
@@ -270,6 +428,7 @@ impl FfmpegPipeDecoder {
         if start_sec > 0.05 {
             cmd.args(["-ss", &format!("{:.3}", start_sec)]);
         }
+        let sr_arg = self.target_sr.to_string();
         cmd.args([
             "-i",
             &self.source,
@@ -279,7 +438,7 @@ impl FfmpegPipeDecoder {
             "-ac",
             "2",
             "-ar",
-            "48000",
+            &sr_arg,
             "pipe:1",
         ]);
         cmd.stdin(Stdio::null())
@@ -390,4 +549,43 @@ pub fn open_decoder(
         known_duration,
     )?;
     Ok(Box::new(dec))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ffprobe_preserves_hires_wavpack() {
+        let out = "codec_name=wavpack\nsample_rate=96000\nchannels=2\nbits_per_raw_sample=24\nbits_per_sample=0\n";
+        let p = parse_ffprobe_output(out).expect("should parse wavpack");
+        assert_eq!(p.sample_rate, 96000);
+        assert_eq!(p.bit_depth, 24);
+        assert_eq!(p.codec, "WV");
+        assert!(p.lossless);
+    }
+
+    #[test]
+    fn ffprobe_preserves_192k_ape() {
+        let out = "codec_name=ape\nsample_rate=192000\nchannels=2\nbits_per_raw_sample=24\n";
+        let p = parse_ffprobe_output(out).expect("should parse ape");
+        assert_eq!(p.sample_rate, 192000);
+        assert_eq!(p.bit_depth, 24);
+        assert_eq!(p.codec, "APE");
+        assert!(p.lossless);
+    }
+
+    #[test]
+    fn ffprobe_maps_dsd_to_44k_family_pcm() {
+        let dsd64 = "codec_name=dsd_lsbf_planar\nsample_rate=2822400\nchannels=2\n";
+        let p64 = parse_ffprobe_output(dsd64).expect("should parse dsd64");
+        assert_eq!(p64.sample_rate, 88200);
+        assert_eq!(p64.codec, "DSD");
+        assert!(p64.lossless);
+
+        let dsd128 = "codec_name=dsd_msbf\nsample_rate=5644800\nchannels=2\n";
+        let p128 = parse_ffprobe_output(dsd128).expect("should parse dsd128");
+        assert_eq!(p128.sample_rate, 176400);
+        assert!(p128.lossless);
+    }
 }

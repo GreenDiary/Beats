@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 pub const APP_NAME: &str = "Beats";
-pub const APP_VERSION: &str = "1.3.1";
+pub const APP_VERSION: &str = "1.4.0";
 pub const APP_TAGLINE: &str = "Pure black. Pure sound.";
 pub const APP_REPO: &str = "https://github.com/GreenDiary/Beats";
 pub const APP_ID: &str = "GreenDiary.Beats";
@@ -75,7 +75,7 @@ pub struct Settings {
     pub shuffle: bool,
     pub repeat: String, // off | all | one
     pub output_device: Option<String>,
-    pub exclusive_mode: bool, // reserved hook for future WASAPI Exclusive backend
+    pub exclusive_mode: bool,
     pub buffer_ms: u32,
     pub crossfade: f32,
     pub gapless: bool,
