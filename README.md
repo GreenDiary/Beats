@@ -92,9 +92,9 @@ Grab the latest Windows 11 (`x64`) release from the [**GitHub Releases**](https:
 
 | Package | File | Best For |
 | :--- | :--- | :--- |
-| **Windows Installer** | `Beats-1.4.2-setup-x64.exe` | Standard Windows installation with Start Menu / Desktop shortcuts and clean uninstaller. |
-| **Single-File Portable** | `Beats-1.4.2-portable-x64.exe` | Zero-install — drop anywhere and run immediately. |
-| **Portable Bundle** | `Beats-1.4.2-portable-x64.zip` | Portable executable bundled with documentation and MIT license. |
+| **Windows Installer** | `Beats-1.4.3-setup-x64.exe` | Standard Windows installation with Start Menu / Desktop shortcuts and clean uninstaller. |
+| **Single-File Portable** | `Beats-1.4.3-portable-x64.exe` | Zero-install — drop anywhere and run immediately. |
+| **Portable Bundle** | `Beats-1.4.3-portable-x64.zip` | Portable executable bundled with documentation and MIT license. |
 
 > **Optional Streaming Tools**: YouTube Music streaming, Spotify playlist import, and offline downloads automatically detect `yt-dlp.exe` and `ffmpeg.exe` on `PATH` or in `%APPDATA%\Beats\bin\`. You can download `yt-dlp.exe` in one click from **Settings → Streaming**, and install FFmpeg via `winget install Gyan.FFmpeg`.
 

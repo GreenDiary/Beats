@@ -24,7 +24,7 @@ use crate::ui::style::{
     paint_playing_bars, paint_search_icon, paint_status_dot, panel_frame, pill_button, play_pause_icon_button,
     repeat_icon_button, shuffle_icon_button, sidebar_collapse_button, transport_icon_button,
     window_ctrl_button, SidebarIcon, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE, AMBIENT_GLOW_TOP,
-    BG_BLACK, SURFACE_ACTIVE, SURFACE_CARD, SURFACE_HOVER, SURFACE_PANEL, SURFACE_PILL,
+    BG_BLACK, BORDER_HAIRLINE, SURFACE_ACTIVE, SURFACE_CARD, SURFACE_HOVER, SURFACE_PANEL, SURFACE_PILL,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::tageditor::TagEditorState;
@@ -982,15 +982,18 @@ impl BeatsApp {
                                 ui.set_width((pill_w - 28.0).max(160.0));
                                 ui.set_height(26.0);
                                 ui.horizontal_centered(|ui| {
-                                    let (ic_rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                                    let (ic_rect, ic_resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                                    let ic_resp = ic_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Search");
                                     paint_search_icon(
                                         ui.painter(),
                                         ic_rect.center(),
                                         5.5,
-                                        if is_focused { ACCENT_WHITE } else { TEXT_SECONDARY },
+                                        if is_focused || ic_resp.hovered() { ACCENT_WHITE } else { TEXT_SECONDARY },
                                     );
                                     ui.add_space(4.0);
-                                    let edit_w = ui.available_width().max(100.0);
+                                    let has_text = !self.global_search.is_empty();
+                                    let clear_reserve = if has_text { 26.0 } else { 0.0 };
+                                    let edit_w = (ui.available_width() - clear_reserve).max(90.0);
                                     let search_resp = ui.add_sized(
                                         vec2(edit_w, 22.0),
                                         egui::TextEdit::singleline(&mut self.global_search)
@@ -1001,15 +1004,36 @@ impl BeatsApp {
                                                     .color(TEXT_SECONDARY),
                                             ),
                                     );
+                                    if has_text {
+                                        let (clr_rect, clr_resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                                        let clr_resp = clr_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Clear search");
+                                        let c = clr_rect.center();
+                                        let d = 4.0;
+                                        let col = if clr_resp.hovered() { ACCENT_WHITE } else { TEXT_SECONDARY };
+                                        ui.painter().line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], Stroke::new(1.5, col));
+                                        ui.painter().line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], Stroke::new(1.5, col));
+                                        if clr_resp.clicked() {
+                                            self.global_search.clear();
+                                            self.refresh_page_data();
+                                            search_resp.request_focus();
+                                        }
+                                    }
                                     if self.focus_search {
                                         search_resp.request_focus();
                                         self.focus_search = false;
                                     }
-                                    if search_resp.changed() {
+                                    let trigger_search = search_resp.changed()
+                                        || (ic_resp.clicked() && !self.global_search.trim().is_empty())
+                                        || (search_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.global_search.trim().is_empty());
+                                    if ic_resp.clicked() && self.global_search.trim().is_empty() {
+                                        search_resp.request_focus();
+                                    }
+                                    if trigger_search {
                                         if self.page != Page::Search {
-                                            self.page = Page::Search;
+                                            self.navigate(Page::Search);
+                                        } else {
+                                            self.refresh_page_data();
                                         }
-                                        self.refresh_page_data();
                                     }
                                 });
                             });
@@ -1160,21 +1184,6 @@ impl BeatsApp {
                                     if chip_button(ui, "+", self.new_playlist_open).on_hover_text("New playlist").clicked() {
                                         self.new_playlist_open = !self.new_playlist_open;
                                     }
-                                    if chip_button(ui, "M3U", false).on_hover_text("Import M3U/M3U8").clicked() {
-                                        if let Some(p) = rfd::FileDialog::new()
-                                            .add_filter("Playlists", &["m3u", "m3u8"])
-                                            .pick_file()
-                                        {
-                                            match self.lib.import_m3u(&p) {
-                                                Ok(pid) => {
-                                                    self.refresh_caches();
-                                                    next_page = Some(Page::Playlist(pid));
-                                                    self.toast("Imported M3U playlist");
-                                                }
-                                                Err(e) => self.toast(e),
-                                            }
-                                        }
-                                    }
                                 });
                             });
                             if self.new_playlist_open {
@@ -1205,11 +1214,43 @@ impl BeatsApp {
                         }
 
                         let pls = self.playlists_cache.clone();
+                        let mut del_pl_id: Option<i64> = None;
                         for pl in pls {
                             let lbl = format!("{} ({})", pl.name, pl.count);
-                            if let Some(p) = nav_item(ui, &lbl, Page::Playlist(pl.id), None) {
-                                next_page = Some(p);
+                            if compact {
+                                if let Some(p) = nav_item(ui, &lbl, Page::Playlist(pl.id), None) {
+                                    next_page = Some(p);
+                                }
+                            } else {
+                                ui.horizontal(|ui| {
+                                    let row_w = (ui.available_width() - 24.0).max(80.0);
+                                    ui.allocate_ui(vec2(row_w, 34.0), |ui| {
+                                        if let Some(p) = nav_item(ui, &lbl, Page::Playlist(pl.id), None) {
+                                            next_page = Some(p);
+                                        }
+                                    });
+                                    let (x_rect, x_resp) = ui.allocate_exact_size(vec2(20.0, 34.0), Sense::click());
+                                    let x_resp = x_resp
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text("Remove playlist");
+                                    let c = x_rect.center();
+                                    let d = 3.8;
+                                    let col = if x_resp.hovered() { ACCENT_RED } else { TEXT_MUTED };
+                                    ui.painter().line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], Stroke::new(1.4, col));
+                                    ui.painter().line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], Stroke::new(1.4, col));
+                                    if x_resp.clicked() {
+                                        del_pl_id = Some(pl.id);
+                                    }
+                                });
                             }
+                        }
+                        if let Some(pid) = del_pl_id {
+                            self.lib.delete_playlist(pid);
+                            self.refresh_caches();
+                            if self.page == Page::Playlist(pid) {
+                                next_page = Some(Page::Home);
+                            }
+                            self.toast("Playlist removed");
                         }
 
                         ui.add_space(if compact { 10.0 } else { 14.0 });
@@ -1387,23 +1428,53 @@ impl BeatsApp {
                                     format!("Sleep: {}m", (rem + 59) / 60)
                                 }
                             };
-                            ui.menu_button(sleep_lbl, |ui| {
-                                for m in [15u32, 30, 45, 60, 90] {
-                                    if ui.button(format!("{m} minutes")).clicked() {
-                                        self.player.set_sleep(SleepMode::Minutes(m), &self.settings);
-                                        self.toast(format!("Sleep timer set for {m} min"));
-                                        ui.close_menu();
-                                    }
+                            let sleep_active = self.player.sleep_mode != SleepMode::Off;
+                            let (sleep_fill, sleep_fg) = if sleep_active {
+                                (ACCENT_WHITE, BG_BLACK)
+                            } else {
+                                (SURFACE_PILL, TEXT_SECONDARY)
+                            };
+                            ui.scope(|ui| {
+                                let w = &mut ui.visuals_mut().widgets;
+                                for st in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+                                    st.weak_bg_fill = sleep_fill;
+                                    st.bg_fill = sleep_fill;
+                                    st.bg_stroke = Stroke::NONE;
+                                    st.rounding = Rounding::same(999.0);
                                 }
-                                if ui.button("End of track").clicked() {
-                                    self.player.set_sleep(SleepMode::EndOfTrack, &self.settings);
-                                    self.toast("Sleep timer: end of current track");
-                                    ui.close_menu();
-                                }
-                                if self.player.sleep_mode != SleepMode::Off && ui.button("Cancel sleep timer").clicked() {
-                                    self.player.set_sleep(SleepMode::Off, &self.settings);
-                                    ui.close_menu();
-                                }
+                                ui.menu_button(
+                                    RichText::new(&sleep_lbl).small().color(sleep_fg).strong(),
+                                    |ui| {
+                                        let mw = &mut ui.visuals_mut().widgets;
+                                        mw.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                                        mw.inactive.bg_fill = Color32::TRANSPARENT;
+                                        mw.inactive.rounding = Rounding::same(6.0);
+                                        mw.hovered.weak_bg_fill = SURFACE_HOVER;
+                                        mw.hovered.bg_fill = SURFACE_HOVER;
+                                        mw.hovered.rounding = Rounding::same(6.0);
+                                        mw.active.weak_bg_fill = SURFACE_ACTIVE;
+                                        mw.active.bg_fill = SURFACE_ACTIVE;
+                                        mw.active.rounding = Rounding::same(6.0);
+                                        for m in [15u32, 30, 45, 60, 90] {
+                                            if ui.button(format!("{m} minutes")).clicked() {
+                                                self.player.set_sleep(SleepMode::Minutes(m), &self.settings);
+                                                self.toast(format!("Sleep timer set for {m} min"));
+                                                ui.close_menu();
+                                            }
+                                        }
+                                        if ui.button("End of track").clicked() {
+                                            self.player.set_sleep(SleepMode::EndOfTrack, &self.settings);
+                                            self.toast("Sleep timer: end of current track");
+                                            ui.close_menu();
+                                        }
+                                        if self.player.sleep_mode != SleepMode::Off
+                                            && ui.button("Cancel sleep timer").clicked()
+                                        {
+                                            self.player.set_sleep(SleepMode::Off, &self.settings);
+                                            ui.close_menu();
+                                        }
+                                    },
+                                );
                             });
 
                             let fav = cur.as_ref().map(|t| t.favorite).unwrap_or(false);
@@ -1593,17 +1664,6 @@ impl BeatsApp {
                             self.downloader.enqueue_many(tracks, &self.settings);
                             self.toast("Queued playlist for offline download");
                         }
-                        if chip_button(ui, "Export M3U", false).clicked() {
-                            if let Some(dest) = rfd::FileDialog::new()
-                                .set_file_name(format!("{}.m3u8", pl.name))
-                                .save_file()
-                            {
-                                match self.lib.export_m3u(pid, &dest) {
-                                    Ok(()) => self.toast("Exported M3U8 playlist"),
-                                    Err(e) => self.toast(e),
-                                }
-                            }
-                        }
                         if chip_button(ui, "Delete", false).clicked() {
                             self.lib.delete_playlist(pid);
                             self.refresh_caches();
@@ -1617,11 +1677,19 @@ impl BeatsApp {
 
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.track_filter)
-                    .desired_width(260.0)
-                    .hint_text("Filter tracks…"),
-            );
+            egui::Frame::none()
+                .fill(SURFACE_CARD)
+                .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                .rounding(Rounding::same(10.0))
+                .inner_margin(egui::Margin::symmetric(12.0, 7.0))
+                .show(ui, |ui| {
+                    ui.add_sized(
+                        vec2(260.0, 22.0),
+                        egui::TextEdit::singleline(&mut self.track_filter)
+                            .frame(false)
+                            .hint_text(RichText::new("Filter tracks…").color(TEXT_SECONDARY)),
+                    );
+                });
             if matches!(self.page, Page::Songs) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     for (key, lbl) in [
@@ -2200,11 +2268,24 @@ impl BeatsApp {
         ui.add_space(10.0);
 
         ui.horizontal(|ui| {
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.stream_query)
-                    .desired_width(ui.available_width() - 120.0)
-                    .hint_text("Search song/artist or paste Spotify / YouTube URL…"),
-            );
+            let q_w = (ui.available_width() - 140.0).max(200.0);
+            let resp = egui::Frame::none()
+                .fill(SURFACE_CARD)
+                .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                .rounding(Rounding::same(10.0))
+                .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                .show(ui, |ui| {
+                    ui.add_sized(
+                        vec2(q_w, 22.0),
+                        egui::TextEdit::singleline(&mut self.stream_query)
+                            .frame(false)
+                            .hint_text(
+                                RichText::new("Search song/artist or paste Spotify / YouTube URL…")
+                                    .color(TEXT_SECONDARY),
+                            ),
+                    )
+                })
+                .inner;
             let go = pill_button(ui, if self.stream_busy { "Working…" } else { "Go" }, true).clicked()
                 || (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
             if go && !self.stream_busy && !self.stream_query.trim().is_empty() {
@@ -2353,7 +2434,7 @@ impl BeatsApp {
                         changed = true;
                     }
                     ui.label(
-                        RichText::new("Bypasses the Windows mixer to send native sample rates directly to your DAC. Disables crossfade while active and falls back to Shared Mode if unsupported.")
+                        RichText::new("Bypasses the Windows mixer to send native sample rates directly to your DAC.\nDisables crossfade while active and falls back to Shared Mode if unsupported.")
                             .small()
                             .color(TEXT_MUTED),
                     );

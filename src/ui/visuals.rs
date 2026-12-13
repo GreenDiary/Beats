@@ -156,10 +156,7 @@ pub fn paint_vinyl_hero(
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
             Color32::WHITE,
         );
-        // Subtle red live-playing dot in bottom-right corner
-        if playing {
-            p.rect_filled(Rect::from_center_size(pos2(art_rect.right() - 12.0, art_rect.bottom() - 12.0), vec2(9.0, 9.0)), Rounding::same(2.2), ACCENT_RED);
-        }
+
     } else {
         // Minimalist Nothing/Beats turntable graphic
         p.circle_filled(c, r, ACCENT_WHITE);

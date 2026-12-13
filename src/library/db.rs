@@ -1,7 +1,6 @@
-//! SQLite-backed music library with WAL mode, smart lists, playlists, and M3U/M3U8 support.
+//! SQLite-backed music library with WAL mode, smart lists, and custom playlists.
 use crate::config::data_dir;
 use rusqlite::{params, Connection, OptionalExtension, Row};
-use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -826,50 +825,6 @@ impl Library {
                 params![stream_track_id, local_track_id],
             );
         }
-    }
-
-    pub fn export_m3u(&self, pid: i64, dest: &Path) -> Result<(), String> {
-        let tracks = self.playlist_tracks(pid);
-        let mut out = String::from("#EXTM3U\n");
-        for t in tracks {
-            out.push_str(&format!(
-                "#EXTINF:{},{} - {}\n{}\n",
-                t.duration.round() as i64,
-                t.artist,
-                t.title,
-                t.path
-            ));
-        }
-        fs::write(dest, out).map_err(|e| format!("export m3u failed: {e}"))
-    }
-
-    pub fn import_m3u(&self, src: &Path) -> Result<i64, String> {
-        let content = fs::read_to_string(src).map_err(|e| format!("read m3u failed: {e}"))?;
-        let name = src
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Imported Playlist");
-        let pid = self.create_playlist(name, None, None, None)?;
-        let base_dir = src.parent().unwrap_or_else(|| Path::new("."));
-        let mut ids = Vec::new();
-        for line in content.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            let p = Path::new(trimmed);
-            let full = if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                base_dir.join(p)
-            };
-            let key = full.to_string_lossy().to_string();
-            if let Some(t) = self.get_track_by_path(&key) {
-                ids.push(t.id);
-            }
-        }
-        self.add_to_playlist(pid, &ids);
-        Ok(pid)
     }
 
     pub fn similar_tracks(&self, seed: &Track, limit: usize) -> Vec<Track> {

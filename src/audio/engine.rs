@@ -14,7 +14,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const BLOCK_FRAMES: usize = 2048;
-const MAX_QUEUED_FRAMES: usize = 48000 / 2; // ~0.5s buffer
+const AUDIO_CHUNK_FRAMES: usize = 512;
+const INITIAL_BUF_CAPACITY: usize = 48000 * 2;
 
 #[derive(Debug, Clone)]
 pub struct TrackSource {
@@ -48,8 +49,7 @@ pub enum EngineEvent {
     Error(String),
 }
 
-/// Extensible backend trait: v1 implements RodioWasapiSharedBackend;
-/// a future `WasapiExclusiveBackend` can implement this exact trait.
+/// Audio output backend trait implemented by RodioWasapiSharedBackend and WasapiExclusiveBackend.
 pub trait AudioBackend {
     fn open_stream(
         &mut self,
@@ -134,13 +134,14 @@ pub fn list_output_devices() -> Vec<String> {
 
 struct SharedPlaybackBuf {
     queue: VecDeque<[f32; 2]>,
-    played_frames: u64,
-    fade_gain: f32,
 }
 
-/// Custom `rodio::Source<Item = f32>` pulling DSP-processed stereo frames from the engine thread.
+/// Custom `rodio::Source<Item = f32>` pulling DSP-processed stereo frames in 512-frame batches
+/// to minimize mutex contention on the real-time audio callback thread.
 pub struct BeatsAudioSource {
     buf: Arc<Mutex<SharedPlaybackBuf>>,
+    buf_gen: Arc<AtomicU64>,
+    played_frames: Arc<AtomicU64>,
     analyzer: Arc<SharedAnalyzer>,
     sample_rate: u32,
     paused: Arc<AtomicBool>,
@@ -148,6 +149,10 @@ pub struct BeatsAudioSource {
     muted: Arc<AtomicBool>,
     consumer_ticks: Arc<AtomicU64>,
     fade_step: f32,
+    fade_gain: f32,
+    local_buf: Vec<[f32; 2]>,
+    local_pos: usize,
+    local_gen: u64,
     pending_r: Option<f32>,
     tap_accum: Vec<[f32; 2]>,
 }
@@ -156,6 +161,8 @@ impl BeatsAudioSource {
     #[allow(clippy::too_many_arguments)]
     fn new(
         buf: Arc<Mutex<SharedPlaybackBuf>>,
+        buf_gen: Arc<AtomicU64>,
+        played_frames: Arc<AtomicU64>,
         analyzer: Arc<SharedAnalyzer>,
         sample_rate: u32,
         paused: Arc<AtomicBool>,
@@ -165,8 +172,11 @@ impl BeatsAudioSource {
         fade_pause_ms: u32,
     ) -> Self {
         let fade_samples = ((sample_rate as f32) * (fade_pause_ms.max(10) as f32 / 1000.0)).max(1.0);
+        let initial_gen = buf_gen.load(Ordering::Acquire);
         Self {
             buf,
+            buf_gen,
+            played_frames,
             analyzer,
             sample_rate,
             paused,
@@ -174,8 +184,39 @@ impl BeatsAudioSource {
             muted,
             consumer_ticks,
             fade_step: 1.0 / fade_samples,
+            fade_gain: 0.0,
+            local_buf: Vec::with_capacity(AUDIO_CHUNK_FRAMES),
+            local_pos: 0,
+            local_gen: initial_gen,
             pending_r: None,
             tap_accum: Vec::with_capacity(256),
+        }
+    }
+
+    #[inline]
+    fn pop_frame(&mut self) -> Option<[f32; 2]> {
+        let cur_gen = self.buf_gen.load(Ordering::Acquire);
+        if cur_gen != self.local_gen {
+            self.local_buf.clear();
+            self.local_pos = 0;
+            self.local_gen = cur_gen;
+        }
+        if self.local_pos >= self.local_buf.len() {
+            self.local_buf.clear();
+            self.local_pos = 0;
+            if let Ok(mut guard) = self.buf.lock() {
+                let take = guard.queue.len().min(AUDIO_CHUNK_FRAMES);
+                if take > 0 {
+                    self.local_buf.extend(guard.queue.drain(..take));
+                }
+            }
+        }
+        if self.local_pos < self.local_buf.len() {
+            let f = self.local_buf[self.local_pos];
+            self.local_pos += 1;
+            Some(f)
+        } else {
+            None
         }
     }
 }
@@ -197,27 +238,25 @@ impl Iterator for BeatsAudioSource {
         };
 
         let mut frame = [0.0_f32, 0.0_f32];
-        if let Ok(mut guard) = self.buf.lock() {
-            if is_paused {
-                guard.fade_gain = (guard.fade_gain - self.fade_step).max(0.0);
-                if guard.fade_gain > 0.0 {
-                    if let Some(f) = guard.queue.pop_front() {
-                        frame = [f[0] * guard.fade_gain, f[1] * guard.fade_gain];
-                        guard.played_frames += 1;
-                    }
+        if is_paused {
+            self.fade_gain = (self.fade_gain - self.fade_step).max(0.0);
+            if self.fade_gain > 0.0 {
+                if let Some(f) = self.pop_frame() {
+                    frame = [f[0] * self.fade_gain, f[1] * self.fade_gain];
+                    self.played_frames.fetch_add(1, Ordering::Relaxed);
                 }
-            } else {
-                guard.fade_gain = (guard.fade_gain + self.fade_step).min(1.0);
-                if let Some(f) = guard.queue.pop_front() {
-                    frame = [f[0] * guard.fade_gain, f[1] * guard.fade_gain];
-                    guard.played_frames += 1;
-                }
+            }
+        } else {
+            self.fade_gain = (self.fade_gain + self.fade_step).min(1.0);
+            if let Some(f) = self.pop_frame() {
+                frame = [f[0] * self.fade_gain, f[1] * self.fade_gain];
+                self.played_frames.fetch_add(1, Ordering::Relaxed);
             }
         }
 
         self.tap_accum.push(frame);
         if self.tap_accum.len() >= 256 {
-            if let Ok(mut ring) = self.analyzer.ring.lock() {
+            if let Ok(mut ring) = self.analyzer.ring.try_lock() {
                 ring.push(&self.tap_accum);
             }
             self.tap_accum.clear();
@@ -274,7 +313,7 @@ pub struct AudioEngine {
     paused: Arc<AtomicBool>,
     volume_bits: Arc<AtomicU32>,
     muted: Arc<AtomicBool>,
-    playback_buf: Arc<Mutex<SharedPlaybackBuf>>,
+    played_frames: Arc<AtomicU64>,
     current_sr: Arc<AtomicU32>,
     base_pos_bits: Arc<Mutex<f64>>,
     exclusive_active: Arc<AtomicBool>,
@@ -302,10 +341,10 @@ impl AudioEngine {
         let volume_bits = Arc::new(AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()));
         let muted_flag = Arc::new(AtomicBool::new(muted));
         let playback_buf = Arc::new(Mutex::new(SharedPlaybackBuf {
-            queue: VecDeque::with_capacity(MAX_QUEUED_FRAMES),
-            played_frames: 0,
-            fade_gain: 0.0,
+            queue: VecDeque::with_capacity(INITIAL_BUF_CAPACITY),
         }));
+        let buf_gen = Arc::new(AtomicU64::new(0));
+        let played_frames = Arc::new(AtomicU64::new(0));
         let current_sr = Arc::new(AtomicU32::new(48000));
         let base_pos_bits = Arc::new(Mutex::new(0.0_f64));
         let exclusive_active = Arc::new(AtomicBool::new(false));
@@ -315,6 +354,8 @@ impl AudioEngine {
         let vol_t = Arc::clone(&volume_bits);
         let muted_t = Arc::clone(&muted_flag);
         let buf_t = Arc::clone(&playback_buf);
+        let gen_t = Arc::clone(&buf_gen);
+        let played_t = Arc::clone(&played_frames);
         let sr_t = Arc::clone(&current_sr);
         let base_pos_t = Arc::clone(&base_pos_bits);
         let excl_active_t = Arc::clone(&exclusive_active);
@@ -337,6 +378,8 @@ impl AudioEngine {
                     vol_t,
                     muted_t,
                     buf_t,
+                    gen_t,
+                    played_t,
                     sr_t,
                     base_pos_t,
                     excl_active_t,
@@ -351,7 +394,7 @@ impl AudioEngine {
             paused,
             volume_bits,
             muted: muted_flag,
-            playback_buf,
+            played_frames,
             current_sr,
             base_pos_bits,
             exclusive_active,
@@ -441,11 +484,7 @@ impl AudioEngine {
     pub fn position(&self) -> f64 {
         let sr = self.current_sr.load(Ordering::Relaxed).max(1) as f64;
         let base = self.base_pos_bits.lock().map(|g| *g).unwrap_or(0.0);
-        let played = self
-            .playback_buf
-            .lock()
-            .map(|g| g.played_frames)
-            .unwrap_or(0);
+        let played = self.played_frames.load(Ordering::Relaxed);
         base + played as f64 / sr
     }
 
@@ -483,6 +522,8 @@ fn producer_loop(
     volume_bits: Arc<AtomicU32>,
     muted: Arc<AtomicBool>,
     playback_buf: Arc<Mutex<SharedPlaybackBuf>>,
+    buf_gen: Arc<AtomicU64>,
+    played_frames: Arc<AtomicU64>,
     current_sr: Arc<AtomicU32>,
     base_pos_bits: Arc<Mutex<f64>>,
     exclusive_active: Arc<AtomicBool>,
@@ -498,6 +539,8 @@ fn producer_loop(
     let make_source = |sr: u32| -> BeatsAudioSource {
         BeatsAudioSource::new(
             Arc::clone(&playback_buf),
+            Arc::clone(&buf_gen),
+            Arc::clone(&played_frames),
             Arc::clone(&analyzer),
             sr,
             Arc::clone(&paused),
@@ -650,8 +693,9 @@ fn producer_loop(
                     paused.store(true, Ordering::Relaxed);
                     if let Ok(mut g) = playback_buf.lock() {
                         g.queue.clear();
-                        g.played_frames = 0;
                     }
+                    buf_gen.fetch_add(1, Ordering::Release);
+                    played_frames.store(0, Ordering::Relaxed);
                     if let Ok(mut bp) = base_pos_bits.lock() {
                         *bp = 0.0;
                     }
@@ -665,8 +709,9 @@ fn producer_loop(
                         if let Ok(()) = dec.seek(sec) {
                             if let Ok(mut g) = playback_buf.lock() {
                                 g.queue.clear();
-                                g.played_frames = 0;
                             }
+                            buf_gen.fetch_add(1, Ordering::Release);
+                            played_frames.store(0, Ordering::Relaxed);
                             if let Ok(mut bp) = base_pos_bits.lock() {
                                 *bp = sec.max(0.0);
                             }
@@ -701,8 +746,9 @@ fn producer_loop(
                     xf_pos = 0;
                     if let Ok(mut g) = playback_buf.lock() {
                         g.queue.clear();
-                        g.played_frames = 0;
                     }
+                    buf_gen.fetch_add(1, Ordering::Release);
+                    played_frames.store(0, Ordering::Relaxed);
                     match open_src(&src, start_sec) {
                         Ok(dec) => {
                             let fmt = dec.format();
@@ -836,10 +882,11 @@ fn producer_loop(
             }
         }
 
-        // Check buffer headroom
+        // Check sample-rate-scaled buffer headroom (~1.5s at any sample rate)
+        let max_queued = (stream_sr as usize).max(48_000) * 3 / 2;
         let queued = playback_buf.lock().map(|g| g.queue.len()).unwrap_or(0);
-        if active_dec.is_none() || queued >= MAX_QUEUED_FRAMES {
-            thread::sleep(Duration::from_millis(8));
+        if active_dec.is_none() || queued >= max_queued {
+            thread::sleep(Duration::from_millis(4));
             continue;
         }
 
@@ -883,7 +930,7 @@ fn producer_loop(
                     let dur = src.duration;
                     let sr = stream_sr.max(1) as f64;
                     let base = base_pos_bits.lock().map(|g| *g).unwrap_or(0.0);
-                    let played = playback_buf.lock().map(|g| g.played_frames).unwrap_or(0);
+                    let played = played_frames.load(Ordering::Relaxed);
                     let pos = base + (played + queued as u64) as f64 / sr;
                     let preload_lead = if eff_crossfade > 0.1 {
                         eff_crossfade as f64 + 4.5
@@ -916,7 +963,7 @@ fn producer_loop(
                 let dur = src.duration;
                 let sr = stream_sr.max(1) as f64;
                 let base = base_pos_bits.lock().map(|g| *g).unwrap_or(0.0);
-                let played = playback_buf.lock().map(|g| g.played_frames).unwrap_or(0);
+                let played = played_frames.load(Ordering::Relaxed);
                 let pos = base + (played + queued as u64) as f64 / sr;
                 if dur > eff_crossfade as f64 + 1.0 && dur - pos <= eff_crossfade as f64 {
                     if let Some((nd, ns)) = preloaded_next.take() {
@@ -969,9 +1016,7 @@ fn producer_loop(
                     if let Ok(mut bp) = base_pos_bits.lock() {
                         *bp = elapsed_sec;
                     }
-                    if let Ok(mut g) = playback_buf.lock() {
-                        g.played_frames = 0;
-                    }
+                    played_frames.store(0, Ordering::Relaxed);
                     if let Ok(mut l) = analyzer.loudness.lock() {
                         l.reset(stream_sr);
                     }
@@ -996,9 +1041,7 @@ fn producer_loop(
                             if let Ok(mut bp) = base_pos_bits.lock() {
                                 *bp = 0.0;
                             }
-                            if let Ok(mut g) = playback_buf.lock() {
-                                g.played_frames = 0;
-                            }
+                            played_frames.store(0, Ordering::Relaxed);
                             if let Ok(mut l) = analyzer.loudness.lock() {
                                 l.reset(stream_sr);
                             }
