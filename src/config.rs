@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 pub const APP_NAME: &str = "Beats";
-pub const APP_VERSION: &str = "1.4.1";
+pub const APP_VERSION: &str = "1.4.2";
 pub const APP_TAGLINE: &str = "Pure black. Pure sound.";
 pub const APP_REPO: &str = "https://github.com/GreenDiary/Beats";
 pub const APP_ID: &str = "GreenDiary.Beats";

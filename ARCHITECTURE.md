@@ -1,6 +1,6 @@
 # Beats — System Architecture & Technical Reference
 
-> **Version**: `1.4.1` · **Target**: `x86_64-pc-windows-msvc` (Windows 11) · **Language**: Rust (Edition 2021)  
+> **Version**: `1.4.2` · **Target**: `x86_64-pc-windows-msvc` (Windows 11) · **Language**: Rust (Edition 2021)  
 > For the user-facing overview, screenshots, and download links, see [README.md](README.md).
 
 ---
@@ -173,7 +173,7 @@ src/
 - **Release Profile (`Cargo.toml`)**: `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`, plus Windows manifest & icon embedding via `build.rs` (`winresource`).
 - **Unit Tests**: DSP soft-limiter ceiling verification, flat-EQ 0 dB unity response verification, and `.lrc` timestamp parsing tests (`cargo test --target x86_64-pc-windows-msvc`).
 - **GitHub Actions (`.github/workflows/build.yml`)**:
-  - **Branch pushes (`main`) / PRs**: Runs unit tests, builds the optimized MSVC release binary, and uploads a single **`Beats-1.4.1-portable-x64.exe`** artifact for fast testing.
+  - **Branch pushes (`main`) / PRs**: Runs unit tests, builds the optimized MSVC release binary, and uploads a single **`Beats-1.4.2-portable-x64.exe`** artifact for fast testing.
   - **Version tags (`v*`)**: Builds and attaches all three distribution packages to a GitHub Release:
     1. `Beats-<version>-portable-x64.exe` (single-file portable executable)
     2. `Beats-<version>-portable-x64.zip` (portable bundle with `README.md` and `LICENSE`)

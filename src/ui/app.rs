@@ -220,6 +220,7 @@ pub struct BeatsApp {
     smtc_cover_tx: mpsc::Sender<(i64, Option<String>)>,
     smtc_cover_rx: mpsc::Receiver<(i64, Option<String>)>,
     last_fs_scan: Instant,
+    update_notified: bool,
 }
 
 impl BeatsApp {
@@ -337,6 +338,7 @@ impl BeatsApp {
             smtc_cover_tx,
             smtc_cover_rx,
             last_fs_scan: Instant::now(),
+            update_notified: false,
         };
         app.refresh_caches();
         app
@@ -2307,13 +2309,14 @@ impl BeatsApp {
         ui.add_space(12.0);
 
         let mut changed = false;
-        let card_min_w = (ui.available_width() - 12.0).clamp(360.0, 820.0);
+        let full_w = (ui.available_width() - 12.0).max(360.0);
         ScrollArea::vertical().id_salt("settings_scroll").auto_shrink([false, false]).show(ui, |ui| {
-            ui.set_min_width(card_min_w);
+            ui.set_min_width(full_w);
             match tab {
             SettingsTab::Audio => {
-                card_frame().show(ui, |ui| {
-                    ui.set_min_width(card_min_w - 28.0);
+                ui.vertical(|ui| {
+                    ui.set_width(full_w);
+                    ui.add_space(4.0);
                     let excl_on = self.player.engine.is_exclusive_active();
                     if excl_on {
                         ui.label(RichText::new("OUTPUT DEVICE (WASAPI EXCLUSIVE · BIT-PERFECT)").monospace().small().color(ACCENT_GREEN));
@@ -2439,8 +2442,9 @@ impl BeatsApp {
                 });
             }
             SettingsTab::Library => {
-                card_frame().show(ui, |ui| {
-                    ui.set_min_width(card_min_w - 28.0);
+                ui.vertical(|ui| {
+                    ui.set_width(full_w);
+                    ui.add_space(4.0);
                     changed |= ui.checkbox(&mut self.settings.scan_on_start, "Scan watched folders on startup").changed();
                     if ui.checkbox(&mut self.settings.watch_folders, "Watch folders for live changes").changed() {
                         self.scanner.refresh_watch(self.settings.watch_folders);
@@ -2460,8 +2464,9 @@ impl BeatsApp {
                 });
             }
             SettingsTab::Lyrics => {
-                card_frame().show(ui, |ui| {
-                    ui.set_min_width(card_min_w - 28.0);
+                ui.vertical(|ui| {
+                    ui.set_width(full_w);
+                    ui.add_space(4.0);
                     changed |= ui.checkbox(&mut self.settings.online_lyrics, "Auto-fetch lyrics online (LRCLIB)").changed();
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
@@ -2497,16 +2502,21 @@ impl BeatsApp {
                 });
             }
             SettingsTab::Streaming => {
-                card_frame().show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(full_w);
+                    ui.add_space(4.0);
                     let ytdlp_ok = self.cached_ytdlp.clone();
                     let ffmpeg_ok = self.cached_ffmpeg.clone();
                     let js_ok = self.cached_js_runtime.clone();
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("yt-dlp:").monospace().color(TEXT_SECONDARY));
-                        ui.label(
-                            RichText::new(ytdlp_ok.as_deref().unwrap_or("Not installed"))
-                                .monospace()
-                                .color(if ytdlp_ok.is_some() { ACCENT_WHITE } else { ACCENT_RED }),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(ytdlp_ok.as_deref().unwrap_or("Not installed"))
+                                    .monospace()
+                                    .color(if ytdlp_ok.is_some() { ACCENT_WHITE } else { ACCENT_RED }),
+                            )
+                            .wrap(),
                         );
                         if ytdlp_ok.is_none() {
                             let lbl = if self.ytdlp_downloading { "Downloading…" } else { "Download yt-dlp (Official)" };
@@ -2536,10 +2546,13 @@ impl BeatsApp {
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("ffmpeg:").monospace().color(TEXT_SECONDARY));
-                        ui.label(
-                            RichText::new(ffmpeg_ok.as_deref().unwrap_or("Not installed"))
-                                .monospace()
-                                .color(if ffmpeg_ok.is_some() { ACCENT_WHITE } else { ACCENT_RED }),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(ffmpeg_ok.as_deref().unwrap_or("Not installed"))
+                                    .monospace()
+                                    .color(if ffmpeg_ok.is_some() { ACCENT_WHITE } else { ACCENT_RED }),
+                            )
+                            .wrap(),
                         );
                         if ffmpeg_ok.is_none() {
                             let lbl = if self.ffmpeg_downloading { "Downloading…" } else { "Download FFmpeg (Official)" };
@@ -2563,10 +2576,13 @@ impl BeatsApp {
                             .as_ref()
                             .map(|(rt, p)| format!("{rt} ({p})"))
                             .unwrap_or_else(|| "Not installed (recommended for YouTube)".to_string());
-                        ui.label(
-                            RichText::new(js_text)
-                                .monospace()
-                                .color(if js_ok.is_some() { ACCENT_WHITE } else { ACCENT_RED }),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(js_text)
+                                    .monospace()
+                                    .color(if js_ok.is_some() { ACCENT_WHITE } else { ACCENT_RED }),
+                            )
+                            .wrap(),
                         );
                         if js_ok.is_none() {
                             let lbl = if self.deno_downloading { "Downloading…" } else { "Download Deno (Official)" };
@@ -2654,8 +2670,9 @@ impl BeatsApp {
                 });
             }
             SettingsTab::Shortcuts => {
-                card_frame().show(ui, |ui| {
-                    ui.set_min_width(card_min_w - 28.0);
+                ui.vertical(|ui| {
+                    ui.set_width(full_w);
+                    ui.add_space(4.0);
                     egui::Grid::new("shortcuts_grid").num_columns(2).spacing([28.0, 6.0]).show(ui, |ui| {
                         for (k, desc) in [
                             ("Space", "Play / Pause"),
@@ -2689,9 +2706,10 @@ impl BeatsApp {
         }
     }
 
-    fn show_about(&self, ui: &mut Ui) {
+    fn show_about(&mut self, ui: &mut Ui) {
         const LICENSE_TEXT: &str = include_str!("../../LICENSE");
         let stats = self.lib.stats();
+        let upd_status = crate::platform::updater::current_status();
         ScrollArea::vertical().id_salt("about_scroll").auto_shrink([false, false]).show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(16.0);
@@ -2712,8 +2730,54 @@ impl BeatsApp {
                     .color(TEXT_MUTED),
                 );
                 ui.add_space(12.0);
-                if pill_button(ui, "Open GitHub Repository", false).clicked() {
-                    let _ = open::that(APP_REPO);
+                ui.horizontal(|ui| {
+                    let avail = ui.available_width();
+                    let row_w = 340.0_f32.min(avail);
+                    ui.add_space(((avail - row_w) * 0.5).max(0.0));
+                    if pill_button(ui, "Open GitHub Repository", false).clicked() {
+                        let _ = open::that(APP_REPO);
+                    }
+                    ui.add_space(8.0);
+                    match &upd_status {
+                        crate::platform::updater::UpdateStatus::ReadyToRestart(ver) => {
+                            if pill_button(ui, &format!("Restart to Apply {ver}"), true).clicked() {
+                                self.settings.save();
+                                if let Err(e) = crate::platform::updater::restart_into_updated_app() {
+                                    self.toast(e);
+                                }
+                            }
+                        }
+                        crate::platform::updater::UpdateStatus::InstallerReady { version, path } => {
+                            if pill_button(ui, &format!("Install Update {version}"), true).clicked() {
+                                self.settings.save();
+                                if let Err(e) = crate::platform::updater::launch_installer_and_exit(path) {
+                                    self.toast(e);
+                                }
+                            }
+                        }
+                        crate::platform::updater::UpdateStatus::Checking => {
+                            ui.label(RichText::new("Checking for updates...").small().color(TEXT_SECONDARY));
+                        }
+                        crate::platform::updater::UpdateStatus::Downloading(ver) => {
+                            ui.label(RichText::new(format!("Downloading {ver}...")).small().color(ACCENT_GREEN));
+                        }
+                        _ => {
+                            if pill_button(ui, "Check for Updates", false).clicked() {
+                                crate::platform::updater::trigger_manual_check();
+                            }
+                        }
+                    }
+                });
+                match &upd_status {
+                    crate::platform::updater::UpdateStatus::UpToDate => {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(format!("You are on the latest version (v{APP_VERSION}).")).small().color(ACCENT_GREEN));
+                    }
+                    crate::platform::updater::UpdateStatus::Failed(err) => {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(format!("Update check failed: {err}")).small().color(TEXT_MUTED));
+                    }
+                    _ => {}
                 }
             });
 
@@ -2774,6 +2838,19 @@ impl BeatsApp {
 
 impl eframe::App for BeatsApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        if !self.update_notified {
+            match crate::platform::updater::current_status() {
+                crate::platform::updater::UpdateStatus::ReadyToRestart(ver) => {
+                    self.update_notified = true;
+                    self.toast(format!("Beats {ver} downloaded — open About to restart & apply"));
+                }
+                crate::platform::updater::UpdateStatus::InstallerReady { version, .. } => {
+                    self.update_notified = true;
+                    self.toast(format!("Beats {version} ready — open About to install update"));
+                }
+                _ => {}
+            }
+        }
         if !self.dwm_applied && apply_dark_rounded_frame() {
             self.dwm_applied = true;
         }
