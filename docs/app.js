@@ -12,38 +12,44 @@
     home: {
       src: "screenshots/home.png",
       title: "Home Dashboard",
-      desc: "Quick-mix shortcuts, horizontal starter playlists, adaptive cover-art glow, and live Queue.",
-      glow: "106, 68, 56"
+      desc: "Quick-mix shortcuts, horizontal starter playlists, Discovery Mix autoplay, and adaptive cover-art glow.",
+      glow: "126, 44, 52"
     },
     songs: {
       src: "screenshots/songs.png",
       title: "Virtualized Songs Library",
-      desc: "Scroll 1,200+ lossless & hi-res tracks effortlessly with instant filtering and audio-reactive green bars.",
-      glow: "34, 88, 128"
+      desc: "Scroll 1,200+ lossless & hi-res tracks effortlessly with instant filtering, LOSSLESS/HI-RES badges, and reactive green bars.",
+      glow: "118, 42, 46"
     },
-    compact: {
-      src: "screenshots/compact-sidebar.png",
-      title: "Collapsible Sidebar & Adaptive Glow",
-      desc: "Icon-only compact sidebar mode with real-time cover-art cross-fade background.",
-      glow: "126, 72, 34"
+    queue: {
+      src: "screenshots/home-queue.png",
+      title: "Live Queue Drawer & Adaptive Glow",
+      desc: "Collapsed icon sidebar paired with the live 52-track Queue drawer and real-time cover-art cross-fade background.",
+      glow: "88, 52, 134"
     },
     nowplaying: {
       src: "screenshots/now-playing.png",
       title: "Now Playing · Signal Analyzer & Synced Lyrics",
-      desc: "Live L/R meters, EBU R128 LUFS & DR telemetry, Hi-Res badge, and click-to-seek synced lyrics.",
-      glow: "32, 74, 114"
+      desc: "Live L/R meters, EBU R128 LUFS & DR telemetry, Hi-Res Lossless badge, and click-to-seek synced lyrics.",
+      glow: "84, 50, 128"
     },
     equalizer: {
       src: "screenshots/equalizer.png",
       title: "10-Band Parametric Equalizer",
-      desc: "RBJ biquad parametric EQ with live response curve, 14 built-in presets, and custom profiles.",
-      glow: "36, 78, 118"
+      desc: "RBJ biquad parametric EQ with live response curve, 14 built-in presets, preamp, bass boost, and custom profiles.",
+      glow: "84, 50, 128"
+    },
+    audio: {
+      src: "screenshots/audio-settings.png",
+      title: "WASAPI Exclusive & Audio Settings",
+      desc: "Bit-perfect DAC output toggle, gapless playback, crossfade, loudness leveling, soft limiter, and stereo controls.",
+      glow: "84, 50, 128"
     },
     fullscreen: {
       src: "screenshots/fullscreen.png",
       title: "Immersive Fullscreen (F11)",
-      desc: "Zero-jitter borderless fullscreen experience with real-time lyrics and signal metering.",
-      glow: "30, 68, 106"
+      desc: "Zero-jitter borderless fullscreen experience with real-time synced lyrics and loudness telemetry.",
+      glow: "84, 50, 128"
     }
   };
 

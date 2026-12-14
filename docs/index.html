@@ -45,7 +45,7 @@
             <span class="accent">Built natively in Rust.</span>
           </h1>
           <p class="hero-sub">
-            Beats is a borderless, ultra-lightweight desktop music player built natively in Rust — combining bit-perfect WASAPI Exclusive Mode, Hi-Res lossless &amp; DSD playback, real-time EBU R128 loudness metering, a 10-band parametric EQ, synced lyrics, and YouTube Music streaming in a compact ~20 MB app.
+            Beats is a borderless, ultra-lightweight desktop music player built natively in Rust — combining a lock-free audio engine, bit-perfect WASAPI Exclusive Mode, Hi-Res lossless &amp; DSD playback, real-time EBU R128 loudness metering, a 10-band parametric EQ, synced lyrics, and YouTube Music streaming in a compact ~20 MB app.
           </p>
           <div class="hero-cta">
             <a id="hero-dl-btn" class="btn btn-primary" href="https://github.com/GreenDiary/Beats/releases/latest/download/Beats-1.4.5-setup-x64.exe">
@@ -60,7 +60,7 @@
         <div class="stage-frame">
           <img id="stage-img" src="screenshots/home.png" alt="Beats — Home Dashboard" decoding="async" fetchpriority="high" />
           <div class="stage-caption">
-            <span><strong id="stage-title">Home Dashboard</strong> — <span id="stage-desc">Quick-mix shortcuts, horizontal starter playlists, adaptive cover-art glow, and live Queue.</span></span>
+            <span><strong id="stage-title">Home Dashboard</strong> — <span id="stage-desc">Quick-mix shortcuts, horizontal starter playlists, Discovery Mix autoplay, and adaptive cover-art glow.</span></span>
             <span>Click a tab below to switch view &amp; ambient theme</span>
           </div>
         </div>
@@ -68,9 +68,10 @@
         <div class="stage-tabs" role="tablist" aria-label="App interface views">
           <button class="stage-tab active" role="tab" aria-selected="true" data-view="home">Home</button>
           <button class="stage-tab" role="tab" aria-selected="false" data-view="songs">Songs Library</button>
-          <button class="stage-tab" role="tab" aria-selected="false" data-view="compact">Compact Sidebar</button>
+          <button class="stage-tab" role="tab" aria-selected="false" data-view="queue">Live Queue</button>
           <button class="stage-tab" role="tab" aria-selected="false" data-view="nowplaying">Now Playing &amp; Lyrics</button>
           <button class="stage-tab" role="tab" aria-selected="false" data-view="equalizer">10-Band EQ</button>
+          <button class="stage-tab" role="tab" aria-selected="false" data-view="audio">WASAPI Audio</button>
           <button class="stage-tab" role="tab" aria-selected="false" data-view="fullscreen">Fullscreen F11</button>
         </div>
       </div>
@@ -98,7 +99,7 @@
           <div class="metric-card">
             <div class="metric-value">0 ms</div>
             <div class="metric-label">Gapless Transitions</div>
-            <p class="metric-desc">Isolated audio thread with pre-buffered gapless playback, optional crossfade, and EBU R128 loudness leveling.</p>
+            <p class="metric-desc">Lock-free wait-free SPSC ring buffer with elevated OS audio threads, pre-buffered gapless playback, optional crossfade, and EBU R128 loudness leveling.</p>
           </div>
         </div>
       </div>
@@ -115,10 +116,10 @@
               Typical web-wrapped music players bundle an entire browser just to play audio, easily burning 350–600 MB of RAM and 150+ MB of disk space. Beats is written from scratch in native Rust and OpenGL so your music stays effortless even while gaming, coding, or multitasking.
             </p>
             <ul class="perf-bullets">
-              <li><span><strong>15–20 MB idle · 55–60 MB active RAM:</strong> Bounded single-worker LIFO artwork decoding (<code>128×128</code> true-LRU cache) plus automatic Windows working-set trimming when idle or minimized.</span></li>
+              <li><span><strong>15–20 MB idle · 55–60 MB active RAM:</strong> Bounded single-worker LIFO artwork decoding (<code>128×128</code> true-LRU cache) plus automatic Windows working-set trimming when paused.</span></li>
+              <li><span><strong>Glitch-Free Minimized Playback:</strong> Lock-free 2.0 MB <code>SpscAudioRing</code>, elevated OS audio threads, and Windows 11 EcoQoS opt-out keep playback silky smooth in the background.</span></li>
               <li><span><strong>Zero-Spike Scrolling:</strong> Songs, Albums, Artists, and Queue use strict row virtualization — scroll thousands of tracks with flat CPU usage.</span></li>
               <li><span><strong>Adaptive Repaint Cadence:</strong> Drops to 2.5 fps when paused and 2 fps when minimized, waking smoothly only for active audio meters and visuals.</span></li>
-              <li><span><strong>Zero-Allocation Visualizer:</strong> Live 3-bar playing indicators run directly on the audio ring buffer in 256 scalar operations with zero heap churn.</span></li>
             </ul>
           </div>
 
@@ -176,13 +177,13 @@
           <article class="feature-card reveal">
             <span class="feature-badge">Bit-Perfect WASAPI</span>
             <h3>WASAPI Exclusive Mode</h3>
-            <p>Bypasses the Windows Audio Mixer to send native 44.1–192 kHz+ Hi-Res &amp; DSD-to-PCM streams straight to your DAC with bit-perfect DSP bypass, Windows-to-Beats volume hierarchy, virtual mixer safety (FxSound/FxStudio), and automatic Shared Mode fallback.</p>
+            <p>Bypasses the Windows Audio Mixer, DSP, EQ, and crossfade to send native 44.1–192 kHz+ Hi-Res &amp; DSD-to-PCM streams straight to your DAC with virtual mixer safety (FxSound/FxStudio) and automatic Shared Mode fallback.</p>
           </article>
 
           <article class="feature-card reveal">
             <span class="feature-badge">Audio &amp; DSP</span>
-            <h3>10-Band Parametric EQ &amp; Limiter</h3>
-            <p>RBJ biquad equalizer (31 Hz – 16 kHz) with live frequency curve, 14 presets + custom saves, preamp, bass boost, stereo width, balance, mono, ReplayGain, and a soft peak limiter.</p>
+            <h3>10-Band Parametric EQ &amp; Constant Volume</h3>
+            <p>RBJ biquad equalizer (31 Hz – 16 kHz) with live frequency curve, 14 presets + custom saves, ITU-R BS.775 surround downmix for constant volume across all codecs, preamp, bass boost, stereo width, balance, and optional soft limiter.</p>
           </article>
 
           <article class="feature-card reveal">
@@ -194,13 +195,13 @@
           <article class="feature-card reveal">
             <span class="feature-badge">Design</span>
             <h3>Dynamic Cover-Art Cross-Fade</h3>
-            <p>Pure #000000 canvas with floating #121212 panels, a collapsible icon-only sidebar, Back/Forward tab history, and a top ambient gradient that adapts smoothly to every album cover.</p>
+            <p>Pure #000000 canvas with floating #121212 panels, collapsible icon sidebar, crisp 24×24 vector transport controls, Back/Forward history, and a top ambient gradient that adapts smoothly to every album cover.</p>
           </article>
 
           <article class="feature-card reveal">
             <span class="feature-badge">Lyrics</span>
             <h3>Synced Lyrics &amp; LRCLIB Search</h3>
-            <p>Reads embedded lyrics and .lrc sidecars, auto-fetches synced lines from LRCLIB, supports click-to-seek, customizable offset/font size, and one-click library-wide lyrics fetching.</p>
+            <p>Reads embedded lyrics and .lrc sidecars, auto-fetches synced lines from LRCLIB, supports click-to-seek, interactive online search, customizable offset/font size, and one-click library-wide lyrics fetching.</p>
           </article>
 
           <article class="feature-card reveal">
@@ -212,13 +213,13 @@
           <article class="feature-card reveal">
             <span class="feature-badge">Windows 11</span>
             <h3>Native OS Integration &amp; Auto-Updates</h3>
-            <p>True Win11 Aero Snap, rounded DWM corners, taskbar hover controls (ITaskbarList3), SMTC progress seeking, global media keys, system tray, zero-jitter F11 fullscreen, and silent atomic GitHub auto-updates.</p>
+            <p>True Win11 Aero Snap, rounded DWM corners, taskbar hover controls (ITaskbarList3), SMTC with auto-cleaned temp artwork, global media keys, system tray, zero-jitter F11 fullscreen, and silent atomic GitHub auto-updates.</p>
           </article>
 
           <article class="feature-card reveal">
             <span class="feature-badge">Library</span>
-            <h3>SQLite WAL &amp; 8 Smart Lists</h3>
-            <p>Instant search (Ctrl+K), watched folders with automatic background rescans, custom playlists, and auto-curated lists including Lossless, Hi-Res, Discovery, and Most Played.</p>
+            <h3>Dual-Conn SQLite WAL &amp; 8 Smart Lists</h3>
+            <p>Instant global search (Ctrl+K) with one-click exit, watched folders with background rescans, reliable last-played resume after reboot/sleep, and 8 Smart Lists including Discovery Mix autoplay, Lossless, and Hi-Res.</p>
           </article>
 
           <article class="feature-card reveal">
@@ -308,7 +309,7 @@
             <div class="edu-box">
               <h4><span class="tag-lossy">LOSSY</span> Lightweight Everyday Fun</h4>
               <p>
-                <strong>MP3, AAC, Opus, OGG</strong> keep file sizes tiny while sounding great on headphones and speakers. Beats pairs lossy tracks with its 10-band parametric EQ, ReplayGain loudness leveling, and instant YouTube Music streaming so every track — from 128 kbps streams to 24-bit masters — plays at consistent, punchy volume.
+                <strong>MP3, AAC, Opus, OGG</strong> keep file sizes tiny while sounding great on headphones and speakers. Beats pairs lossy tracks with its 10-band parametric EQ, ITU-R BS.775 downmix, and instant YouTube Music streaming so every track — from 128 kbps streams to 24-bit masters — plays at consistent, punchy volume.
               </p>
             </div>
           </div>
@@ -320,49 +321,33 @@
     <section class="section" id="screenshots">
       <div class="container">
         <div class="section-head reveal">
-          <span class="eyebrow">Interface Tour</span>
+          <span class="eyebrow">Interface Tour · v1.4.5</span>
           <h2 class="section-title">Designed to stay out of the music's way.</h2>
           <p class="section-desc">Click any screenshot to inspect it full-screen.</p>
         </div>
 
         <div class="gallery-grid">
           <figure class="gallery-card reveal">
-            <img src="screenshots/home.png" alt="Beats Home Dashboard" loading="lazy" decoding="async" />
+            <img src="screenshots/home.png" alt="Beats v1.4.5 Home Dashboard" loading="lazy" decoding="async" />
             <figcaption class="gallery-info">
               <h3>Home Dashboard</h3>
-              <p>Quick-mix shortcuts, horizontal starter playlists, and live Queue drawer.</p>
+              <p>Quick-mix shortcuts, 6 horizontal starter playlists, Discovery Mix autoplay, and adaptive cover-art glow.</p>
             </figcaption>
           </figure>
 
           <figure class="gallery-card reveal">
-            <img src="screenshots/songs.png" alt="Beats Songs Library" loading="lazy" decoding="async" />
+            <img src="screenshots/songs.png" alt="Beats Songs Library and Live Queue" loading="lazy" decoding="async" />
             <figcaption class="gallery-info">
               <h3>Songs Library &amp; Live Queue</h3>
-              <p>1,225+ tracks with instant sort/filter pills, Lossless/Hi-Res tags, and reactive green bars.</p>
+              <p>1,228+ tracks with instant sort/filter pills, LOSSLESS/HI-RES tags, and audio-reactive green bars.</p>
             </figcaption>
           </figure>
 
           <figure class="gallery-card reveal">
-            <img src="screenshots/compact-sidebar.png" alt="Beats Collapsed Sidebar and Adaptive Glow" loading="lazy" decoding="async" />
+            <img src="screenshots/home-queue.png" alt="Beats Adaptive Ambient Glow and Live Queue Drawer" loading="lazy" decoding="async" />
             <figcaption class="gallery-info">
-              <h3>Collapsible Sidebar &amp; Adaptive Glow</h3>
-              <p>Icon-only sidebar mode with warm cover-art cross-fade background.</p>
-            </figcaption>
-          </figure>
-
-          <figure class="gallery-card reveal">
-            <img src="screenshots/albums.png" alt="Beats Albums Grid" loading="lazy" decoding="async" />
-            <figcaption class="gallery-info">
-              <h3>Albums Wall</h3>
-              <p>Virtualized album art grid that scrolls at 60 fps with flat CPU &amp; RAM usage.</p>
-            </figcaption>
-          </figure>
-
-          <figure class="gallery-card reveal">
-            <img src="screenshots/artists.png" alt="Beats Artists Directory" loading="lazy" decoding="async" />
-            <figcaption class="gallery-info">
-              <h3>Artists Directory</h3>
-              <p>Circular artist portrait cards with album/track counts and instant detail views.</p>
+              <h3>Adaptive Glow &amp; Queue Drawer</h3>
+              <p>Live 52-track Queue drawer alongside the collapsed icon sidebar and cover-art cross-fade background.</p>
             </figcaption>
           </figure>
 
@@ -370,7 +355,7 @@
             <img src="screenshots/now-playing.png" alt="Beats Now Playing with Signal Analyzer and Synced Lyrics" loading="lazy" decoding="async" />
             <figcaption class="gallery-info">
               <h3>Now Playing · Signal Analyzer &amp; Synced Lyrics</h3>
-              <p>Real-time L/R meters, LUFS/DR telemetry, Hi-Res badge, and click-to-seek lyrics.</p>
+              <p>Real-time L/R meters, LUFS/DR telemetry, Hi-Res Lossless readout, click-to-seek lyrics, and online search.</p>
             </figcaption>
           </figure>
 
@@ -378,7 +363,7 @@
             <img src="screenshots/fullscreen.png" alt="Beats Immersive Fullscreen" loading="lazy" decoding="async" />
             <figcaption class="gallery-info">
               <h3>Immersive Fullscreen (F11)</h3>
-              <p>Zero-jitter borderless fullscreen mode with live lyrics and loudness telemetry.</p>
+              <p>Zero-jitter borderless fullscreen mode with live synced lyrics and loudness telemetry.</p>
             </figcaption>
           </figure>
 
@@ -386,7 +371,23 @@
             <img src="screenshots/equalizer.png" alt="Beats 10-Band Parametric Equalizer" loading="lazy" decoding="async" />
             <figcaption class="gallery-info">
               <h3>10-Band Parametric Equalizer</h3>
-              <p>Live response curve, 14 built-in presets, custom saves, and crisp vertical sliders.</p>
+              <p>Live RBJ biquad curve, 14 built-in presets, preamp, bass boost, and crisp vertical band sliders.</p>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card reveal">
+            <img src="screenshots/audio-settings.png" alt="Beats WASAPI Exclusive and Audio Settings" loading="lazy" decoding="async" />
+            <figcaption class="gallery-info">
+              <h3>WASAPI Exclusive &amp; Audio Settings</h3>
+              <p>Bit-perfect DAC output toggle, gapless playback, crossfade, loudness leveling, and stereo controls.</p>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card reveal">
+            <img src="screenshots/shortcuts.png" alt="Beats Keyboard Shortcuts Reference" loading="lazy" decoding="async" />
+            <figcaption class="gallery-info">
+              <h3>Keyboard Shortcuts Reference</h3>
+              <p>Built-in shortcut guide for playback, seeking, volume, search, queue, tag editor, and fullscreen.</p>
             </figcaption>
           </figure>
         </div>
@@ -399,7 +400,7 @@
         <div class="section-head reveal">
           <span class="eyebrow">Get Beats · <span data-version>v1.4.5</span></span>
           <h2 class="section-title">Choose the build that fits your setup.</h2>
-          <p class="section-desc">Free, open-source (MIT), and built directly via GitHub Actions on Windows 11 x64 — zero telemetry, zero ads, zero background updaters.</p>
+          <p class="section-desc">Free, open-source (MIT), and built directly via GitHub Actions on Windows 11 x64 — zero telemetry, zero ads, zero background bloat.</p>
         </div>
 
         <div class="dl-grid">

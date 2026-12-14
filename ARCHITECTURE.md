@@ -1,180 +1,407 @@
-# Beats — System Architecture & Technical Reference
+# Beats — Engineering Architecture & Developer Reference (`v1.4.5`)
 
-> **Version**: `1.4.5` · **Target**: `x86_64-pc-windows-msvc` (Windows 11) · **Language**: Rust (Edition 2021)  
-> For the user-facing overview, screenshots, and download links, see [README.md](README.md).
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 26 source files · 14,479 LOC · **Stable Release:** `v1.4.5`  
+> **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
----
-
-## 1. Architectural Philosophy & Design Goals
-
-Beats is engineered as a **single-binary, native Windows 11 desktop music player** designed around four core invariants:
-
-1. **Zero-Stutter Audio Priority**: Audio decoding, DSP filtering, and CPAL/WASAPI output run on isolated threads and never wait on UI rendering, database queries, or artwork decoding. The UI thread reads live audio telemetry using non-blocking `try_lock()`.
-2. **Bounded Memory & Ultra-Low Idle CPU**: Every subsystem that touches large libraries (thousands of tracks and high-res cover art) is strictly bounded—UI lists are row-virtualized (`show_rows`), artwork decoding runs on a single LIFO background worker with a fixed 96-slot true-LRU `128×128` texture cache, and idle Windows memory is periodically trimmed via `SetProcessWorkingSetSize`.
-3. **Borderless Native Chrome without Losing OS Ergonomics**: Rather than fighting Windows 11 with a frameless `WS_POPUP` window that breaks Aero Snap and taskbar animations, Beats keeps native `WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU` styles while intercepting `WM_NCCALCSIZE` and `WM_NCHITTEST` in a subclassed Win32 `WndProc`.
-4. **Resilient Real-World Media Handling**: Audio files in real libraries frequently have misnamed extensions (e.g., MP3/M4A saved as `.flac`), invalid prepended ID3v2 headers on FLAC streams, or non-standard timestamp tags. Beats sniffs magic bytes, falls back to FFmpeg pipes for exotic codecs/streams, and self-repairs malformed headers atomically on tag write.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.4.5`.
 
 ---
 
-## 2. High-Level System & Thread Topology
+## Table of Contents
+
+1. [Executive Summary & Design Philosophy](#1-executive-summary--design-philosophy)
+2. [Repository & Source Tree Map](#2-repository--source-tree-map)
+3. [High-Level System Architecture](#3-high-level-system-architecture)
+4. [Threading, Concurrency & Synchronization Model](#4-threading-concurrency--synchronization-model)
+5. [Audio Engine & Bit-Perfect Signal Chain](#5-audio-engine--bit-perfect-signal-chain)
+6. [Library, Dual-Connection SQLite WAL & Metadata Pipeline](#6-library-dual-connection-sqlite-wal--metadata-pipeline)
+7. [UI Architecture, Rendering & Design System](#7-ui-architecture-rendering--design-system)
+8. [Windows 11 Native OS Integration & Auto-Updater](#8-windows-11-native-os-integration--auto-updater)
+9. [Complete Module-by-Module Function Reference](#9-complete-module-by-module-function-reference)
+10. [Developer Onboarding & Step-by-Step Workflows](#10-developer-onboarding--step-by-step-workflows)
+11. [Probable Problems, Pitfalls & Battle-Tested Solutions](#11-probable-problems-pitfalls--battle-tested-solutions)
+12. [Special Engineering Considerations & Future Roadmap](#12-special-engineering-considerations--future-roadmap)
+
+---
+
+## 1. Executive Summary & Design Philosophy
+
+Beats is engineered around four strict invariants that separate it from Electron/Chromium desktop players:
+
+| Engineering Pillar | Concrete Target / Implementation in `v1.4.5` |
+| :--- | :--- |
+| **Ultra-Low Memory Footprint** | **15–20 MB idle RAM** / **55–60 MB active RAM**, **~20 MB** stripped LTO binary (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`). |
+| **Glitch-Free Real-Time Audio** | Wait-free, lock-free **SPSC ring buffer** (`SpscAudioRing`, 262,144 stereo frames = 2.0 MB fixed allocation), elevated OS thread priorities, and Windows 11 EcoQoS (`ProcessPowerThrottling`) opt-out so minimized playback never stutters. |
+| **Bit-Perfect & Constant Volume** | True **WASAPI Exclusive Mode** bypasses the Windows mixer, EQ, DSP, leveling, and crossfade. In Shared Mode, volume remains strictly constant across all codecs/channel counts via ITU-R BS.775 stereo downmixing and neutral defaults (`limiter = false`, `leveling = "off"`). |
+| **Zero-Friction Native Shell** | Custom borderless Win32 chrome with native Windows 11 rounded corners, Aero Snap, `ITaskbarList3` hover controls, SMTC lock-screen/media overlay, global hotkeys, system tray, and zero-jitter `F11` fullscreen. |
+
+---
+
+## 2. Repository & Source Tree Map
 
 ```text
-┌──────────────────────────────────────────────────────────────────────────────┐
-│                         MAIN UI THREAD (eframe / egui)                       │
-│  BeatsApp::update() — OpenGL (glow) rendering, layout, input, state machine  │
-│  Repaint cadence: 40ms (Analyzer/Scan) | 66ms (Playing) | 400ms | 500ms min  │
-└──────┬──────────────┬────────────────┬───────────────────┬───────────────────┘
-       │              │                │                   │
-       │ mpsc cmds    │ try_lock()     │ LIFO channel      │ mpsc / AtomicBool
-       ▼              ▼                ▼                   ▼
-┌──────────────┐ ┌────────────┐ ┌─────────────────┐ ┌──────────────────────────┐
-│ Audio Engine │ │ Shared     │ │ beats-art-worker│ │ Background IO Workers    │
-│ Thread       │ │ Analyzer   │ │ (1 thread)      │ │ • Scanner + notify watch │
-│              │ │ (AudioRing │ │                 │ │ • Downloader (3 workers) │
-│ • Symphonia  │ │  + LUFS/DR │ │ • Embedded/dir  │ │ • LyricsBatchRunner      │
-│ • FFmpeg pipe│ │  + 3-band  │ │   art decode    │ │ • yt-dlp stream resolver │
-│ • 10-band EQ │ │    mini EQ)│ │ • 128×128 resize│ │ • SQLite WAL (library.db)│
-│ • Rodio/CPAL │ └────────────┘ │ • Ambient RGB   │ └──────────────────────────┘
-└──────────────┘                └─────────────────┘
-       ▲
-       │ Win32 WndProc / COM / OS Callbacks
-┌──────────────────────────────────────────────────────────────────────────────┐
-│                    WINDOWS 11 PLATFORM LAYER (platform/windows.rs)           │
-│  DWM dark/rounded frame · WM_NCCALCSIZE/WM_NCHITTEST · ITaskbarList3 COM     │
-│  Windows SMTC (souvlaki) · Global Media Keys · System Tray · Working-Set Trim│
-└──────────────────────────────────────────────────────────────────────────────┘
-```
-
-### Thread Inventory
-
-| Thread / Pool | Responsibility | Concurrency Primitive |
-| :--- | :--- | :--- |
-| **Main UI Thread** | `eframe` event loop, `egui` immediate-mode layout, OpenGL texture uploads, Win32 WndProc dispatch | Single-threaded UI; polls `mpsc::Receiver` channels each frame |
-| **Audio Engine Thread** | Decoding, gapless pre-buffering, crossfade mixing, 10-band biquad DSP, ReplayGain, soft limiter, Rodio/CPAL sink feeding | Command/Event `mpsc` channels + shared `AudioRing` (`Arc<Mutex<...>>`) |
-| **Artwork Worker (`beats-art-worker`)** | Decodes embedded/folder artwork, resizes to `128×128` RGBA, computes dominant ambient RGB color | Single dedicated thread; bounded LIFO queue (newest visible viewport wins, stale scroll requests dropped) |
-| **Library Scanner & Watcher** | Recursive `walkdir` indexing, `lofty` metadata extraction, `notify` filesystem watcher | Background thread + `AtomicBool` running/cancel flags + `mpsc` `ScanEvent`s |
-| **Download Pool** | Parallel `yt-dlp` + `ffmpeg` transcoding, auto-tagging, stream-to-local DB swap | Up to 3 concurrent worker threads pulling from `Arc<Mutex<VecDeque<...>>>` |
-| **Lyrics Batch Runner** | Library-wide LRCLIB synced lyrics fetching with polite rate limiting | Background thread + `AtomicBool` cancel flag + `mpsc` `BatchLyricsEvent`s |
-| **OS Event Callbacks** | Global media keys (`global-hotkey`), Tray menu/clicks (`tray-icon`), Windows SMTC (`souvlaki`) | Pushes `PlatformEvent` into `SHARED_EVENTS` mutex + triggers `ctx.request_repaint()` |
-
----
-
-## 3. Module-by-Module Codebase Map
-
-The codebase comprises **25 Rust source files** organized into four domain packages plus top-level entry/coordinator modules:
-
-```text
-src/
-├── main.rs                  # Process bootstrap, AppUserModelID, single-instance icon, eframe launch
-├── config.rs                # App constants (APP_VERSION, APP_ID), persistent Settings (JSON), paths
-├── player.rs                # High-level Player controller: queue, shuffle, repeat, session resume, DB play logging
-├── audio/
-│   ├── mod.rs               # Audio subsystem exports
-│   ├── decoder.rs           # AudioDecoder trait, SymphoniaDecoder (native), FfmpegPipeDecoder (fallback/streams)
-│   ├── dsp.rs               # 10-band RBJ biquad EQ, preamp, bass boost, stereo width, balance, mono, soft limiter
-│   ├── analyzer.rs          # AudioRing, EBU R128 / ITU-R BS.1770 LoudnessMeter (LUFS/DR), zero-alloc 3-band mini_eq_bars()
-│   └── engine.rs            # Playback engine thread, gapless transition, crossfade, AudioBackend trait (Rodio/CPAL)
-├── library/
-│   ├── mod.rs               # Library subsystem exports
-│   ├── db.rs                # SQLite WAL persistence: tracks, playlists, smart lists, stats, search, schema migrations
-│   ├── tags.rs              # Lofty magic-byte metadata reader/writer, FLAC ID3v2 prefix repair, iTunes artwork API
-│   ├── scanner.rs           # Multi-folder WalkDir scanner, mtime incremental diffing, notify watcher, missing-file pruner
-│   ├── lyrics.rs            # .lrc timestamp parser, embedded/sidecar loader, LRCLIB search/fetch, LyricsBatchRunner
-│   ├── streaming.rs         # yt-dlp/ffmpeg binary discovery, YouTube Music search, YouTube/Spotify playlist import
-│   └── downloader.rs        # 3-worker download queue, format conversion, metadata/cover embedding, track promotion
-├── platform/
-│   ├── mod.rs               # Cross-platform re-export facade
-│   ├── updater.rs           # Silent, panic-isolated GitHub Releases background auto-updater (atomic swap)
-│   └── windows.rs           # Win32 native integration (DWM, WndProc, ITaskbarList3, SMTC seeking, hotkeys, tray)
-└── ui/
-    ├── mod.rs               # UI subsystem exports
-    ├── style.rs             # Borderless tonal design tokens, custom vector controls, reactive 3-bar visualizer, icons
-    ├── app.rs               # BeatsApp shell, navigation history, all pages/views, keyboard shortcuts, overlays
-    ├── art.rs               # ArtCache: single-worker LIFO decoder, 96-slot true-LRU 128×128 cache, ambient color extractor
-    ├── visuals.rs           # Signal Analyzer card (L/R meters, LUFS/DR readout), live EQ curve, synced lyrics renderer
-    ├── tageditor.rs         # Standalone batch Tag Editor modal (artwork drop/paste/iTunes, auto-number, filename tools)
-    └── lyrics_search.rs     # Interactive online LRCLIB search & preview dialog
+Beats/
+├── Cargo.toml                     # Crate manifest, Windows-only deps, release LTO profile
+├── build.rs                       # Embeds assets/beats.ico & Win32 version info via winresource
+├── README.md                      # Project showcase, feature overview, screenshots, quickstart
+├── ARCHITECTURE.md                # This engineering handbook
+├── LICENSE                        # MIT License
+├── .github/workflows/build.yml    # GitHub Actions CI: build, test, Inno Setup, portable exe/zip, Release
+├── installer/Beats.iss            # Inno Setup installer script (Start Menu, Desktop shortcut, uninstaller)
+├── assets/
+│   ├── beats.ico                  # Multi-resolution Win32 executable & tray icon (118 KB)
+│   ├── beats.png                  # App icon / About artwork (52 KB)
+│   └── sidebar_icons.png          # 18-icon monochrome raster sprite sheet for sidebar items (8 KB)
+├── docs/                          # GitHub Pages static showcase website (zero-dependency HTML/CSS/JS)
+│   ├── index.html                 # Interactive landing page, hero stage, codec guide, download cards
+│   ├── styles.css                 # Pure black #000000 / #121212 tonal design system stylesheet
+│   ├── app.js                     # Stage switcher, ambient glow, codec filters, lightbox, GitHub API hydration
+│   ├── beats.png                  # Favicon & navbar logo
+│   └── screenshots/               # 8 canonical v1.4.5 screenshots (home, songs, home-queue, now-playing, fullscreen, equalizer, audio-settings, shortcuts)
+└── src/                           # 26 Rust source files · 14,479 lines of code
+    ├── main.rs               (52) # Single-instance bootstrap, Win32 init, eframe launch
+    ├── config.rs            (236) # Persistent JSON settings (%APPDATA%\Beats\config.json)
+    ├── player.rs            (516) # Playback controller, queue, shuffle/repeat, sleep timer, session restore
+    ├── audio/                     # Real-time audio decoding, ring buffer, DSP, WASAPI, telemetry
+    │   ├── mod.rs             (5) # Module exports
+    │   ├── engine.rs       (1240) # Lock-free SpscAudioRing, decoder thread, cpal Shared Mode, gapless/crossfade
+    │   ├── wasapi_exclusive.rs(498)# Event-driven WASAPI Exclusive Mode DAC output & Shared fallback
+    │   ├── decoder.rs       (636) # Symphonia native decoder + ffmpeg/ffprobe pipe + ITU-R BS.775 downmix
+    │   ├── dsp.rs           (453) # 10-band RBJ biquad EQ, 14 presets, preamp, bass boost, stereo, limiter
+    │   └── analyzer.rs      (339) # EBU R128 / ITU-R BS.1770 LUFS, Peak/RMS, DR, 3-bar reactive levels
+    ├── library/                   # Storage, indexing, metadata, lyrics, online streaming & downloads
+    │   ├── mod.rs             (6) # Module exports
+    │   ├── db.rs            (864) # Dual-connection SQLite WAL DB, schema migrations, 8 Smart Lists, FTS/search
+    │   ├── scanner.rs       (189) # Walkdir recursive scanner + notify live filesystem watcher
+    │   ├── tags.rs          (491) # Magic-byte Lofty tag reader/writer + self-healing FLAC ID3v2 repair
+    │   ├── lyrics.rs        (455) # Embedded / .lrc / SQLite cache / LRCLIB API + library batch fetcher
+    │   ├── streaming.rs     (770) # yt-dlp YouTube Music search, stream URL resolver, Spotify/YT playlist import
+    │   └── downloader.rs    (299) # 3-worker offline download queue, auto-tagging, stream-to-local swap
+    ├── platform/                  # Windows 11 OS shell & self-updating mechanism
+    │   ├── mod.rs             (2) # Module exports
+    │   ├── windows.rs      (1237) # DWM chrome, Aero Snap, EcoQoS opt-out, ITaskbarList3, SMTC, tray, hotkeys
+    │   └── updater.rs       (419) # GitHub Releases checker & dual-mode silent atomic updater
+    └── ui/                        # Immediate-mode OpenGL (egui/eframe) interface
+        ├── mod.rs             (6) # Module exports
+        ├── app.rs          (3442) # BeatsApp root state, all pages, player bar, queue drawer, navigation
+        ├── style.rs         (923) # Palette, typography, custom sliders, chips, pills, vector transport icons
+        ├── visuals.rs       (324) # Signal Analyzer card, EQ response curve, reactive 3-bar playing icon
+        ├── art.rs           (328) # Bounded 96-slot LIFO LRU artwork decoder + ambient color extractor
+        ├── tageditor.rs     (554) # Batch Tag Editor modal + 1000x1000 iTunes cover art search
+        └── lyrics_search.rs (195) # Interactive LRCLIB search & preview modal
 ```
 
 ---
 
-## 4. Deep Dive: Core Subsystems
+## 3. High-Level System Architecture
 
-### 4.1 Audio & DSP Pipeline (`src/audio/`)
+Beats follows a **strict 5-layer unidirectional architecture**. The UI never touches raw audio hardware or blocking disk I/O directly; every heavy or real-time subsystem is isolated behind typed message channels or lock-free atomics.
 
-1. **Decoding (`decoder.rs`)**
-   - Primary decoder: **`SymphoniaDecoder`** handles FLAC, ALAC, WAV, AIFF, MP3, AAC/M4A, OGG/Vorbis, and Opus/WebM/MKV natively in Rust with sample-accurate seeking.
-   - Fallback & Streaming decoder: **`FfmpegPipeDecoder`** spawns `ffmpeg` with `CREATE_NO_WINDOW` to decode exotic local formats (WMA, APE, WavPack, DSF) and live HTTP/YouTube Music streams into stereo `f32` PCM.
-2. **Real-Time DSP Chain (`dsp.rs`)**
-   - Every decoded stereo frame `[f32; 2]` passes through an in-place signal chain:
-     1. **ReplayGain / Smart Loudness** target normalization (when enabled).
-     2. **Preamp Gain** (`dB` → linear multiplier).
-     3. **10-Band Parametric Equalizer** (`31 Hz` to `16 kHz`) implemented with Robert Bristow-Johnson (RBJ) peaking biquad filters (`Biquad`) plus **14 built-in presets** and user-saved custom presets.
-     4. **Bass Boost** low-shelf filter.
-     5. **Stereo Field Processing**: stereo width (Mid/Side scaling), L/R balance, mono downmix, and L/R channel swap.
-     6. **Soft Limiter**: smooth `tanh`-style ceiling curve preventing hard digital clipping at `0 dBFS`.
-3. **Real-Time Telemetry & Metering (`analyzer.rs`)**
-   - Post-DSP stereo frames are pushed into a fixed-capacity ring buffer (`AudioRing`) and a K-weighted **`LoudnessMeter`** implementing **EBU R128 / ITU-R BS.1770** (400ms Momentary LUFS, 3s Short-Term LUFS, Integrated LUFS, True/Sample Peak, and Dynamic Range `DR`).
-   - **Zero-Allocation 3-Band Mini Visualizer**: `AudioRing::mini_eq_bars(&self) -> [f32; 3]` scans the latest 256 stereo frames directly in the ring buffer using two 1-pole IIR filters (`lp_low`, `lp_mid`) and a first-order highpass difference (`s - prev`), converting Low/Mid/High RMS energy into normalized `[0.18..1.0]` bar heights with zero heap allocations and no FFT crate overhead.
-4. **Output Backend (`engine.rs`)**
-   - Output is abstracted behind the `AudioBackend` trait, implemented by both `RodioWasapiSharedBackend` (Shared Mode over `rodio`/`cpal`) and `WasapiExclusiveBackend` (native bit-perfect WASAPI Exclusive Mode with `IAudioEndpointVolume` system-volume sync, virtual-mixer detection, and automatic Shared Mode fallback).
+```mermaid
+flowchart TB
+    subgraph UI["Layer 1: Immediate-Mode UI (Main Thread · egui/eframe + glow OpenGL)"]
+        APP["ui/app.rs (BeatsApp Shell, Pages, Queue, Shortcuts)"]
+        STYLE["ui/style.rs & ui/visuals.rs (Sliders, Vector Icons, Meters)"]
+        MODALS["ui/tageditor.rs & ui/lyrics_search.rs"]
+        ART["ui/art.rs (Bounded 96-Slot LRU Art Worker)"]
+    end
 
----
+    subgraph CTRL["Layer 2: Playback & State Orchestration"]
+        PLAYER["player.rs (Queue, Shuffle/Repeat, Sleep Timer, Session Persistence)"]
+        CFG["config.rs (Atomic JSON Settings)"]
+    end
 
-### 4.2 Library, SQLite WAL & Self-Healing Tagging (`src/library/`)
+    subgraph AUDIO["Layer 3: Real-Time Audio Pipeline (Lock-Free)"]
+        DEC["audio/decoder.rs (Symphonia + FFmpeg Pipe · ABOVE_NORMAL)"]
+        RING["audio/engine.rs :: SpscAudioRing (2.0 MB Wait-Free Ring)"]
+        DSP["audio/dsp.rs (10-Band RBJ EQ, Stereo, Limiter — Bypassed in Exclusive)"]
+        ANA["audio/analyzer.rs (EBU R128 LUFS, Peak/RMS, DR)"]
+        SHARED["cpal WASAPI Shared Callback (HIGHEST)"]
+        EXCL["audio/wasapi_exclusive.rs (Event-Driven Bit-Perfect DAC · HIGHEST)"]
+    end
 
-- **SQLite WAL Persistence (`db.rs`)**
-  - Stored at `%APPDATA%\Beats\library.db` in **Write-Ahead Logging (`WAL`)** mode so concurrent background scans and UI queries never block each other.
-  - Tables cover `tracks`, `playlists`, `playlist_tracks`, `watched_folders`, and `play_history`, powering 8 dynamic **Smart Lists** (*Recently Played, Most Played, Recently Added, Favorites, Never Played, Discovery, Lossless, Hi-Res*) plus instant multi-column search.
-- **Magic-Byte Tagging & Atomic FLAC Repair (`tags.rs`)**
-  - **Reading (`open_tagged_relaxed`)**: Uses `lofty::probe::Probe::open(path)?.guess_file_type()` with `ParsingMode::Relaxed` before falling back to extension-based probing, ensuring files whose extension does not match their container (e.g., an MP3 or M4A renamed `.flac`) still read and save reliably.
-  - **Writing (`write_tags_inner`)**: Saves via `TaggedFile::save_to(&mut file, WriteOptions::default())` so the writer uses the detected container type rather than the filename extension. Includes two single-retry self-healing paths:
-    1. **Malformed timestamp frames**: Strips corrupt `RecordingDate`/`ReleaseDate`/`OriginalReleaseDate` frames and re-applies the clean numeric year.
-    2. **Prepended ID3v2 header on FLAC**: Detects `ID3...` followed by `fLaC`, closes the read handle (preventing Windows `ERROR_SHARING_VIOLATION`), atomically writes the repaired stream to a `.flac.beats_tmp` sibling file, renames it into place, and retries the tag write.
+    subgraph LIB["Layer 4: Library, Metadata & Online Services"]
+        DB["library/db.rs (Dual-Conn SQLite WAL: write_conn + query_only read_conn)"]
+        SCAN["library/scanner.rs & library/tags.rs (Watcher + Magic-Byte Lofty)"]
+        LYR["library/lyrics.rs (Embedded / .lrc / LRCLIB)"]
+        STRM["library/streaming.rs & library/downloader.rs (yt-dlp + 3-Worker Queue)"]
+    end
 
----
+    subgraph OS["Layer 5: Windows 11 Native Platform"]
+        WIN["platform/windows.rs (DWM Chrome, Aero Snap, EcoQoS, SMTC, ITaskbarList3, Tray, Hotkeys)"]
+        UPD["platform/updater.rs (GitHub Releases Dual-Mode Atomic Updater)"]
+    end
 
-### 4.3 UI Shell, Virtualization & Artwork Pipeline (`src/ui/`)
-
-- **Borderless Tonal Design System (`style.rs`)**
-  - Pure `#000000` outer shell, titlebar, gutters, and bottom player floor; floating `#121212` rounded (`10px`) borderless panels (`Stroke::NONE`); `#1A1A1A` elevated cards; `#242424` pill controls; `#1ED760` vibrant green active/playing/favorite accents; `#FFFFFF` primary CTAs.
-  - All 18 sidebar icons are sliced via UV coordinates from a single embedded sprite sheet (`assets/sidebar_icons.png`), minimizing GPU texture binds.
-- **Dynamic Ambient Cross-Fade (`art.rs`, `app.rs`)**
-  - Whenever `beats-art-worker` decodes a track's `128×128` thumbnail, `extract_ambient_color(&ColorImage)` samples every 4th pixel, weights chromatic/saturated pixels higher than near-gray pixels, and normalizes luminance into a dark readable header range (`24..92`).
-  - `CentralPanel` smoothly `lerp`s `ambient_color` toward the active track's accent color and paints a vertical top-down cross-fade gradient over `#121212`.
-- **Bounded Artwork Worker & Virtualized Scrolling (`art.rs`, `app.rs`)**
-  - **Problem solved**: Spawning threads per visible row or using a small FIFO cache causes 100% CPU and 400–500 MB RAM thrashing when scrolling large libraries.
-  - **Architecture**: `ArtCache` uses **one** background thread (`beats-art-worker`) fed by a **bounded LIFO work stack** and a **96-slot true-LRU** texture cache capped at `128×128` pixels. When the user scrolls quickly, off-screen requests are superseded immediately and never decoded.
-  - **Songs**, **Albums**, **Artists**, and **Queue** are all virtualized via `ScrollArea::show_rows(...)`, rendering only the rows visible in the viewport. `track_cache` uses zero-copy `std::mem::take` during frame rendering, and `sample_tracks` / `queue_tracks_cache` are cached rather than queried per frame.
-- **Adaptive Repaint Cadence & Idle Memory Trimming (`app.rs`)**
-  - `40ms` (25 fps): Playing on Now Playing with Signal Analyzer enabled, or during an active library scan.
-  - `66ms` (~15 fps): Playing on other pages (drives the 3-bar audio-reactive visualizer and seek bar smoothly with minimal CPU).
-  - `400ms` (2.5 fps): Paused/idle window.
-  - `500ms` (2 fps): Minimized window — also trims `ArtCache` down to the currently playing track and calls `trim_working_set()`. Working-set trimming runs only once on minimize (eliminating periodic `pagefile.sys` writes), slider settings are debounced (`600 ms`), and all temp files are deleted immediately on completion or error.
-
----
-
-### 4.4 Windows 11 Native Integration (`src/platform/windows.rs`)
-
-- **App Identity & Icons**: Calls `SetCurrentProcessExplicitAppUserModelID("GreenDiary.Beats")` at startup and syncs the embedded `.ico` resource (`ICON_BIG` 48×48 + `ICON_SMALL` 16×16) via `WM_SETICON` so taskbar pinning, Alt+Tab, and SMTC share one consistent icon.
-- **DWM Frame & Native Window Behavior**:
-  - Applies `DWMWA_USE_IMMERSIVE_DARK_MODE`, `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND`, and `DWMWA_BORDER_COLOR`.
-  - Subclasses `GWLP_WNDPROC` **before** enabling `WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU`:
-    - `WM_NCCALCSIZE` returns `0` to suppress the OS titlebar while insetting `NCCALCSIZE_PARAMS.rgrc[0]` by `SM_CXSIZEFRAME + SM_CXPADDEDBORDER` when `IsZoomed(hwnd) != 0` so maximized windows never bleed off-screen.
-    - `WM_NCHITTEST` provides 6px native resize borders (`HTLEFT`..`HTBOTTOMRIGHT`) when restored.
-  - Titlebar buttons and double-click invoke native Win32 `ShowWindow` (`SW_MINIMIZE`, `SW_MAXIMIZE`, `SW_RESTORE`) and `IsZoomed`, ensuring native Windows 11 animations, taskbar click-to-minimize, and Aero Snap.
-- **Zero-Jitter Borderless Fullscreen (`F11`)**: Freezes DWM transitions (`DWMWA_TRANSITIONS_FORCEDISABLED`) and `WM_SETREDRAW` during the atomic style + monitor-rect swap, stretches to `monitor_height + 1px` to prevent OpenGL exclusive-fullscreen mode switches (eliminating brightness flashes), notifies `ITaskbarList2::MarkFullscreenWindow`, and compensates for the maximized non-client inset when restoring back to a maximized window.
-- **Taskbar Hover Controls & Media Keys**: Directly binds the **`ITaskbarList3`** COM vtable (`ThumbBarSetImageList`, `ThumbBarAddButtons`, `ThumbBarUpdateButtons`) with crisp 16×16 monochrome `HICON` glyphs for Previous / Play-Pause / Next, alongside **Windows SMTC** (`souvlaki`), **Global Media Hotkeys** (`global-hotkey`), and **System Tray** (`tray-icon`).
+    APP --> PLAYER
+    APP --> CFG
+    APP <--> ART
+    APP <--> DB
+    APP <--> MODALS
+    PLAYER --> DEC
+    DEC --> RING
+    RING --> DSP --> ANA
+    ANA --> SHARED
+    RING -. "Bit-Perfect Bypass" .-> EXCL
+    ANA -. "Lock-Free Snapshots" .-> STYLE
+    SCAN --> DB
+    LYR --> DB
+    STRM --> DB
+    WIN <--> APP
+    UPD --> APP
+```
 
 ---
 
-## 5. Build, Testing & CI/CD Pipeline
+## 4. Threading, Concurrency & Synchronization Model
 
-- **Release Profile (`Cargo.toml`)**: `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`, plus Windows manifest & icon embedding via `build.rs` (`winresource`).
-- **Unit Tests**: DSP soft-limiter ceiling verification, flat-EQ 0 dB unity response verification, and `.lrc` timestamp parsing tests (`cargo test --target x86_64-pc-windows-msvc`).
-- **GitHub Actions (`.github/workflows/build.yml`)**:
-  - **Branch pushes (`main`) / PRs**: Runs unit tests, builds the optimized MSVC release binary, and uploads a single **`Beats-1.4.5-portable-x64.exe`** artifact for fast testing.
-  - **Version tags (`v*`)**: Builds and attaches all three distribution packages to a GitHub Release:
-    1. `Beats-<version>-portable-x64.exe` (single-file portable executable)
-    2. `Beats-<version>-portable-x64.zip` (portable bundle with `README.md` and `LICENSE`)
-    3. `Beats-<version>-setup-x64.exe` (Inno Setup 6 installer built from `installer/Beats.iss`)
+A primary goal of Beats is **zero UI jank and zero audio dropouts** even when minimized, scanning thousands of tracks, or downloading playlists. Every thread has an explicit responsibility and bounded resource usage:
+
+| Thread | Spawned By | OS Priority | Communication / Sync Primitive | Responsibility |
+| :--- | :--- | :--- | :--- | :--- |
+| **Main / UI Thread** | `main.rs` (`eframe::run_native`) | Normal | Reads `Arc<Atomic*>` snapshots, polls `mpsc::Receiver` | Renders `egui` UI at adaptive cadence (2–60 fps), handles Win32 window subclass messages, dispatches commands. |
+| **Audio Render Callback** | `cpal` (Shared) or `wasapi_exclusive.rs` (Exclusive) | **`THREAD_PRIORITY_HIGHEST`** | **Wait-free `SpscAudioRing` consumer** (zero mutexes, zero heap allocations) | Drains stereo `f32` frames from ring buffer to DAC, applies DSP/volume (Shared) or raw bit-perfect PCM (Exclusive), feeds analyzer atomics. |
+| **Audio Decoder Thread** | `audio/engine.rs` | **`THREAD_PRIORITY_ABOVE_NORMAL`** | **Wait-free `SpscAudioRing` producer** + `mpsc::Receiver<AudioCmd>` | Decodes Symphonia / FFmpeg packets, downmixes surround to stereo, pre-buffers next gapless track, handles seeks & flushes. |
+| **Artwork Worker (×1)** | `ui/art.rs` | Background | LIFO bounded request stack + `mpsc::Sender<DecodedArt>` | Decodes/resizes thumbnails to `128×128` RGBA (max 96 cached) + 1 hero texture; LIFO ensures visible scroll items load first while scrolled-past requests are dropped. |
+| **Library Scanner / Watcher** | `library/scanner.rs` | Background | `notify` channel + `db.write_conn` | Recursively walks watched folders, extracts Lofty tags, upserts into SQLite WAL in batched transactions. |
+| **Download Workers (×3)** | `library/downloader.rs` | Background | Shared `Arc<Mutex<VecDeque<DownloadJob>>>` | Runs up to 3 concurrent `yt-dlp` + `ffmpeg` downloads, embeds tags/artwork via `tags.rs`, swaps stream DB entry to local path. |
+| **Lyrics / Stream / Updater Workers** | `lyrics.rs`, `streaming.rs`, `updater.rs` | On-demand background | `mpsc::Sender` results | Non-blocking `reqwest` (rustls) HTTP calls to LRCLIB, iTunes Search API, GitHub Releases API, and `yt-dlp` subprocesses. |
+| **Global Hotkey / SMTC / Tray Pump** | `platform/windows.rs` | Background / UI subclass | `mpsc::Sender<PlatformEvent>` | Forwards Windows media keys, SMTC seek/play/pause/volume events, tray clicks, and `ITaskbarList3` button clicks into `BeatsApp`. |
+
+### Concurrency Invariants (Never Violate)
+1. **Never lock a `Mutex` inside the audio render callback.** All audio sample transfers use `SpscAudioRing` with `Ordering::Acquire` / `Ordering::Release` atomics, and playback position uses lock-free `base_pos_bits: AtomicU64`.
+2. **Never run `trim_working_set()` while audio is actively playing.** Trimming the process working set while playing can page out active audio buffers and cause micro-stutters; trimming is strictly gated to idle/paused states.
+3. **Never issue blocking SQLite writes on the UI thread while a scan is running.** `library/db.rs` maintains two separate SQLite connections in WAL mode (`write_conn` and a `PRAGMA query_only = ON` `read_conn` with `busy_timeout = 5000`), ensuring UI reads never stall behind background scans.
+
+---
+
+## 5. Audio Engine & Bit-Perfect Signal Chain
+
+### 5.1 Lock-Free Wait-Free Ring Buffer (`SpscAudioRing`)
+Located in `src/audio/engine.rs`, `SpscAudioRing` replaced the legacy `Mutex<SharedPlaybackBuf>` in `v1.4.4`:
+- **Capacity:** `262,144` stereo frames (`524,288` `f32` samples = **2.0 MB fixed RAM**, ~5.94 seconds at 44.1 kHz or ~1.36 seconds at 192 kHz).
+- **Indexing:** Power-of-two bitmask (`& (CAP - 1)`) with monotonically advancing `AtomicUsize` `write_pos` and `read_pos` cursors.
+- **Seek / Track-Change Flush (`sync_flush()`):** When the audio stream is paused and the user seeks or switches tracks, the consumer callback is not draining the ring. `sync_flush()` safely resets the ring state from the decoder side when playback is paused so stale audio from the previous track never bleeds on resume.
+
+### 5.2 Dual Output Backends & Bit-Perfect Exclusive Mode
+- **WASAPI Shared Mode (`cpal` in `src/audio/engine.rs`):** Default output path. Runs full DSP chain (10-band RBJ EQ, preamp, bass boost, stereo width, balance, mono, channel swap, soft limiter, ReplayGain/LUFS leveling, gapless crossfade).
+- **WASAPI Exclusive Mode (`src/audio/wasapi_exclusive.rs`):**
+  - Opens the audio endpoint in event-driven `AUDCLNT_SHAREMODE_EXCLUSIVE` mode using native sample rates (44.1 kHz – 192 kHz+) and negotiates optimal PCM bit depth (32-bit float / 32-bit int / 24-bit packed / 16-bit int).
+  - **True Bit-Perfect Bypass:** When Exclusive Mode is active, software EQ, DSP transformations, loudness leveling, and crossfade are **bypassed completely** so unmodified PCM reaches the DAC.
+  - **Virtual Mixer Safety:** Detects known virtual software mixers (e.g., FxSound, FxStudio, Voicemeeter) or unsupported endpoint formats and gracefully falls back to WASAPI Shared Mode with a clear status notice rather than crashing or hanging.
+
+### 5.3 Constant-Volume Guarantee & Multi-Channel Downmix
+To prevent loudness jumps across heterogeneous libraries (MP3, FLAC, Opus, 5.1 surround FLAC, YouTube streams):
+- **ITU-R BS.775 Stereo Downmix (`src/audio/decoder.rs`):** Multi-channel audio (3ch through 7.1ch) is downmixed using standardized coefficients (`Center: 0.7071`, `Surround: 0.7071`, `LFE` attenuated/excluded) with peak-safe normalization so surround tracks never clip or play louder/quieter than stereo tracks.
+- **Neutral Defaults (`src/config.rs`):** `limiter: false` and `leveling: "off"` by default so no hidden dynamic compression alters volume unless explicitly enabled by the user.
+- **Sleep-Timer Mid-Fade Restoration (`src/player.rs`):** If a user cancels or pauses during a sleep-timer fade-out, the saved pre-fade volume is restored cleanly so the app never gets stuck at reduced volume.
+- **SMTC / OS Volume Sync (`src/platform/windows.rs` & `src/ui/app.rs`):** `PlatformEvent::SetVolume` synchronizes mute state (`muted = vol <= 0.0`) with the UI slider and engine gain.
+
+### 5.4 DSP & Telemetry (`src/audio/dsp.rs` & `src/audio/analyzer.rs`)
+- **10-Band Parametric EQ (`dsp.rs`):** Robert Bristow-Johnson (RBJ) Audio EQ Cookbook biquad peaking filters at `31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k Hz` (±12 dB), plus low-shelf Bass Boost, Preamp, Stereo Width (M/S matrix), Balance, Mono sum, L/R Channel Swap, and optional Soft Limiter. Ships with **14 built-in presets** (*Flat, Bass Boost, Deep Bass, Treble, Vocal, Rock, Electronic, Hip-Hop, Jazz, Classical, Acoustic, Loudness, Late Night, Headphones*) plus custom user presets.
+- **Signal Analyzer (`analyzer.rs`):** Implements ITU-R BS.1770 / EBU R128 K-weighting filters for **Momentary (400 ms)**, **Short-Term (3 s)**, and **Integrated LUFS**, real-time L/R RMS & Peak meters, Dynamic Range (**DR**), and a zero-allocation 3-bar reactive level snapshot (256 scalar ops directly on the sample window) used by the animated green bars in Songs and Queue.
+
+### 5.5 Multi-Format Decoding (`src/audio/decoder.rs`)
+- **Native Rust (`symphonia` with `all` features):** FLAC, ALAC (M4A), WAV, AIFF/AIF, MP3, AAC/M4A, OGG Vorbis, Opus/WebM/MKV.
+- **Automatic FFmpeg Pipe Fallback:** Automatically invokes `ffmpeg.exe` (and `ffprobe.exe` for duration/stream info) from `PATH` or `%APPDATA%\Beats\bin\` for APE (Monkey's Audio), WavPack (`.wv`), DSF (DSD/SACD), WMA, and live YouTube Music HTTP streams.
+
+---
+
+## 6. Library, Dual-Connection SQLite WAL & Metadata Pipeline
+
+Database file location: `%APPDATA%\Beats\library.db` (configured with `journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = ON`, `busy_timeout = 5000`).
+
+### 6.1 Dual-Connection Architecture (`src/library/db.rs`)
+- `write_conn: Mutex<Connection>` — Exclusively handles schema migrations, scanner upserts, play-count increments, playlist mutations, tag saves, and lyrics cache writes.
+- `read_conn: Mutex<Connection>` — Opened with `PRAGMA query_only = ON`, serving UI queries (Songs, Albums, Artists, Search, Smart Lists) concurrently with background writes without blocking frames.
+
+### 6.2 Core Database Schema
+| Table | Key Columns & Purpose |
+| :--- | :--- |
+| **`tracks`** | `id`, `path` (UNIQUE), `title`, `artist`, `album_artist`, `album`, `genre`, `year`, `track_number`, `disc_number`, `duration`, `bitrate`, `sample_rate`, `bit_depth`, `channels`, `codec`, `is_lossless`, `is_hires`, `play_count`, `last_played`, `date_added`, `is_favorite`, `replaygain_track_db`, `replaygain_album_db`, `stream_url`, `source_type` (`local` / `stream`), `file_mtime`. |
+| **`playlists`** | `id`, `name`, `created_at` — User-created and imported M3U/M3U8/YouTube/Spotify playlists. |
+| **`playlist_tracks`** | `playlist_id`, `track_id`, `position` — Ordered join table with cascade deletes. |
+| **`lyrics_cache`** | `track_key` (artist+title normalized), `synced_lrc`, `plain_lyrics`, `source`, `fetched_at` — Offline cache for LRCLIB lookups. |
+| **`kv_meta`** | `key`, `value` — Schema versioning and lightweight metadata flags. |
+
+### 6.3 The 8 Smart Lists
+Computed dynamically via indexed SQL queries in `src/library/db.rs`:
+1. **Recently Played** (`last_played IS NOT NULL ORDER BY last_played DESC LIMIT 100`)
+2. **Most Played** (`play_count > 0 ORDER BY play_count DESC, last_played DESC LIMIT 100`)
+3. **Recently Added** (`ORDER BY date_added DESC LIMIT 100`)
+4. **Favorites** (`is_favorite = 1 ORDER BY artist, title`)
+5. **Never Played** (`play_count = 0 ORDER BY date_added DESC`)
+6. **Discovery Mix** (Randomly sampled unplayed/low-play tracks; in `v1.4.5`, clicking Discovery Mix automatically starts playing randomized tracks from the list)
+7. **Lossless** (`is_lossless = 1` — FLAC, ALAC, WAV, AIFF, APE, WavPack, DSF)
+8. **Hi-Res** (`is_hires = 1` — Lossless AND `bit_depth >= 24` OR `sample_rate > 48000`)
+
+### 6.4 Metadata, Lyrics & Streaming Subsystems
+- **Self-Healing Tag Engine (`src/library/tags.rs`):** Uses **magic-byte probing** rather than trusting file extensions (preventing failures on `.m4a` files that are actually MP3/WebM or misnamed FLACs). Includes automatic **FLAC ID3v2-prefix stripping/repair** when writing tags to FLAC files corrupted by legacy taggers.
+- **Synced Lyrics Resolution Order (`src/library/lyrics.rs`):**
+  1. Embedded tag lyrics (`USLT` / Vorbis `LYRICS` / MP4 `©lyr`)
+  2. Co-located `.lrc` sidecar file next to the audio file
+  3. Local SQLite `lyrics_cache`
+  4. Online **LRCLIB** API (`https://lrclib.net/api/get` & `/api/search`) with background library-wide batch fetching.
+- **Streaming & Offline Downloads (`src/library/streaming.rs`, `src/library/downloader.rs`):**
+  - Wraps external `yt-dlp.exe` (+ `ffmpeg.exe`) for YouTube Music search, audio stream URL resolution, and YouTube/Spotify playlist import.
+  - Offers one-click `yt-dlp.exe` installation into `%APPDATA%\Beats\bin\`.
+  - Runs a **3-worker download queue** that downloads audio, embeds full tags + cover art via `tags.rs`, and atomically swaps the `tracks` database record from `stream` to `local`.
+
+---
+
+## 7. UI Architecture, Rendering & Design System
+
+### 7.1 Visual Grammar & Tonal Hierarchy (`src/ui/style.rs`)
+- **Pure Black Canvas:** `#000000` outer background with `#121212` floating rounded panels (`10 px` radius) and subtle `1 px` hairline borders (`#242424`).
+- **Accent Palette:** Signature Beats Green (`#1ED760`) for active playback indicators, active sidebar state, and reactive bars; high-contrast `#FFFFFF` pills for primary actions.
+- **Dynamic Ambient Cover-Art Glow:** `ui/art.rs` extracts the dominant saturated color from the active track's album art and interpolates it smoothly across the top of the main content panel.
+- **Chrome Layout (`v1.4.5`):** Top-left app logo removed; Back (`<`) and Forward (`>`) navigation buttons sit flush at the absolute top-left corner, followed by centered Home button + Global Search pill (`Ctrl+K`), and top-right Queue toggle + custom Win32 Minimize / Maximize / Close buttons.
+- **Global Search Exit (`v1.4.4+`):** Typing in Global Search immediately switches to live results without clicking the magnifying glass; clicking the `×` clear button clears the query and returns the user to their **last opened non-Search tab/page**.
+
+### 7.2 Icon Architecture (Sprite Sheet vs. Procedural Vectors)
+Beats intentionally splits icons into two systems for sharpness and minimal binary size:
+- **Raster Sprite Sheet (`assets/sidebar_icons.png`, 8 KB):** Houses 18 monochrome navigation icons for the collapsible sidebar (loaded once as a single GPU texture via `egui::Context::load_texture` and sampled by UV rect).
+- **Procedural Vector Icons (`src/ui/style.rs` & `src/ui/app.rs`):** Transport controls (Play/Pause, Previous, Next, Shuffle, Repeat), Sidebar Collapse/Expand, Back/Forward arrows, Search magnifying glass, Clear `×`, Heart/Favorite, Fullscreen, and Window Chrome buttons are drawn directly via `egui::Painter` primitives (`line_segment`, `circle_filled`, `convex_polygon`, cubic Bézier curves mapped from 24×24 SVG coordinates) for razor-sharp rendering at any Windows DPI scaling (100%–250%).
+- **Custom Sliders & Chips (`src/ui/style.rs`):** `beats_slider` (horizontal seek/volume/settings sliders), `beats_vslider` (10-band vertical EQ faders), `chip_button` (unified pill buttons used for Now Playing `Analyzer`, `Lyrics`, and `Search online`), and `pill_button` (Settings tabs & sort filters).
+
+### 7.3 Virtualization, Artwork LRU & Adaptive Repaint
+- **Strict Row Virtualization:** Songs, Albums, Artists, and Queue use `ScrollArea::show_rows(...)`, rendering only visible rows on screen so scrolling 10,000+ tracks keeps CPU flat.
+- **Bounded LIFO LRU Artwork Cache (`src/ui/art.rs`):**
+  - Maximum **96** GPU textures at `128×128` (~6 MB VRAM/RAM total) with true LRU eviction on access, plus 1 full-resolution hero texture for Now Playing / Fullscreen.
+  - LIFO worker queue guarantees rapid scrolling prioritizes the currently visible viewport and discards stale off-screen decode requests.
+- **Adaptive Repaint Cadence (`src/ui/app.rs`):**
+  - **Playing & Visible:** 30–60 fps (smooth seek bar, reactive green bars, LUFS meters, synced lyrics highlight).
+  - **Paused & Visible:** Drops to **2.5 fps** (`400 ms` interval).
+  - **Minimized / Hidden to Tray:** Drops to **2 fps** (`500 ms` interval) to keep CPU near 0% while still servicing background timers and platform events.
+
+### 7.4 Reliable Session Persistence (`v1.4.5`)
+To ensure Beats resumes the exact last-played track after Windows shutdown, reboot, or sleep:
+1. **Immediate Save on Track Change:** Whenever a new track starts, `config.last_track_id` and `config.last_position` are flushed immediately to `%APPDATA%\Beats\config.json`.
+2. **Frame-1 Overwrite Guard (`last_saved_track_id`):** Prevents the very first UI frame after launch (before the decoder reports position) from overwriting `last_position` with `0.0`.
+3. **15-Second Periodic Checkpoint:** While playing, playback position is checkpointed every 15 seconds so sudden power loss or OS reboot never loses progress.
+4. **SQLite Fallback:** If `config.json` lacks a valid `last_track_id`, startup falls back to the most recent row in SQLite `recent_played`.
+
+---
+
+## 8. Windows 11 Native OS Integration & Auto-Updater
+
+### 8.1 Native Win32 Window Subclassing (`src/platform/windows.rs`)
+- **DWM Dark Mode & Rounded Corners:** Calls `DwmSetWindowAttribute` with `DWMWA_USE_IMMERSIVE_DARK_MODE` and `DWMWCP_ROUND` so the borderless `eframe` window gets native Windows 11 rounded corners and drop shadow.
+- **Native Aero Snap & Resize (`WM_NCCALCSIZE`, `WM_NCHITTEST`):** Subclasses the `HWND` to return `HTCAPTION` for the draggable top bar, `HTLEFT`/`HTRIGHT`/`HTTOP`/`HTBOTTOM` + corners for native 8-way resize borders, and `HTMAXBUTTON` support for Windows 11 Snap Layouts.
+- **Zero-Jitter `F11` Fullscreen:** Saves exact `WINDOWPLACEMENT` + style flags before switching to monitor bounds and restores cleanly without multi-frame flicker.
+- **Windows 11 EcoQoS Opt-Out (`disable_power_throttling`):** Explicitly disables `PROCESS_POWER_THROTTLING_EXECUTION_SPEED` via `SetProcessInformation(ProcessPowerThrottling)` at startup so Windows 11 does not throttle Beats onto low-power efficiency cores when minimized (eliminating minimized audio glitches).
+- **Taskbar Hover Controls (`ITaskbarList3`):** Registers Previous / Play-Pause / Next buttons directly on the Windows taskbar hover preview thumbnail and updates the Play/Pause icon state dynamically.
+- **Windows SMTC (`souvlaki`) & Zero-Pileup Artwork Cleanup:**
+  - Broadcasts Track Title, Artist, Album, Playback Status, Timeline Position, and Cover Art to the Windows 11 Quick Settings media card, lock screen, and third-party overlays.
+  - Cover art is exported to `%TEMP%\beats_smtc_<track_id>.jpg` via `export_smtc_cover()`. Every track change and app exit invokes `cleanup_smtc_covers()`, deleting all older `beats_smtc_*.jpg` files so temporary files **never** pile up on disk.
+- **System Tray & Global Media Keys:** `tray-icon` provides minimize-to-tray + context menu; `global-hotkey` binds system-wide media keys even when Beats is unfocused.
+
+### 8.2 Dual-Mode Silent Atomic Auto-Updater (`src/platform/updater.rs`)
+Queries `https://api.github.com/repos/GreenDiary/Beats/releases/latest` (respecting semantic version comparison against `CARGO_PKG_VERSION`):
+- **Installed Mode** (detected when installed via Inno Setup): Downloads `Beats-X.Y.Z-setup-x64.exe` and launches it silently (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`), then exits cleanly.
+- **Portable Mode** (standalone `Beats.exe`): Downloads `Beats-X.Y.Z-portable-x64.exe` alongside the running executable, performs an atomic rename-swap (`Beats.exe` → `Beats.exe.old`, new file → `Beats.exe`), restarts the new binary, and cleans up `.old` on next boot.
+
+---
+
+## 9. Complete Module-by-Module Function Reference
+
+| File | LOC | Primary Structs / Enums | Key Functions & Responsibilities |
+| :--- | :---: | :--- | :--- |
+| `src/main.rs` | 52 | — | `main()` — Configures `env_logger`, calls `platform::windows::disable_power_throttling()`, configures borderless `eframe::NativeOptions`, launches `BeatsApp`. |
+| `src/config.rs` | 236 | `Config`, `EqPreset`, `LevelingMode` | `Config::load()`, `Config::save()`, `Config::config_dir()`, `Config::bin_dir()`, `default_eq_presets()` (14 presets), neutral defaults (`limiter: false`, `leveling: "off"`). |
+| `src/player.rs` | 516 | `Player`, `RepeatMode`, `PlayState`, `SleepTimer` | Queue management (`play_tracks`, `enqueue`, `remove_from_queue`, `reorder_queue`, `next`, `prev`, `toggle_shuffle`, `cycle_repeat`), `seek()`, `set_volume()`, `set_muted()`, sleep-timer fade & mid-fade volume restore, session save/restore. |
+| `src/audio/engine.rs` | 1240 | `AudioEngine`, `SpscAudioRing`, `AudioCmd`, `AudioEvent`, `TrackInfo` | `SpscAudioRing` (`new`, `push_slice`, `pop_slice`, `sync_flush`, `available`), `AudioEngine::new()` (spawns `ABOVE_NORMAL` decoder thread + `HIGHEST` cpal Shared callback), gapless pre-loading, crossfade mixer, `base_pos_bits: AtomicU64`, output device enumeration. |
+| `src/audio/wasapi_exclusive.rs` | 498 | `ExclusiveOutput` | Event-driven `IAudioClient` exclusive-mode stream setup, sample-rate/format negotiation, virtual mixer detection (FxSound/FxStudio), bit-perfect PCM write loop, graceful fallback to Shared Mode. |
+| `src/audio/decoder.rs` | 636 | `AudioDecoder`, `DecodedStream`, `AudioMetadata` | `open_decoder()` (Symphonia native + FFmpeg pipe fallback), `ffprobe_metadata()`, `decode_next_packet()`, ITU-R BS.775 multi-channel-to-stereo downmix (`3ch`–`7.1ch`), `seek_to()`. |
+| `src/audio/dsp.rs` | 453 | `DspChain`, `Biquad`, `DspParams` | `Biquad::peaking_eq()`, `Biquad::low_shelf()`, `DspChain::process_block()` (10-band EQ, preamp, bass boost, stereo width, balance, mono, swap, soft limiter), `frequency_response_db()` (feeds UI EQ curve). |
+| `src/audio/analyzer.rs` | 339 | `SignalAnalyzer`, `AnalyzerSnapshot` | K-weighting biquad filters, ITU-R BS.1770 Momentary/Short-Term/Integrated LUFS, L/R RMS & Peak dBFS, Dynamic Range (`DR`), zero-allocation 3-bar reactive level computation. |
+| `src/library/db.rs` | 864 | `LibraryDb`, `Track`, `Album`, `Artist`, `Playlist`, `SmartList` | `LibraryDb::open()` (dual WAL connections: `write_conn` + `query_only` `read_conn`), schema init/migrations, `upsert_track()`, `query_tracks()`, `search()`, `query_smart_list()` (8 Smart Lists), `record_play()`, `toggle_favorite()`, M3U import/export, `lyrics_cache` CRUD. |
+| `src/library/scanner.rs` | 189 | `LibraryScanner`, `ScanProgress` | `start_scan()` (`walkdir` recursive scan with `file_mtime` skip optimization), `start_watcher()` (`notify` debounced live folder monitoring). |
+| `src/library/tags.rs` | 491 | `TrackTags`, `TagUpdate` | `read_tags()` (magic-byte format detection via Lofty + cover extraction), `write_tags()`, `strip_flac_id3v2_prefix()` (self-healing FLAC repair), `extract_cover_bytes()`. |
+| `src/library/lyrics.rs` | 455 | `LyricsData`, `LyricsLine`, `LyricsSource` | `load_lyrics()` (embedded → `.lrc` → SQLite cache → LRCLIB), `parse_lrc()`, `search_lrclib()`, `fetch_all_missing_lyrics()` (background library batch fetcher). |
+| `src/library/streaming.rs` | 770 | `StreamSearchResult`, `YtDlpStatus` | `find_yt_dlp()`, `find_ffmpeg()`, `download_yt_dlp()`, `search_youtube_music()`, `resolve_stream_url()`, `import_youtube_playlist()`, `import_spotify_playlist()`. |
+| `src/library/downloader.rs` | 299 | `DownloadManager`, `DownloadJob`, `DownloadStatus` | 3-worker concurrent download pool, `enqueue_download()`, `yt-dlp` + `ffmpeg` execution, automatic Lofty tagging + cover embedding, DB stream-to-local swap. |
+| `src/platform/windows.rs` | 1237 | `PlatformHandle`, `PlatformEvent` | `disable_power_throttling()`, `trim_working_set()`, `subclass_window()` (DWM dark/rounded, `WM_NCCALCSIZE`, `WM_NCHITTEST`, Aero Snap), `set_fullscreen()`, `ITaskbarList3` hover buttons, SMTC (`souvlaki`), `export_smtc_cover()`, `cleanup_smtc_covers()`, system tray, global hotkeys. |
+| `src/platform/updater.rs` | 419 | `UpdateInfo`, `UpdateState` | `check_for_updates()`, `download_and_apply_update()` (Inno Setup silent installer vs. portable atomic `.exe` swap + restart). |
+| `src/ui/app.rs` | 3442 | `BeatsApp`, `Page`, `SettingsTab`, `SortMode` | Root `eframe::App::update()` loop, adaptive repaint cadence, top chrome & Global Search (`×` exit-to-last-page), collapsible sidebar, Home / Songs / Albums / Artists / Playlists / Smart Lists / Discovery Mix autoplay / Now Playing / Fullscreen `F11` / Streaming / Settings / About pages, Queue drawer, keyboard shortcuts, session persistence. |
+| `src/ui/style.rs` | 923 | Color & spacing constants | `apply_theme()`, `beats_slider()`, `beats_vslider()`, `chip_button()`, `pill_button()`, procedural 24×24 SVG-derived vector icons (Shuffle, Sidebar Collapse/Expand, Play/Pause, Prev/Next, Repeat, Back/Forward, Chrome buttons). |
+| `src/ui/visuals.rs` | 324 | — | `draw_signal_analyzer()` (L/R bars, LUFS/Peak/DR, Hi-Res badge), `draw_eq_curve()` (real-time frequency response plot), `draw_reactive_bars()` (3-bar animated green playing indicator). |
+| `src/ui/art.rs` | 328 | `ArtCache`, `DecodedArt` | Single-worker LIFO thumbnail decoder, 96-slot true-LRU `128×128` texture cache, hero cover texture loader, dominant ambient color extractor. |
+| `src/ui/tageditor.rs` | 554 | `TagEditorState` | Batch Tag Editor modal (multi-track diffing, drag-and-drop/clipboard cover art, 1000×1000 iTunes Search API cover fetcher, async save). |
+| `src/ui/lyrics_search.rs` | 195 | `LyricsSearchModal` | Interactive LRCLIB search modal with live line preview, synced/plain badges, and one-click save to cache + `.lrc`. |
+
+---
+
+## 10. Developer Onboarding & Step-by-Step Workflows
+
+### 10.1 Prerequisites & Local Build (Windows 11 x64)
+1. Install **Visual Studio Build Tools** with the *Desktop development with C++* workload (MSVC linker + Windows SDK).
+2. Install **Rust (stable)** via [rustup.rs](https://rustup.rs/) targeting `x86_64-pc-windows-msvc`.
+3. Clone and verify:
+   ```powershell
+   git clone https://github.com/GreenDiary/Beats.git
+   cd Beats
+   cargo check --target x86_64-pc-windows-msvc
+   cargo test --target x86_64-pc-windows-msvc
+   cargo build --release --target x86_64-pc-windows-msvc
+   ```
+   Output binary: `target\x86_64-pc-windows-msvc\release\Beats.exe`.
+
+### 10.2 How to Add a New Feature Safely
+- **Adding a New UI Page:**
+  1. Add a variant to `enum Page` in `src/ui/app.rs`.
+  2. Add a sidebar entry (either referencing an icon slot in `assets/sidebar_icons.png` or adding a vector helper in `src/ui/style.rs`).
+  3. Wire navigation history (`navigate_to()`) so Back `<` / Forward `>` and Global Search `×` exit automatically track it.
+  4. Render inside `BeatsApp::render_main_content()` using `ScrollArea::show_rows` for any list > 50 items.
+- **Adding a New Persistent Setting:**
+  1. Add the field to `Config` in `src/config.rs` with `#[serde(default = "...")]` so existing `config.json` files deserialize cleanly without resetting user preferences.
+  2. Expose the control in the appropriate `SettingsTab` in `src/ui/app.rs` and call `self.config.save()` on change.
+- **Adding a New DSP Stage:**
+  1. Implement the per-sample/per-block math in `src/audio/dsp.rs` with zero heap allocations inside `process_block()`.
+  2. Update `DspParams` (passed lock-free / swapped cleanly into the render path).
+  3. Ensure the stage is **skipped** when WASAPI Exclusive Mode is active to preserve bit-perfect output.
+- **Adding a New Keyboard Shortcut:**
+  1. Handle the key combo in `BeatsApp::handle_shortcuts()` in `src/ui/app.rs` (guarding against `!ctx.wants_keyboard_input()` so typing in Search or Tag Editor never triggers playback shortcuts).
+  2. Document it in the **Settings → Shortcuts** table in `src/ui/app.rs` and in `README.md`.
+
+### 10.3 CI/CD & Release Pipeline (`.github/workflows/build.yml`)
+- **Automated Build & Test:** Every push to `main` runs `cargo test --target x86_64-pc-windows-msvc` and `cargo build --release --target x86_64-pc-windows-msvc` on `windows-latest`.
+- **Docs-Only / Website-Only Pushes (No Compile):** Include `[skip ci]` in the commit message when updating only `README.md`, `ARCHITECTURE.md`, or `docs/` so GitHub Actions skips compilation while GitHub Pages still publishes `docs/`.
+- **Cutting a New Release (`vX.Y.Z`):**
+  1. Bump `version` in `Cargo.toml`, `installer/Beats.iss`, `README.md`, `docs/index.html`, and `docs/app.js` (`FALLBACK_VERSION`).
+  2. Commit to `main`, create and push annotated tag `git tag vX.Y.Z && git push origin vX.Y.Z`.
+  3. GitHub Actions automatically compiles `Beats.exe`, builds the Inno Setup installer (`Beats-X.Y.Z-setup-x64.exe`), packages `Beats-X.Y.Z-portable-x64.exe` and `Beats-X.Y.Z-portable-x64.zip`, and publishes the GitHub Release.
+  4. The live website (`docs/app.js`) automatically hydrates the new version, download URLs, and exact MB file sizes from the GitHub Releases API.
+
+---
+
+## 11. Probable Problems, Pitfalls & Battle-Tested Solutions
+
+Every item below was encountered and solved during Beats development. Future maintainers should check this list first when debugging regressions:
+
+| # | Probable Problem / Symptom | Root Cause | Battle-Tested Solution in Beats |
+| :-: | :--- | :--- | :--- |
+| 1 | **Audio stutters or crackles when minimized** | Windows 11 EcoQoS throttles minimized processes onto low-power cores, and `trim_working_set()` can page out active audio buffers. | Call `disable_power_throttling()` at startup, elevate render/decoder thread priorities (`HIGHEST` / `ABOVE_NORMAL`), use lock-free `SpscAudioRing`, and **never** call `trim_working_set()` while playing. |
+| 2 | **Sudden volume jumps between songs or surround FLACs** | Unnormalized 5.1/7.1 downmixing, active soft-limiter/leveling defaults, or sleep-timer fade not restoring pre-fade gain. | Use ITU-R BS.775 downmix coefficients in `decoder.rs`, keep `limiter = false` and `leveling = "off"` by default, restore pre-fade volume on sleep-timer cancel, and sync mute state in `PlatformEvent::SetVolume`. |
+| 3 | **Last-played track resets to `0:00` or wrong song after reboot** | Frame 1 after startup wrote `0.0` back to `config.json` before the decoder loaded the restored position. | Guard startup saves with `last_saved_track_id`, save immediately on track switch, checkpoint every 15s while playing, and fall back to SQLite `recent_played`. |
+| 4 | **Stale audio bursts on resume after seeking while paused** | `SpscAudioRing` consumer callback is paused and not draining old frames queued before the seek. | Call `SpscAudioRing::sync_flush()` when paused during seek/track switch. |
+| 5 | **WASAPI Exclusive Mode fails or hangs on some PCs** | Virtual audio mixers (FxSound, FxStudio, Voicemeeter) or Bluetooth endpoints reject exclusive mode or non-standard sample rates. | Detect virtual mixers and unsupported formats in `wasapi_exclusive.rs` and automatically fall back to WASAPI Shared Mode. |
+| 6 | **Rust `float_literal_f32_fallback` compiler warnings/errors** | Newer Rust toolchains flag `Stroke::new(1.5, color)` when the literal's type is ambiguous between `f32` and `f64`. | Always annotate stroke widths explicitly with `_f32` (e.g., `Stroke::new(1.5_f32, col)`). |
+| 7 | **Field typo regressions in large `app.rs` (e.g. `track_cache` vs `tracks_cache`)** | `BeatsApp` has dozens of state fields; editing without running `cargo check` can slip typos into CI. | Always run `cargo check --target x86_64-pc-windows-msvc` locally (or audit all `self.<field>` references) before pushing. |
+| 8 | **FLAC tag writes fail or corrupt playback** | Some downloaded FLAC files have an illegal ID3v2 header prepended before the `fLaC` magic bytes. | `tags.rs` detects and strips prepended ID3v2 headers before writing Vorbis comments via Lofty. |
+| 9 | **UI freezes during large library scans** | Single SQLite connection blocked UI reads behind scanner write transactions. | Keep `write_conn` and `query_only` `read_conn` strictly separated under WAL mode with `busy_timeout = 5000`. |
+| 10 | **Temp folder fills up with SMTC cover JPEGs** | Windows SMTC requires a file URI for album art; writing a new temp file per track without cleanup leaks disk space. | `export_smtc_cover()` writes `%TEMP%\beats_smtc_<id>.jpg` and `cleanup_smtc_covers()` deletes previous files on every track change and clean shutdown. |
+| 11 | **Global Search `×` button leaves user stranded on a blank list** | Clearing the search string kept `current_page == Page::Search`. | Track `last_non_search_page` and restore it immediately when the `×` button is clicked. |
+
+---
+
+## 12. Special Engineering Considerations & Future Roadmap
+
+### Special Constraints Preserved by Design
+- **Zero Telemetry & Offline-First:** Beats makes zero analytics or phone-home calls. Network access occurs *only* when the user explicitly triggers LRCLIB lyrics, iTunes cover art search, YouTube Music streaming/downloads, or GitHub update checks.
+- **No Unnecessary Visual Bloat:** Real-time FFT spectrum analyzers were deliberately excluded to keep GPU/CPU overhead minimal and preserve the clean, audiophile Signal Analyzer focus (LUFS, Peak/RMS, DR).
+- **Zero-Dependency Website (`docs/`):** The GitHub Pages site uses pure HTML/CSS/vanilla JS with zero build step or npm dependencies so any contributor can edit and push directly.
+
+### Recommended Refactoring Roadmap for Future Teams (`v1.5+`)
+1. **Modularize `src/ui/app.rs` (3,442 LOC):** Extract individual page renderers (`home.rs`, `songs.rs`, `now_playing.rs`, `settings.rs`, `queue.rs`, `streaming.rs`) into `src/ui/pages/` while keeping `BeatsApp` as a slim state coordinator.
+2. **Unit & Integration Test Expansion:** Add headless unit tests for `SpscAudioRing` wraparound/flush invariants, `DspChain` biquad stability, ITU-R BS.775 downmix gain, and SQLite Smart List queries.
+3. **Optional Hardware Media Key / ASIO Exploration:** Keep WASAPI Exclusive as the primary bit-perfect path; evaluate optional ASIO output only behind a Cargo feature flag so the default binary remains MIT-clean and dependency-light.
