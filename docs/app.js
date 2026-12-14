@@ -13,7 +13,7 @@
       src: "screenshots/home.png",
       title: "Home Dashboard",
       desc: "Quick-mix shortcuts, horizontal starter playlists, Discovery Mix autoplay, and adaptive cover-art glow.",
-      glow: "126, 44, 52"
+      glow: "94, 48, 140"
     },
     songs: {
       src: "screenshots/songs.png",
