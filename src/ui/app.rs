@@ -368,8 +368,8 @@ impl BeatsApp {
         self.page = target;
         self.track_filter.clear();
         self.refresh_page_data();
-        if is_discovery && !self.tracks_cache.is_empty() {
-            let ids: Vec<i64> = self.tracks_cache.iter().map(|t| t.id).collect();
+        if is_discovery && !self.track_cache.is_empty() {
+            let ids: Vec<i64> = self.track_cache.iter().map(|t| t.id).collect();
             self.player.play_tracks(ids, 0, &self.settings);
         }
     }
@@ -1006,8 +1006,8 @@ impl BeatsApp {
                                         let c = clr_rect.center();
                                         let d = 4.0;
                                         let col = if clr_resp.hovered() { ACCENT_WHITE } else { TEXT_SECONDARY };
-                                        ui.painter().line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], Stroke::new(1.5, col));
-                                        ui.painter().line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], Stroke::new(1.5, col));
+                                        ui.painter().line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], Stroke::new(1.5_f32, col));
+                                        ui.painter().line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], Stroke::new(1.5_f32, col));
                                         if clr_resp.clicked() {
                                             self.global_search.clear();
                                             search_resp.surrender_focus();
@@ -1243,8 +1243,8 @@ impl BeatsApp {
                                     let c = x_rect.center();
                                     let d = 3.8;
                                     let col = if x_resp.hovered() { ACCENT_RED } else { TEXT_MUTED };
-                                    ui.painter().line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], Stroke::new(1.4, col));
-                                    ui.painter().line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], Stroke::new(1.4, col));
+                                    ui.painter().line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], Stroke::new(1.4_f32, col));
+                                    ui.painter().line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], Stroke::new(1.4_f32, col));
                                     if x_resp.clicked() {
                                         del_pl_id = Some(pl.id);
                                     }
@@ -1686,7 +1686,7 @@ impl BeatsApp {
         ui.horizontal(|ui| {
             egui::Frame::none()
                 .fill(SURFACE_CARD)
-                .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
                 .rounding(Rounding::same(10.0))
                 .inner_margin(egui::Margin::symmetric(12.0, 7.0))
                 .show(ui, |ui| {
@@ -2278,7 +2278,7 @@ impl BeatsApp {
             let q_w = (ui.available_width() - 140.0).max(200.0);
             let resp = egui::Frame::none()
                 .fill(SURFACE_CARD)
-                .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
                 .rounding(Rounding::same(10.0))
                 .inner_margin(egui::Margin::symmetric(12.0, 8.0))
                 .show(ui, |ui| {
