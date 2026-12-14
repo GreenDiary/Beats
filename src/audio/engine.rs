@@ -10,7 +10,7 @@ use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -211,6 +211,23 @@ impl SpscAudioRing {
         n
     }
 
+    /// Apply any pending producer flush immediately (safe to call even when paused).
+    #[inline]
+    fn sync_flush(&self, local_buf: &mut Vec<[f32; 2]>, local_pos: &mut usize, local_gen: &mut u64) {
+        let cur_gen = self.flush_gen.load(Ordering::Acquire);
+        if cur_gen != *local_gen {
+            let head = self.head.load(Ordering::Relaxed);
+            let target = self.drop_until.load(Ordering::Acquire);
+            let tail = self.tail.load(Ordering::Acquire);
+            if target.wrapping_sub(head) <= RING_CAP && tail.wrapping_sub(target) <= RING_CAP {
+                self.head.store(target, Ordering::Release);
+            }
+            local_buf.clear();
+            *local_pos = 0;
+            *local_gen = cur_gen;
+        }
+    }
+
     /// Pop up to `max_frames` stereo frames into `dst` (consumer audio callback only).
     #[inline]
     fn pop_into(&self, dst: &mut Vec<[f32; 2]>, max_frames: usize, local_gen: &mut u64) {
@@ -333,6 +350,7 @@ impl Iterator for BeatsAudioSource {
 
         let mut frame = [0.0_f32, 0.0_f32];
         if is_paused {
+            self.ring.sync_flush(&mut self.local_buf, &mut self.local_pos, &mut self.local_gen);
             self.fade_gain = (self.fade_gain - self.fade_step).max(0.0);
             if self.fade_gain > 0.0 {
                 if let Some(f) = self.pop_frame() {
@@ -409,7 +427,7 @@ pub struct AudioEngine {
     muted: Arc<AtomicBool>,
     played_frames: Arc<AtomicU64>,
     current_sr: Arc<AtomicU32>,
-    base_pos_bits: Arc<Mutex<f64>>,
+    base_pos_bits: Arc<AtomicU64>,
     exclusive_active: Arc<AtomicBool>,
     pub state: PlaybackState,
     pub format: StreamFormat,
@@ -437,7 +455,7 @@ impl AudioEngine {
         let ring = Arc::new(SpscAudioRing::new());
         let played_frames = Arc::new(AtomicU64::new(0));
         let current_sr = Arc::new(AtomicU32::new(48000));
-        let base_pos_bits = Arc::new(Mutex::new(0.0_f64));
+        let base_pos_bits = Arc::new(AtomicU64::new(0.0_f64.to_bits()));
         let exclusive_active = Arc::new(AtomicBool::new(false));
 
         let analyzer_t = Arc::clone(&analyzer);
@@ -572,7 +590,7 @@ impl AudioEngine {
 
     pub fn position(&self) -> f64 {
         let sr = self.current_sr.load(Ordering::Relaxed).max(1) as f64;
-        let base = self.base_pos_bits.lock().map(|g| *g).unwrap_or(0.0);
+        let base = f64::from_bits(self.base_pos_bits.load(Ordering::Relaxed));
         let played = self.played_frames.load(Ordering::Relaxed);
         base + played as f64 / sr
     }
@@ -613,7 +631,7 @@ fn producer_loop(
     ring: Arc<SpscAudioRing>,
     played_frames: Arc<AtomicU64>,
     current_sr: Arc<AtomicU32>,
-    base_pos_bits: Arc<Mutex<f64>>,
+    base_pos_bits: Arc<AtomicU64>,
     exclusive_active: Arc<AtomicBool>,
 ) {
     crate::platform::windows::elevate_audio_thread_priority(false);
@@ -781,9 +799,7 @@ fn producer_loop(
                     paused.store(true, Ordering::Relaxed);
                     ring.request_flush();
                     played_frames.store(0, Ordering::Relaxed);
-                    if let Ok(mut bp) = base_pos_bits.lock() {
-                        *bp = 0.0;
-                    }
+                    base_pos_bits.store(0.0_f64.to_bits(), Ordering::Relaxed);
                     if let Ok(mut r) = analyzer.ring.lock() {
                         r.clear();
                     }
@@ -794,9 +810,7 @@ fn producer_loop(
                         if let Ok(()) = dec.seek(sec) {
                             ring.request_flush();
                             played_frames.store(0, Ordering::Relaxed);
-                            if let Ok(mut bp) = base_pos_bits.lock() {
-                                *bp = sec.max(0.0);
-                            }
+                            base_pos_bits.store(sec.max(0.0).to_bits(), Ordering::Relaxed);
                             if let Ok(mut l) = analyzer.loudness.lock() {
                                 l.invalidate();
                             }
@@ -855,9 +869,7 @@ fn producer_loop(
                                 last_tick_at = Instant::now();
                                 exclusive_lost.store(false, Ordering::Relaxed);
                             }
-                            if let Ok(mut bp) = base_pos_bits.lock() {
-                                *bp = start_sec.max(0.0);
-                            }
+                            base_pos_bits.store(start_sec.max(0.0).to_bits(), Ordering::Relaxed);
                             if let Ok(mut l) = analyzer.loudness.lock() {
                                 l.reset(sr);
                                 if start_sec > 0.5 {
@@ -1008,7 +1020,7 @@ fn producer_loop(
                 if preload_failed_for != Some((ns.track_id, ns.queue_index)) {
                     let dur = src.duration;
                     let sr = stream_sr.max(1) as f64;
-                    let base = base_pos_bits.lock().map(|g| *g).unwrap_or(0.0);
+                    let base = f64::from_bits(base_pos_bits.load(Ordering::Relaxed));
                     let played = played_frames.load(Ordering::Relaxed);
                     let pos = base + (played + queued as u64) as f64 / sr;
                     let preload_lead = if eff_crossfade > 0.1 {
@@ -1041,7 +1053,7 @@ fn producer_loop(
             if let Some(ref src) = active_src {
                 let dur = src.duration;
                 let sr = stream_sr.max(1) as f64;
-                let base = base_pos_bits.lock().map(|g| *g).unwrap_or(0.0);
+                let base = f64::from_bits(base_pos_bits.load(Ordering::Relaxed));
                 let played = played_frames.load(Ordering::Relaxed);
                 let pos = base + (played + queued as u64) as f64 / sr;
                 if dur > eff_crossfade as f64 + 1.0 && dur - pos <= eff_crossfade as f64 {
@@ -1092,9 +1104,7 @@ fn producer_loop(
                     preload_failed_for = None;
                     xf_total = 0;
                     xf_pos = 0;
-                    if let Ok(mut bp) = base_pos_bits.lock() {
-                        *bp = elapsed_sec;
-                    }
+                    base_pos_bits.store(elapsed_sec.to_bits(), Ordering::Relaxed);
                     played_frames.store(0, Ordering::Relaxed);
                     if let Ok(mut l) = analyzer.loudness.lock() {
                         l.reset(stream_sr);
@@ -1117,9 +1127,7 @@ fn producer_loop(
                             active_src = Some(ns.clone());
                             next_src_hint = None;
                             preload_failed_for = None;
-                            if let Ok(mut bp) = base_pos_bits.lock() {
-                                *bp = 0.0;
-                            }
+                            base_pos_bits.store(0.0_f64.to_bits(), Ordering::Relaxed);
                             played_frames.store(0, Ordering::Relaxed);
                             if let Ok(mut l) = analyzer.loudness.lock() {
                                 l.reset(stream_sr);

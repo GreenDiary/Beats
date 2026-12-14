@@ -481,10 +481,22 @@ impl Player {
         }
         if let Some(ref sess) = s.session {
             if !sess.queue.is_empty() && sess.index < sess.queue.len() {
-                self.queue = sess.queue.clone();
-                self.orig_queue = sess.queue.clone();
-                self.play_index(sess.index, sess.position, false, s);
+                let tid = sess.queue[sess.index];
+                if self.lib.get_track(tid).is_some() {
+                    self.queue = sess.queue.clone();
+                    self.orig_queue = sess.queue.clone();
+                    self.play_index(sess.index, sess.position, false, s);
+                    return;
+                }
             }
+        }
+        // Fallback after abrupt Windows shutdown/sleep: restore most recently played track from SQLite
+        let recent = self.lib.smart_tracks("recent_played");
+        if !recent.is_empty() {
+            let ids: Vec<i64> = recent.iter().map(|t| t.id).collect();
+            self.queue = ids.clone();
+            self.orig_queue = ids;
+            self.play_index(0, 0.0, false, s);
         }
     }
 }

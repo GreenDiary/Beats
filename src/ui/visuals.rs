@@ -5,6 +5,7 @@ use crate::audio::decoder::StreamFormat;
 use crate::library::db::Track;
 use crate::library::lyrics::Lyrics;
 use crate::ui::style::{
+    chip_button,
     ACCENT_RED, ACCENT_WHITE, BG_BLACK, BORDER_HAIRLINE, SURFACE_CARD, TEXT_MUTED, TEXT_PRIMARY,
     TEXT_SECONDARY,
 };
@@ -203,7 +204,7 @@ pub fn show_lyrics_view(
             .color(TEXT_SECONDARY),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("Search online").clicked() {
+            if chip_button(ui, "Search online", false).clicked() {
                 *on_open_search = true;
             }
         });

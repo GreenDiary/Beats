@@ -215,6 +215,8 @@ pub struct BeatsApp {
     bg_rx: Receiver<BgResult>,
     dwm_applied: bool,
     was_minimized: bool,
+    last_session_save: Instant,
+    last_saved_track_id: Option<i64>,
     smtc_cover_track_id: Option<i64>,
     smtc_cover_url: Option<String>,
     smtc_cover_tx: mpsc::Sender<(i64, Option<String>)>,
@@ -255,6 +257,7 @@ impl BeatsApp {
             scanner.scan_all();
         }
         player.restore_session(&settings);
+        let initial_track_id = player.current.as_ref().map(|t| t.id);
 
         let downloader = Downloader::new(lib.clone());
         let platform = PlatformBridge::new(&cc.egui_ctx, &logo_rgba, lw, lh);
@@ -333,6 +336,8 @@ impl BeatsApp {
             bg_rx,
             dwm_applied: false,
             was_minimized: false,
+            last_session_save: Instant::now(),
+            last_saved_track_id: initial_track_id,
             smtc_cover_track_id: None,
             smtc_cover_url: None,
             smtc_cover_tx,
@@ -359,9 +364,14 @@ impl BeatsApp {
         if self.page != Page::NowPlaying && target == Page::NowPlaying {
             self.prev_page = self.page.clone();
         }
+        let is_discovery = matches!(&target, Page::Smart(k) if k == "discovery");
         self.page = target;
         self.track_filter.clear();
         self.refresh_page_data();
+        if is_discovery && !self.tracks_cache.is_empty() {
+            let ids: Vec<i64> = self.tracks_cache.iter().map(|t| t.id).collect();
+            self.player.play_tracks(ids, 0, &self.settings);
+        }
     }
 
     fn navigate_back(&mut self) {
@@ -865,7 +875,7 @@ impl BeatsApp {
             .exact_height(56.0)
             .show_separator_line(false)
             .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin {
-                left: 14.0,
+                left: 8.0,
                 right: 12.0,
                 top: 8.0,
                 bottom: 4.0,
@@ -901,24 +911,9 @@ impl BeatsApp {
                     bar_rect.max,
                 );
 
-                // Left: App logo + Back (<) & Forward (>) tab navigation buttons (Spotify-style)
+                // Left: Back (<) & Forward (>) tab navigation buttons flush to top-left corner
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(left_rect), |ui| {
                     ui.horizontal_centered(|ui| {
-                        ui.add_space(4.0);
-                        if let Some(ref tex) = self.logo_tex {
-                            let logo_resp = ui
-                                .add(
-                                    egui::Image::new(tex)
-                                        .fit_to_exact_size(vec2(30.0, 30.0))
-                                        .rounding(Rounding::same(8.0))
-                                        .sense(Sense::click()),
-                                )
-                                .on_hover_text("Home");
-                            if logo_resp.clicked() {
-                                self.navigate(Page::Home);
-                            }
-                        }
-                        ui.add_space(10.0);
                         let can_back = !self.nav_back.is_empty();
                         if nav_arrow_button(ui, false, can_back)
                             .on_hover_text("Go back")
@@ -2801,7 +2796,6 @@ impl BeatsApp {
 
     fn show_about(&mut self, ui: &mut Ui) {
         const LICENSE_TEXT: &str = include_str!("../../LICENSE");
-        let stats = self.lib.stats();
         let upd_status = crate::platform::updater::current_status();
         ScrollArea::vertical().id_salt("about_scroll").auto_shrink([false, false]).show(ui, |ui| {
             ui.vertical_centered(|ui| {
@@ -2812,17 +2806,7 @@ impl BeatsApp {
                 ui.add_space(10.0);
                 ui.label(RichText::new(APP_NAME).size(26.0).strong().color(ACCENT_WHITE));
                 ui.label(RichText::new(format!("v{APP_VERSION}")).color(TEXT_SECONDARY));
-                ui.add_space(10.0);
-                ui.label(
-                    RichText::new(format!(
-                        "{} tracks  ·  {} albums  ·  {} artists  ·  {} lossless",
-                        stats.total_tracks, stats.total_albums, stats.total_artists, stats.lossless_count
-                    ))
-                    .monospace()
-                    .small()
-                    .color(TEXT_MUTED),
-                );
-                ui.add_space(12.0);
+                ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     let avail = ui.available_width();
                     let row_w = 340.0_f32.min(avail);
@@ -2957,6 +2941,11 @@ impl eframe::App for BeatsApp {
             }
         }
         if let Some(cur) = self.player.current.clone() {
+            if self.last_saved_track_id != Some(cur.id) {
+                self.last_saved_track_id = Some(cur.id);
+                self.player.save_session(&mut self.settings);
+                self.last_session_save = Instant::now();
+            }
             if self.smtc_cover_track_id != Some(cur.id) {
                 self.smtc_cover_track_id = Some(cur.id);
                 self.smtc_cover_url = None;
@@ -3009,6 +2998,11 @@ impl eframe::App for BeatsApp {
         }
 
         // Low-RAM idle / minimized handling: release unused cover textures & trim Windows working set
+        if playing && self.last_session_save.elapsed() >= Duration::from_secs(15) {
+            self.player.save_session(&mut self.settings);
+            self.last_session_save = Instant::now();
+        }
+
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         if minimized {
             if !self.was_minimized {

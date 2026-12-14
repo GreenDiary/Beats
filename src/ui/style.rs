@@ -1,4 +1,4 @@
-//! Beats v1.4.4 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
+//! Beats v1.4.5 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
 //! zero lines/borders, ambient cross-fade header glow, and vibrant #1ED760 green + #FFFFFF accents).
 use egui::{
     epaint::{Mesh, Vertex, WHITE_UV},
@@ -300,7 +300,7 @@ pub fn nav_arrow_button(ui: &mut Ui, is_forward: bool, enabled: bool) -> Respons
     resp
 }
 
-/// Borderless sidebar collapse/expand toggle button (Spotify-style library rail icon).
+/// Borderless sidebar collapse/expand toggle button matching modern panel-with-chevron SVG icons.
 pub fn sidebar_collapse_button(ui: &mut Ui, collapsed: bool) -> Response {
     let size = 30.0_f32;
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
@@ -314,17 +314,25 @@ pub fn sidebar_collapse_button(ui: &mut Ui, collapsed: bool) -> Response {
         p.rect_filled(rect, Rounding::same(8.0), fill);
     }
     let c = rect.center();
-    let st = Stroke::new(1.6_f32, fg);
-    // Sidebar rail icon: vertical bar + chevron pointing left (collapse) or right (expand)
-    let bar_x = if collapsed { c.x - 5.5 } else { c.x + 5.5 };
-    p.line_segment([pos2(bar_x, c.y - 6.0), pos2(bar_x, c.y + 6.0)], st);
-    let cx = if collapsed { c.x + 1.5 } else { c.x - 1.5 };
+    // Exact 24x24 viewBox geometry from sidebar-collapse.svg / sidebar-expand.svg
+    let icon_sz = 18.0_f32;
+    let sc = icon_sz / 24.0;
+    let ox = c.x - icon_sz * 0.5;
+    let oy = c.y - icon_sz * 0.5;
+    let pt = |x: f32, y: f32| pos2(ox + x * sc, oy + y * sc);
+    let st = Stroke::new((2.0 * sc).max(1.45), fg);
+
+    // Outer panel rect (x=3..21, y=3..21, rx=2) + left sidebar divider (x=9, y=3..21)
+    let box_rect = Rect::from_min_max(pt(3.0, 3.0), pt(21.0, 21.0));
+    p.rect_stroke(box_rect, Rounding::same(2.0 * sc), st);
+    p.line_segment([pt(9.0, 3.0), pt(9.0, 21.0)], st);
+
     if collapsed {
-        p.line_segment([pos2(cx - 2.5, c.y - 4.0), pos2(cx + 2.0, c.y)], st);
-        p.line_segment([pos2(cx + 2.0, c.y), pos2(cx - 2.5, c.y + 4.0)], st);
+        // sidebar-expand.svg: right-pointing chevron (14,9) -> (17,12) -> (14,15)
+        p.add(egui::Shape::line(vec![pt(14.0, 9.0), pt(17.0, 12.0), pt(14.0, 15.0)], st));
     } else {
-        p.line_segment([pos2(cx + 2.5, c.y - 4.0), pos2(cx - 2.0, c.y)], st);
-        p.line_segment([pos2(cx - 2.0, c.y), pos2(cx + 2.5, c.y + 4.0)], st);
+        // sidebar-collapse.svg: left-pointing chevron (16,15) -> (13,12) -> (16,9)
+        p.add(egui::Shape::line(vec![pt(16.0, 15.0), pt(13.0, 12.0), pt(16.0, 9.0)], st));
     }
     resp
 }
@@ -567,7 +575,7 @@ pub fn play_pause_icon_button(ui: &mut Ui, playing: bool, size: f32) -> Response
     resp
 }
 
-/// Borderless vector Shuffle icon button — turns vibrant Spotify Green (#1ED760) when active.
+/// Borderless vector Shuffle icon button (exact shuffle.svg 24x24 geometry) — turns green when active.
 pub fn shuffle_icon_button(ui: &mut Ui, active: bool, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     let fg = if active {
@@ -579,16 +587,46 @@ pub fn shuffle_icon_button(ui: &mut Ui, active: bool, size: f32) -> Response {
     };
     let p = ui.painter();
     let c = rect.center();
-    let w = size * 0.24;
-    let h = size * 0.15;
-    let st = Stroke::new(1.6_f32, fg);
-    p.line_segment([pos2(c.x - w, c.y - h), pos2(c.x + w, c.y + h)], st);
-    p.line_segment([pos2(c.x - w, c.y + h), pos2(c.x + w, c.y - h)], st);
-    let a = 3.2_f32;
-    p.line_segment([pos2(c.x + w - a, c.y - h), pos2(c.x + w, c.y - h)], st);
-    p.line_segment([pos2(c.x + w, c.y - h + a), pos2(c.x + w, c.y - h)], st);
-    p.line_segment([pos2(c.x + w - a, c.y + h), pos2(c.x + w, c.y + h)], st);
-    p.line_segment([pos2(c.x + w, c.y + h - a), pos2(c.x + w, c.y + h)], st);
+    let icon_sz = size * 0.60;
+    let sc = icon_sz / 24.0;
+    let ox = c.x - icon_sz * 0.5;
+    let oy = c.y - icon_sz * 0.5;
+    let pt = |x: f32, y: f32| pos2(ox + x * sc, oy + y * sc);
+    let st = Stroke::new((2.0 * sc).max(1.5), fg);
+
+    // Continuous bottom-left to top-right crossing path
+    p.add(egui::Shape::line(
+        vec![
+            pt(2.0, 18.0),
+            pt(4.0, 18.0),
+            pt(5.8, 17.5),
+            pt(7.27, 16.3),
+            pt(12.73, 7.7),
+            pt(14.2, 6.5),
+            pt(16.0, 6.0),
+            pt(22.0, 6.0),
+        ],
+        st,
+    ));
+    // Broken top-left to bottom-right path (clean gap at crossing)
+    p.add(egui::Shape::line(
+        vec![pt(2.0, 6.0), pt(4.0, 6.0), pt(5.9, 6.6), pt(7.57, 8.2)],
+        st,
+    ));
+    p.add(egui::Shape::line(
+        vec![
+            pt(12.3, 15.75),
+            pt(12.66, 16.2),
+            pt(14.3, 17.5),
+            pt(16.0, 18.0),
+            pt(22.0, 18.0),
+        ],
+        st,
+    ));
+    // Top-right & bottom-right arrowheads
+    p.add(egui::Shape::line(vec![pt(18.0, 2.0), pt(22.0, 6.0), pt(18.0, 10.0)], st));
+    p.add(egui::Shape::line(vec![pt(18.0, 14.0), pt(22.0, 18.0), pt(18.0, 22.0)], st));
+
     if active {
         p.circle_filled(pos2(c.x, rect.bottom() - 2.2), 1.8, ACCENT_GREEN);
     }
