@@ -401,14 +401,14 @@ impl Library {
 
     pub fn album_tracks(&self, album: &str, album_artist: &str) -> Vec<Track> {
         self.query_tracks(
-            "SELECT * FROM tracks WHERE album = ?1 AND (albumartist = ?2 OR (albumartist = '' AND artist = ?2)) ORDER BY disc, track, title COLLATE NOCASE",
+            "SELECT * FROM tracks WHERE source = 'local' AND album = ?1 AND COALESCE(NULLIF(albumartist,''), NULLIF(artist,''), 'Unknown Artist') = ?2 ORDER BY disc, track, title COLLATE NOCASE",
             params![album, album_artist],
         )
     }
 
     pub fn artist_tracks(&self, artist: &str) -> Vec<Track> {
         self.query_tracks(
-            "SELECT * FROM tracks WHERE artist = ?1 OR albumartist = ?1 ORDER BY year DESC, album COLLATE NOCASE, disc, track",
+            "SELECT * FROM tracks WHERE source = 'local' AND COALESCE(NULLIF(albumartist,''), NULLIF(artist,''), 'Unknown Artist') = ?1 ORDER BY year DESC, album COLLATE NOCASE, disc, track",
             params![artist],
         )
     }
@@ -418,6 +418,91 @@ impl Library {
             "SELECT * FROM tracks WHERE genre = ?1 ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, track",
             params![genre],
         )
+    }
+
+    pub fn folder_tracks(&self, folder: &str) -> Vec<Track> {
+        self.query_tracks(
+            "SELECT * FROM tracks WHERE source = 'local' AND folder = ?1 ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc, track, title COLLATE NOCASE",
+            params![folder],
+        )
+    }
+
+    pub fn album_track_count_and_max(
+        &self,
+        folder: &str,
+        parent_dir: &Path,
+        album: &str,
+        albumartist: &str,
+        disc: i32,
+    ) -> (usize, i32) {
+        let Ok(conn) = self.read_conn.lock() else {
+            return (0, 0);
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT path, track FROM tracks WHERE source = 'local' AND folder = ?1 AND LOWER(TRIM(album)) = LOWER(TRIM(?2)) AND LOWER(TRIM(albumartist)) = LOWER(TRIM(?3)) AND disc = ?4",
+        ) else {
+            return (0, 0);
+        };
+        let Ok(rows) = stmt.query_map(params![folder, album, albumartist, disc], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i32>(1)?))
+        }) else {
+            return (0, 0);
+        };
+        #[cfg(windows)]
+        let target_dir = parent_dir.to_string_lossy();
+        let mut count = 0usize;
+        let mut max_tr = 0i32;
+        for (p, tr) in rows.flatten() {
+            let matches_dir = Path::new(&p)
+                .parent()
+                .map(|d| {
+                    #[cfg(windows)]
+                    {
+                        d.to_string_lossy().eq_ignore_ascii_case(&target_dir)
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        d == parent_dir
+                    }
+                })
+                .unwrap_or(false);
+            if matches_dir {
+                count += 1;
+                if tr > max_tr {
+                    max_tr = tr;
+                }
+            }
+        }
+        (count, max_tr)
+    }
+
+    pub fn update_track_path(&self, id: i64, new_path: &str) -> Result<(), String> {
+        let mut conn = self
+            .write_conn
+            .lock()
+            .map_err(|_| "db lock poisoned".to_string())?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("begin tx failed: {e}"))?;
+        // Remove any scanner-inserted duplicate at new_path so UNIQUE(path) succeeds
+        // while preserving this track's id, favorites, playlists, and play history.
+        tx.execute(
+            "DELETE FROM tracks WHERE path = ?1 AND id != ?2",
+            params![new_path, id],
+        )
+        .map_err(|e| format!("clear colliding path failed: {e}"))?;
+        let changed = tx
+            .execute(
+                "UPDATE tracks SET path = ?1 WHERE id = ?2",
+                params![new_path, id],
+            )
+            .map_err(|e| format!("update track path failed: {e}"))?;
+        if changed != 1 {
+            return Err("track row missing in database".into());
+        }
+        tx.commit()
+            .map_err(|e| format!("commit track path failed: {e}"))?;
+        Ok(())
     }
 
     fn query_tracks<P: rusqlite::Params>(&self, sql: &str, params: P) -> Vec<Track> {
@@ -440,7 +525,7 @@ impl Library {
         let Ok(mut stmt) = conn.prepare(
             r#"
             SELECT album,
-                   COALESCE(NULLIF(albumartist,''), artist, 'Unknown Artist') AS aa,
+                   COALESCE(NULLIF(albumartist,''), NULLIF(artist,''), 'Unknown Artist') AS aa,
                    MAX(year) AS yr,
                    COUNT(*) AS cnt,
                    MIN(id) AS sid
@@ -472,7 +557,7 @@ impl Library {
         };
         let Ok(mut stmt) = conn.prepare(
             r#"
-            SELECT COALESCE(NULLIF(albumartist,''), artist, 'Unknown Artist') AS aa,
+            SELECT COALESCE(NULLIF(albumartist,''), NULLIF(artist,''), 'Unknown Artist') AS aa,
                    COUNT(*) AS cnt,
                    COUNT(DISTINCT album) AS albs,
                    MIN(id) AS sid
@@ -860,5 +945,99 @@ impl Library {
             "#,
             params![seed.id, seed.artist, seed.genre, limit as i64],
         )
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn album_track_count_and_max_isolates_directories() {
+        let lib = Library::open(Path::new(":memory:")).expect("in-memory db");
+        let root = "/music";
+        for i in 1..=3 {
+            let t = Track {
+                path: format!("{root}/Queen/Greatest Hits/{i:02}.flac"),
+                source: "local".into(),
+                title: format!("Queen Track {i}"),
+                artist: "Queen".into(),
+                albumartist: "Queen".into(),
+                album: "Greatest Hits".into(),
+                track: i,
+                disc: 1,
+                folder: root.into(),
+                ..Default::default()
+            };
+            lib.upsert_track(&t).unwrap();
+        }
+        for i in 1..=5 {
+            let t = Track {
+                path: format!("{root}/ABBA/Greatest Hits/{i:02}.flac"),
+                source: "local".into(),
+                title: format!("ABBA Track {i}"),
+                artist: "ABBA".into(),
+                albumartist: "ABBA".into(),
+                album: "Greatest Hits".into(),
+                track: i,
+                disc: 1,
+                folder: root.into(),
+                ..Default::default()
+            };
+            lib.upsert_track(&t).unwrap();
+        }
+        assert_eq!(
+            lib.album_track_count_and_max(root, Path::new("/music/Queen/Greatest Hits"), "Greatest Hits", "Queen", 1),
+            (3, 3)
+        );
+        assert_eq!(
+            lib.album_track_count_and_max(root, Path::new("/music/ABBA/Greatest Hits"), "Greatest Hits", "ABBA", 1),
+            (5, 5)
+        );
+    }
+
+    #[test]
+    fn album_track_count_and_max_isolates_flat_library_by_albumartist() {
+        let lib = Library::open(Path::new(":memory:")).expect("in-memory db");
+        let root = "/music";
+        for i in 1..=2 {
+            let t = Track {
+                path: format!("{root}/Queen - Track {i}.flac"),
+                source: "local".into(),
+                title: format!("Queen Track {i}"),
+                artist: "Queen".into(),
+                albumartist: "Queen".into(),
+                album: "Greatest Hits".into(),
+                track: i,
+                disc: 1,
+                folder: root.into(),
+                ..Default::default()
+            };
+            lib.upsert_track(&t).unwrap();
+        }
+        for i in 1..=4 {
+            let t = Track {
+                path: format!("{root}/ABBA - Track {i}.flac"),
+                source: "local".into(),
+                title: format!("ABBA Track {i}"),
+                artist: "ABBA".into(),
+                albumartist: "ABBA".into(),
+                album: "Greatest Hits".into(),
+                track: i,
+                disc: 1,
+                folder: root.into(),
+                ..Default::default()
+            };
+            lib.upsert_track(&t).unwrap();
+        }
+        assert_eq!(
+            lib.album_track_count_and_max(root, Path::new(root), "Greatest Hits", "Queen", 1),
+            (2, 2)
+        );
+        assert_eq!(
+            lib.album_track_count_and_max(root, Path::new(root), "Greatest Hits", "ABBA", 1),
+            (4, 4)
+        );
     }
 }

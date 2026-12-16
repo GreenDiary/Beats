@@ -3,8 +3,9 @@ use crate::audio::dsp::DspParams;
 use crate::audio::engine::{AudioEngine, EngineEvent, PlaybackState, TrackSource};
 use crate::config::{SessionState, Settings};
 use crate::library::db::{Library, Track};
-use crate::library::streaming::resolve_stream_url;
+use crate::library::streaming::resolve_stream_url_cancellable;
 use rand::seq::SliceRandom;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -33,9 +34,16 @@ impl Player {
     pub fn new(lib: Library, settings: &Settings) -> Self {
         let cookies = Arc::new(Mutex::new(settings.ytdlp_cookies.clone()));
         let cookies_c = Arc::clone(&cookies);
-        let resolver = Arc::new(move |src: &TrackSource| {
+        let resolver = Arc::new(move |src: &TrackSource, cancel: &AtomicBool| {
             let ck = cookies_c.lock().map(|g| g.clone()).unwrap_or_default();
-            resolve_stream_url(&src.source_kind, src.url.as_deref(), &src.artist, &src.title, &ck)
+            resolve_stream_url_cancellable(
+                &src.source_kind,
+                src.url.as_deref(),
+                &src.artist,
+                &src.title,
+                &ck,
+                cancel,
+            )
         });
 
         let dsp = dsp_from_settings(settings);

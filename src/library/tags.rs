@@ -9,6 +9,7 @@ use regex::Regex;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 
@@ -268,8 +269,59 @@ pub fn find_folder_art(audio_path: &Path, names_csv: &str) -> Option<PathBuf> {
     fallback
 }
 
+static TAG_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Writes tags to a sibling temp copy and atomically replaces the target file so an
+/// interrupted write never corrupts the audio file and open decoders stay safe.
+/// Note: best-effort property preservation — follows symlinks and copies standard file
+/// permissions, but hard links, extended ACLs, and original creation times are not preserved.
 pub fn write_tags(path: &Path, patch: &TagPatch) -> Result<(), String> {
-    write_tags_inner(path, patch, true)
+    // Follow symlinks so atomic replace never overwrites a symlink with a regular file.
+    let target = if fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    };
+    let parent = target
+        .parent()
+        .ok_or_else(|| "invalid file path".to_string())?;
+    let fname = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("track");
+    let seq = TAG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!("{fname}.beats_tag_tmp_{}_{}", std::process::id(), seq));
+    fs::copy(&target, &tmp).map_err(|e| format!("create temp copy failed: {e}"))?;
+    if let Ok(meta) = fs::metadata(&target) {
+        let _ = fs::set_permissions(&tmp, meta.permissions());
+    }
+    if let Err(e) = write_tags_inner(&tmp, patch, true) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, &target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("replace audio file failed (file may be in use): {e}"));
+    }
+    Ok(())
+}
+
+/// Normalizes cover art to <=1000x1000 RGB8 JPEG so 10-20 MB raw images aren't embedded per track.
+pub fn normalize_cover_art(raw: &[u8]) -> Result<Vec<u8>, String> {
+    let img = image::load_from_memory(raw).map_err(|e| format!("decode image failed: {e}"))?;
+    let resized = if img.width() > 1000 || img.height() > 1000 {
+        img.resize(1000, 1000, image::imageops::FilterType::Lanczos3)
+    } else {
+        img
+    };
+    let rgb = image::DynamicImage::ImageRgb8(resized.to_rgb8());
+    let mut cur = std::io::Cursor::new(Vec::new());
+    rgb.write_to(&mut cur, image::ImageFormat::Jpeg)
+        .map_err(|e| format!("encode jpeg failed: {e}"))?;
+    Ok(cur.into_inner())
 }
 
 fn write_tags_inner(path: &Path, patch: &TagPatch, allow_flac_repair: bool) -> Result<(), String> {
@@ -284,10 +336,18 @@ fn write_tags_inner(path: &Path, patch: &TagPatch, allow_flac_repair: bool) -> R
         .ok_or_else(|| "no writable tag".to_string())?;
 
     if let Some(ref v) = patch.title {
-        tag.set_title(v.clone());
+        if v.is_empty() {
+            tag.remove_title();
+        } else {
+            tag.set_title(v.clone());
+        }
     }
     if let Some(ref v) = patch.artist {
-        tag.set_artist(v.clone());
+        if v.is_empty() {
+            tag.remove_artist();
+        } else {
+            tag.set_artist(v.clone());
+        }
     }
     if let Some(ref v) = patch.albumartist {
         if v.is_empty() {
@@ -297,10 +357,18 @@ fn write_tags_inner(path: &Path, patch: &TagPatch, allow_flac_repair: bool) -> R
         }
     }
     if let Some(ref v) = patch.album {
-        tag.set_album(v.clone());
+        if v.is_empty() {
+            tag.remove_album();
+        } else {
+            tag.set_album(v.clone());
+        }
     }
     if let Some(ref v) = patch.genre {
-        tag.set_genre(v.clone());
+        if v.is_empty() {
+            tag.remove_genre();
+        } else {
+            tag.set_genre(v.clone());
+        }
     }
     if let Some(v) = patch.year {
         tag.remove_key(&ItemKey::RecordingDate);
@@ -347,7 +415,11 @@ fn write_tags_inner(path: &Path, patch: &TagPatch, allow_flac_repair: bool) -> R
         }
     }
     if let Some(ref v) = patch.comment {
-        tag.set_comment(v.clone());
+        if v.is_empty() {
+            tag.remove_comment();
+        } else {
+            tag.set_comment(v.clone());
+        }
     }
     if let Some(ref v) = patch.lyrics {
         if v.trim().is_empty() {
@@ -433,11 +505,19 @@ pub fn parse_from_filename(path: &Path) -> (Option<i32>, Option<String>, String)
     (None, None, stem.to_string())
 }
 
+#[allow(dead_code)]
 pub fn filename_from_tags(t: &Track, pattern: &str) -> String {
+    filename_from_tags_bounded(t, pattern, 180)
+}
+
+/// Formats a safe Windows/POSIX filename stem from tags, stripping illegal/control chars,
+/// avoiding reserved Windows device names, trimming trailing dots/spaces, and respecting `max_stem_chars`.
+pub fn filename_from_tags_bounded(t: &Track, pattern: &str, max_stem_chars: usize) -> String {
     let clean = |s: &str| -> String {
         s.chars()
             .map(|c| match c {
                 '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+                c if c.is_control() => '_',
                 _ => c,
             })
             .collect::<String>()
@@ -449,13 +529,49 @@ pub fn filename_from_tags(t: &Track, pattern: &str) -> String {
     } else {
         String::new()
     };
-    pattern
+    let raw = pattern
         .replace("%track%", &track_str)
         .replace("%artist%", &clean(&t.artist))
         .replace("%album%", &clean(&t.album))
-        .replace("%title%", &clean(&t.title))
-        .trim()
-        .to_string()
+        .replace("%title%", &clean(&t.title));
+    // Sanitize any literal illegal characters and collapse stray separators from empty tokens
+    // (e.g. "- Artist - Title" -> "Artist - Title", "01 -  - Title" -> "01 - Title").
+    let sanitized = clean(&raw);
+    let mut toks: Vec<&str> = Vec::new();
+    for tok in sanitized.split_whitespace() {
+        // drop a standalone "-" if it's first or directly follows another "-"
+        if tok == "-" && matches!(toks.last(), None | Some(&"-")) {
+            continue;
+        }
+        toks.push(tok);
+    }
+    while toks.last() == Some(&"-") {
+        toks.pop();
+    }
+    let mut stem = toks
+        .join(" ")
+        .trim_end_matches(|c: char| c == ' ' || c == '.')
+        .to_string();
+    // Cap length to stay safely under Windows 260-char MAX_PATH
+    let cap = max_stem_chars.max(16);
+    if stem.chars().count() > cap {
+        stem = stem
+            .chars()
+            .take(cap)
+            .collect::<String>()
+            .trim_end_matches(|c: char| c == ' ' || c == '.' || c == '-')
+            .to_string();
+    }
+    let upper = stem.to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    ) {
+        stem.push('_');
+    }
+    stem
 }
 
 /// Fetch high-resolution artwork from the iTunes Search API (no key required).
@@ -488,4 +604,52 @@ pub fn fetch_itunes_artwork(artist: &str, album_or_title: &str) -> Result<Vec<u8
         .bytes()
         .map_err(|e| e.to_string())?;
     Ok(bytes.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_track(track: i32, artist: &str, title: &str) -> Track {
+        Track {
+            track,
+            artist: artist.into(),
+            title: title.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn filename_from_tags_collapses_empty_tokens_and_preserves_dots() {
+        let pat = "%track% - %artist% - %title%";
+        // Missing middle field: "01 -  - Title"
+        assert_eq!(
+            filename_from_tags_bounded(&mk_track(1, "", "Title"), pat, 180),
+            "01 - Title"
+        );
+        // Missing leading field: " - Artist - Title"
+        assert_eq!(
+            filename_from_tags_bounded(&mk_track(0, "Artist", "Title"), pat, 180),
+            "Artist - Title"
+        );
+        // Missing trailing field: "01 - Artist - "
+        assert_eq!(
+            filename_from_tags_bounded(&mk_track(1, "Artist", ""), pat, 180),
+            "01 - Artist"
+        );
+        // Internal dots preserved: "01 - R.E.M. - Title"
+        assert_eq!(
+            filename_from_tags_bounded(&mk_track(1, "R.E.M.", "Title"), pat, 180),
+            "01 - R.E.M. - Title"
+        );
+        // Leading dots and internal hyphens preserved
+        assert_eq!(
+            filename_from_tags_bounded(&mk_track(0, "", "...Baby One More Time"), pat, 180),
+            "...Baby One More Time"
+        );
+        assert_eq!(
+            filename_from_tags_bounded(&mk_track(3, "Taylor Swift", "Anti-Hero"), pat, 180),
+            "03 - Taylor Swift - Anti-Hero"
+        );
+    }
 }

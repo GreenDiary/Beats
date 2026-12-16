@@ -1,4 +1,4 @@
-//! Beats v1.4.5 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
+//! Beats v1.5.0 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
 //! zero lines/borders, ambient cross-fade header glow, and vibrant #1ED760 green + #FFFFFF accents).
 use egui::{
     epaint::{Mesh, Vertex, WHITE_UV},
@@ -222,6 +222,34 @@ pub fn pill_button(ui: &mut Ui, text: &str, active: bool) -> Response {
         .stroke(Stroke::NONE)
         .rounding(Rounding::same(999.0));
     ui.add(btn)
+}
+
+/// Uniform header action pill button: identical height, min width, and fill for every button
+/// in a track-list or playlist header. Active toggles (e.g. Shuffle) use green text;
+/// destructive actions (e.g. Delete) tint red on hover only.
+pub fn header_action_button(ui: &mut Ui, label: &str, active: bool, destructive: bool) -> Response {
+    let font = FontId::proportional(13.0);
+    let galley = ui.fonts(|f| f.layout_no_wrap(label.to_owned(), font.clone(), TEXT_PRIMARY));
+    let w = (galley.size().x + 28.0_f32).max(76.0_f32);
+    let h = 30.0_f32;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    let (fill, fg) = if resp.hovered() && destructive {
+        (Color32::from_rgba_unmultiplied(235, 68, 78, 44), ACCENT_RED)
+    } else if resp.hovered() {
+        (
+            Color32::from_rgba_unmultiplied(255, 255, 255, 38),
+            if active { ACCENT_GREEN } else { ACCENT_WHITE },
+        )
+    } else {
+        (
+            Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+            if active { ACCENT_GREEN } else { TEXT_PRIMARY },
+        )
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, Rounding::same(999.0), fill);
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, label, font, fg);
+    resp
 }
 
 /// Borderless compact selectable chip.
@@ -543,16 +571,34 @@ pub fn window_ctrl_button(ui: &mut Ui, is_maximize: bool, size: f32) -> Response
     resp
 }
 
-/// Solid white circular Play / Pause button (black triangle or twin pause bars).
-pub fn play_pause_icon_button(ui: &mut Ui, playing: bool, size: f32) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+/// Solid white circular Play / Pause button (black triangle or twin pause bars)
+/// with an animated green buffer ring while streaming audio is loading.
+pub fn play_pause_icon_button(ui: &mut Ui, playing: bool, buffering: bool, size: f32) -> Response {
+    // Allocate size + 8.0 so the outer green buffer ring stays strictly inside the widget rect
+    let (rect, resp) = ui.allocate_exact_size(vec2(size + 8.0_f32, size + 8.0_f32), Sense::click());
     let fill = if resp.hovered() {
         Color32::from_gray(236)
     } else {
         ACCENT_WHITE
     };
     let p = ui.painter();
-    p.circle_filled(rect.center(), size * 0.5, fill);
+    let center = rect.center();
+    if buffering {
+        let ring_r = size * 0.5 + 2.6_f32;
+        let track_col = Color32::from_rgba_unmultiplied(30, 215, 96, 52);
+        p.circle_stroke(center, ring_r, Stroke::new(2.2_f32, track_col));
+        let t = ui.input(|i| i.time) as f32;
+        let start_ang = t * 4.6_f32;
+        let sweep = std::f32::consts::TAU * 0.34_f32;
+        const STEPS: usize = 28;
+        let mut pts = Vec::with_capacity(STEPS + 1);
+        for idx in 0..=STEPS {
+            let a = start_ang + sweep * (idx as f32 / STEPS as f32);
+            pts.push(pos2(center.x + ring_r * a.cos(), center.y + ring_r * a.sin()));
+        }
+        p.add(egui::Shape::line(pts, Stroke::new(2.4_f32, ACCENT_GREEN)));
+    }
+    p.circle_filled(center, size * 0.5, fill);
     let c = rect.center();
     if playing {
         let bw = (size * 0.11).max(3.0);

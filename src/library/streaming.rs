@@ -5,8 +5,11 @@ use regex::Regex;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
+use std::thread;
 use std::time::Duration;
 
 #[derive(Debug, Clone)]
@@ -288,7 +291,35 @@ pub fn download_ffmpeg_binary() -> Result<String, String> {
     }
 }
 
+pub fn kill_process_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let pid = child.id().to_string();
+        let mut tk = Command::new("taskkill");
+        tk.creation_flags(0x08000000)
+            .args(["/PID", &pid, "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let _ = tk.status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn run_ytdlp(args: &[String], cookies: &str) -> Result<String, String> {
+    run_ytdlp_cancellable(args, cookies, None)
+}
+
+fn run_ytdlp_cancellable(
+    args: &[String],
+    cookies: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, String> {
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err("cancelled".to_string());
+    }
     let bin = ytdlp_path().ok_or_else(|| {
         "yt-dlp not found. Install it or click 'Download yt-dlp' in Settings → Streaming."
             .to_string()
@@ -311,14 +342,55 @@ fn run_ytdlp(args: &[String], cookies: &str) -> Result<String, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let out = cmd
-        .output()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("failed to run yt-dlp: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
+
+    // Drain stdout & stderr on helper threads so pipe buffers never deadlock while polling cancel
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let out_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut r) = stdout_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut r) = stderr_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let status = loop {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            kill_process_tree(&mut child);
+            // Detach pipe reader threads so cancel never blocks if a grandchild briefly holds a handle
+            drop(out_handle);
+            drop(err_handle);
+            return Err("cancelled".to_string());
+        }
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => thread::sleep(Duration::from_millis(25)),
+            Err(e) => {
+                kill_process_tree(&mut child);
+                drop(out_handle);
+                drop(err_handle);
+                return Err(format!("yt-dlp wait failed: {e}"));
+            }
+        }
+    };
+
+    let stdout_bytes = out_handle.join().unwrap_or_default();
+    let stderr_bytes = err_handle.join().unwrap_or_default();
+    if !status.success() {
+        let err = String::from_utf8_lossy(&stderr_bytes);
         return Err(format!("yt-dlp error: {}", extract_ytdlp_error(&err)));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    Ok(String::from_utf8_lossy(&stdout_bytes).to_string())
 }
 
 pub fn search_youtube(query: &str, limit: usize, cookies: &str) -> Result<Vec<StreamItem>, String> {
@@ -427,6 +499,7 @@ pub fn extract_playable_url(entry: &Value) -> Option<(String, HashMap<String, St
     None
 }
 
+#[allow(dead_code)]
 pub fn resolve_stream_url(
     source_kind: &str,
     url: Option<&str>,
@@ -434,13 +507,28 @@ pub fn resolve_stream_url(
     title: &str,
     cookies: &str,
 ) -> Result<(String, HashMap<String, String>), String> {
+    let never = AtomicBool::new(false);
+    resolve_stream_url_cancellable(source_kind, url, artist, title, cookies, &never)
+}
+
+pub fn resolve_stream_url_cancellable(
+    source_kind: &str,
+    url: Option<&str>,
+    artist: &str,
+    title: &str,
+    cookies: &str,
+    cancel: &AtomicBool,
+) -> Result<(String, HashMap<String, String>), String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_string());
+    }
     let target = if source_kind == "spotify" || url.unwrap_or("").is_empty() {
         format!("ytsearch1:{artist} - {title} audio")
     } else {
         url.unwrap_or_default().to_string()
     };
 
-    let primary = run_ytdlp(
+    let primary = run_ytdlp_cancellable(
         &[
             "-f".into(),
             "bestaudio/best".into(),
@@ -450,14 +538,18 @@ pub fn resolve_stream_url(
             target.clone(),
         ],
         cookies,
+        Some(cancel),
     );
 
     let stdout = match primary {
         Ok(s) => s,
         Err(first_err) => {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".to_string());
+            }
             // Resilient fallback for YouTube SABR / missing JS runtime / locked browser cookie DB:
             // retry anonymously with mobile/VR player clients and broader audio-capable fallback format.
-            let fallback = run_ytdlp(
+            let fallback = run_ytdlp_cancellable(
                 &[
                     "--extractor-args".into(),
                     "youtube:player_client=android_vr,android,ios,mweb".into(),
@@ -469,10 +561,17 @@ pub fn resolve_stream_url(
                     target,
                 ],
                 "none",
+                Some(cancel),
             );
             match fallback {
                 Ok(s) => s,
-                Err(_) => return Err(first_err),
+                Err(fb_err) => {
+                    return Err(if fb_err.trim().is_empty() {
+                        first_err
+                    } else {
+                        fb_err
+                    });
+                }
             }
         }
     };

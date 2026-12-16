@@ -416,7 +416,7 @@ enum EngineCmd {
     Shutdown,
 }
 
-pub type StreamResolver = Arc<dyn Fn(&TrackSource) -> Result<(String, HashMap<String, String>), String> + Send + Sync>;
+pub type StreamResolver = Arc<dyn Fn(&TrackSource, &AtomicBool) -> Result<(String, HashMap<String, String>), String> + Send + Sync>;
 
 pub struct AudioEngine {
     cmd_tx: Sender<EngineCmd>,
@@ -688,19 +688,23 @@ fn producer_loop(
     let mut active_src: Option<TrackSource> = None;
     let mut next_src_hint: Option<TrackSource> = None;
     let mut next_dec: Option<(Box<dyn AudioDecoder>, TrackSource, Option<LinearResampler>)> = None;
-    let mut pending_next_rx: Option<Receiver<Result<(Box<dyn AudioDecoder>, TrackSource), String>>> = None;
+    let mut pending_next_rx: Option<(Arc<AtomicBool>, Receiver<Result<(Box<dyn AudioDecoder>, TrackSource), String>>)> = None;
     let mut preloaded_next: Option<(Box<dyn AudioDecoder>, TrackSource)> = None;
+    let mut pending_load: Option<(u64, Arc<AtomicBool>, Arc<AtomicU64>, Instant, Receiver<Result<(Box<dyn AudioDecoder>, TrackSource, f64, bool), String>>)> = None;
+    let mut load_gen: u64 = 0;
     let mut preload_failed_for: Option<(i64, usize)> = None;
     let mut xf_total: usize = 0;
     let mut xf_pos: usize = 0;
     let mut stream_sr: u32 = 0;
     let mut stream_open = false;
+    let mut awaiting_first_frames = false;
 
     let open_src = |src: &TrackSource, start_sec: f64| -> Result<Box<dyn AudioDecoder>, String> {
         if src.source_kind == "local" {
             open_decoder(&src.path, HashMap::new(), start_sec, src.duration)
         } else {
-            let (url, headers) = resolver(src)?;
+            let never = AtomicBool::new(false);
+            let (url, headers) = resolver(src, &never)?;
             open_decoder(&url, headers, start_sec, src.duration)
         }
     };
@@ -720,7 +724,9 @@ fn producer_loop(
                 EngineCmd::SetNextTrack(n) => {
                     next_src_hint = n;
                     next_dec = None;
-                    pending_next_rx = None;
+                    if let Some((c, _)) = pending_next_rx.take() {
+                        c.store(true, Ordering::Relaxed);
+                    }
                     preloaded_next = None;
                     preload_failed_for = None;
                 }
@@ -787,15 +793,22 @@ fn producer_loop(
                     }
                 }
                 EngineCmd::Stop => {
+                    load_gen = load_gen.wrapping_add(1);
+                    if let Some((_, c, _, _, _)) = pending_load.take() {
+                        c.store(true, Ordering::Relaxed);
+                    }
                     active_dec = None;
                     active_resamp = None;
                     active_src = None;
                     next_dec = None;
-                    pending_next_rx = None;
+                    if let Some((c, _)) = pending_next_rx.take() {
+                        c.store(true, Ordering::Relaxed);
+                    }
                     preloaded_next = None;
                     preload_failed_for = None;
                     xf_total = 0;
                     xf_pos = 0;
+                    awaiting_first_frames = false;
                     paused.store(true, Ordering::Relaxed);
                     ring.request_flush();
                     played_frames.store(0, Ordering::Relaxed);
@@ -806,7 +819,20 @@ fn producer_loop(
                     let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Stopped));
                 }
                 EngineCmd::Seek(sec) => {
-                    if let Some(ref mut dec) = active_dec {
+                    if let Some((_, _, ref seek_bits, _, _)) = pending_load {
+                        let target_sec = sec.max(0.0);
+                        seek_bits.store(target_sec.to_bits(), Ordering::Relaxed);
+                        base_pos_bits.store(target_sec.to_bits(), Ordering::Relaxed);
+                        played_frames.store(0, Ordering::Relaxed);
+                    } else if let Some(ref mut dec) = active_dec {
+                        let is_stream = active_src
+                            .as_ref()
+                            .map(|s| s.source_kind != "local")
+                            .unwrap_or(false);
+                        if is_stream && !paused.load(Ordering::Relaxed) {
+                            awaiting_first_frames = true;
+                            let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Buffering));
+                        }
                         if let Ok(()) = dec.seek(sec) {
                             ring.request_flush();
                             played_frames.store(0, Ordering::Relaxed);
@@ -819,11 +845,16 @@ fn producer_loop(
                                 rs.reset();
                             }
                             next_dec = None;
-                            pending_next_rx = None;
+                            if let Some((c, _)) = pending_next_rx.take() {
+                                c.store(true, Ordering::Relaxed);
+                            }
                             preloaded_next = None;
                             preload_failed_for = None;
                             xf_total = 0;
                             xf_pos = 0;
+                        } else if awaiting_first_frames {
+                            awaiting_first_frames = false;
+                            let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Playing));
                         }
                     }
                 }
@@ -832,47 +863,199 @@ fn producer_loop(
                     start_sec,
                     autoplay,
                 } => {
+                    load_gen = load_gen.wrapping_add(1);
+                    let my_gen = load_gen;
+                    if let Some((_, c, _, _, _)) = pending_load.take() {
+                        c.store(true, Ordering::Relaxed);
+                    }
                     let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Buffering));
+                    awaiting_first_frames = false;
+                    active_dec = None;
+                    active_src = None;
                     active_resamp = None;
                     next_dec = None;
-                    pending_next_rx = None;
+                    if let Some((c, _)) = pending_next_rx.take() {
+                        c.store(true, Ordering::Relaxed);
+                    }
                     preloaded_next = None;
                     preload_failed_for = None;
                     xf_total = 0;
                     xf_pos = 0;
                     ring.request_flush();
                     played_frames.store(0, Ordering::Relaxed);
-                    match open_src(&src, start_sec) {
-                        Ok(dec) => {
-                            let fmt = dec.format();
-                            let sr = fmt.sample_rate.max(8000);
-                            if !stream_open || sr != stream_sr || (exclusive_mode && !exclusive_active.load(Ordering::Relaxed)) {
-                                stream_sr = sr;
-                                current_sr.store(sr, Ordering::Relaxed);
-                                if let Ok(mut asr) = analyzer.sample_rate.lock() {
-                                    *asr = sr;
+                    paused.store(!autoplay, Ordering::Relaxed);
+
+                    if src.source_kind != "local" {
+                        // Resolve yt-dlp & spawn FFmpeg off the producer thread with a cancel flag
+                        let (tx, rx) = mpsc::channel();
+                        let src_clone = src.clone();
+                        let res_clone = Arc::clone(&resolver);
+                        let cancel = Arc::new(AtomicBool::new(false));
+                        let cancel_t = Arc::clone(&cancel);
+                        let seek_bits = Arc::new(AtomicU64::new(f64::NAN.to_bits()));
+                        let seek_t = Arc::clone(&seek_bits);
+                        thread::spawn(move || {
+                            let mut chosen_start = start_sec;
+                            let opened = res_clone(&src_clone, &cancel_t).and_then(|(url, headers)| {
+                                if cancel_t.load(Ordering::Relaxed) {
+                                    return Err("cancelled".to_string());
                                 }
-                                if let Err(e) = open_output(
-                                    &mut shared_backend,
-                                    &mut excl_backend,
-                                    exclusive_mode,
-                                    device_name.as_deref(),
-                                    sr,
-                                ) {
-                                    let _ = ev_tx.send(EngineEvent::Error(e));
-                                    active_dec = None;
-                                    continue;
+                                let req = f64::from_bits(seek_t.load(Ordering::Relaxed));
+                                if req.is_finite() {
+                                    chosen_start = req;
                                 }
+                                open_decoder(&url, headers, chosen_start, src_clone.duration)
+                            });
+                            if cancel_t.load(Ordering::Relaxed) {
+                                // Dropping `opened` here kills any spawned FFmpeg child immediately
+                                return;
+                            }
+                            let _ = tx.send(opened.map(|d| (d, src_clone, chosen_start, autoplay)));
+                        });
+                        pending_load = Some((my_gen, cancel, seek_bits, Instant::now(), rx));
+                    } else {
+                        match open_src(&src, start_sec) {
+                            Ok(dec) => {
+                                let fmt = dec.format();
+                                let sr = fmt.sample_rate.max(8000);
+                                if !stream_open || sr != stream_sr || (exclusive_mode && !exclusive_active.load(Ordering::Relaxed)) {
+                                    stream_sr = sr;
+                                    current_sr.store(sr, Ordering::Relaxed);
+                                    if let Ok(mut asr) = analyzer.sample_rate.lock() {
+                                        *asr = sr;
+                                    }
+                                    if let Err(e) = open_output(
+                                        &mut shared_backend,
+                                        &mut excl_backend,
+                                        exclusive_mode,
+                                        device_name.as_deref(),
+                                        sr,
+                                    ) {
+                                        let _ = ev_tx.send(EngineEvent::Error(e));
+                                        let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Stopped));
+                                        active_dec = None;
+                                        continue;
+                                    }
+                                    stream_open = true;
+                                    stream_opened_at = Instant::now();
+                                    last_tick = consumer_ticks.load(Ordering::Relaxed);
+                                    last_tick_at = Instant::now();
+                                    exclusive_lost.store(false, Ordering::Relaxed);
+                                }
+                                base_pos_bits.store(start_sec.max(0.0).to_bits(), Ordering::Relaxed);
+                                if let Ok(mut l) = analyzer.loudness.lock() {
+                                    l.reset(sr);
+                                    if start_sec > 0.5 {
+                                        l.invalidate();
+                                    }
+                                }
+                                dsp.reset();
+                                let _ = ev_tx.send(EngineEvent::FormatChanged(fmt));
+                                let _ = ev_tx.send(EngineEvent::TrackStarted(src.clone()));
+                                active_dec = Some(dec);
+                                active_src = Some(src);
+                                let is_paused = paused.load(Ordering::Relaxed);
+                                let _ = ev_tx.send(EngineEvent::StateChanged(if is_paused {
+                                    PlaybackState::Paused
+                                } else {
+                                    PlaybackState::Playing
+                                }));
+                            }
+                            Err(e) => {
+                                active_dec = None;
+                                active_src = None;
+                                let _ = ev_tx.send(EngineEvent::Error(e));
+                                let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Stopped));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if should_exit {
+            if let Some((_, c, _, _, _)) = pending_load.take() {
+                c.store(true, Ordering::Relaxed);
+            }
+            if let Some((c, _)) = pending_next_rx.take() {
+                c.store(true, Ordering::Relaxed);
+            }
+            shared_backend.stop_stream();
+            excl_backend.stop_stream();
+            exclusive_active.store(false, Ordering::Relaxed);
+            break;
+        }
+
+        // Poll non-blocking background stream load (with 30s timeout)
+        let mut completed_load = None;
+        let mut load_timed_out = false;
+        if let Some((load_id, ref cancel, ref seek_bits, started_at, ref rx)) = pending_load {
+            match rx.try_recv() {
+                Ok(res) => completed_load = Some((load_id, Arc::clone(seek_bits), res)),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    completed_load = Some((load_id, Arc::clone(seek_bits), Err("stream loader disconnected".into())));
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    if started_at.elapsed() >= Duration::from_secs(30) {
+                        cancel.store(true, Ordering::Relaxed);
+                        load_timed_out = true;
+                    }
+                }
+            }
+        }
+        if load_timed_out {
+            pending_load = None;
+            awaiting_first_frames = false;
+            let _ = ev_tx.send(EngineEvent::Error("Stream timed out after 30s".into()));
+            let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Stopped));
+        }
+        if let Some((load_id, seek_bits, res)) = completed_load {
+            pending_load = None;
+            if load_id == load_gen {
+                match res {
+                    Ok((mut dec, src, start_sec, autoplay)) => {
+                        // Only re-seek if a newer seek arrived after open_decoder already started
+                        let latest_req = f64::from_bits(seek_bits.load(Ordering::Relaxed));
+                        let eff_start = if latest_req.is_finite() && (latest_req - start_sec).abs() > 0.25 {
+                            if dec.seek(latest_req).is_ok() {
+                                latest_req
+                            } else {
+                                start_sec
+                            }
+                        } else {
+                            start_sec
+                        };
+                        let fmt = dec.format();
+                        let sr = fmt.sample_rate.max(8000);
+                        let mut output_ok = true;
+                        if !stream_open || sr != stream_sr || (exclusive_mode && !exclusive_active.load(Ordering::Relaxed)) {
+                            stream_sr = sr;
+                            current_sr.store(sr, Ordering::Relaxed);
+                            if let Ok(mut asr) = analyzer.sample_rate.lock() {
+                                *asr = sr;
+                            }
+                            if let Err(e) = open_output(
+                                &mut shared_backend,
+                                &mut excl_backend,
+                                exclusive_mode,
+                                device_name.as_deref(),
+                                sr,
+                            ) {
+                                output_ok = false;
+                                let _ = ev_tx.send(EngineEvent::Error(e));
+                                let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Stopped));
+                            } else {
                                 stream_open = true;
                                 stream_opened_at = Instant::now();
                                 last_tick = consumer_ticks.load(Ordering::Relaxed);
                                 last_tick_at = Instant::now();
                                 exclusive_lost.store(false, Ordering::Relaxed);
                             }
-                            base_pos_bits.store(start_sec.max(0.0).to_bits(), Ordering::Relaxed);
+                        }
+                        if output_ok {
+                            base_pos_bits.store(eff_start.max(0.0).to_bits(), Ordering::Relaxed);
                             if let Ok(mut l) = analyzer.loudness.lock() {
                                 l.reset(sr);
-                                if start_sec > 0.5 {
+                                if eff_start > 0.5 {
                                     l.invalidate();
                                 }
                             }
@@ -881,28 +1064,25 @@ fn producer_loop(
                             let _ = ev_tx.send(EngineEvent::TrackStarted(src.clone()));
                             active_dec = Some(dec);
                             active_src = Some(src);
-                            paused.store(!autoplay, Ordering::Relaxed);
-                            let _ = ev_tx.send(EngineEvent::StateChanged(if autoplay {
-                                PlaybackState::Playing
+                            let is_paused = paused.load(Ordering::Relaxed);
+                            if autoplay && !is_paused {
+                                // Stay in Buffering until the first decoded PCM frames arrive from FFmpeg
+                                awaiting_first_frames = true;
                             } else {
-                                PlaybackState::Paused
-                            }));
+                                awaiting_first_frames = false;
+                                let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Paused));
+                            }
                         }
-                        Err(e) => {
-                            active_dec = None;
-                            active_src = None;
-                            let _ = ev_tx.send(EngineEvent::Error(e));
-                            let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Stopped));
-                        }
+                    }
+                    Err(e) => {
+                        awaiting_first_frames = false;
+                        active_dec = None;
+                        active_src = None;
+                        let _ = ev_tx.send(EngineEvent::Error(e));
+                        let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Stopped));
                     }
                 }
             }
-        }
-        if should_exit {
-            shared_backend.stop_stream();
-            excl_backend.stop_stream();
-            exclusive_active.store(false, Ordering::Relaxed);
-            break;
         }
 
         // Auto-reopen output stream when user resumes playback after a device disconnect
@@ -982,7 +1162,7 @@ fn producer_loop(
         }
 
         // Poll background next-track preloader without ever blocking audio playback
-        if let Some(ref rx) = pending_next_rx {
+        if let Some((_, ref rx)) = pending_next_rx {
             match rx.try_recv() {
                 Ok(Ok(pair)) => {
                     preloaded_next = Some(pair);
@@ -1032,17 +1212,25 @@ fn producer_loop(
                         let (tx, rx) = mpsc::channel();
                         let ns_clone = ns.clone();
                         let res_clone = Arc::clone(&resolver);
+                        let cancel = Arc::new(AtomicBool::new(false));
+                        let cancel_t = Arc::clone(&cancel);
                         thread::spawn(move || {
                             let opened = if ns_clone.source_kind == "local" {
                                 open_decoder(&ns_clone.path, HashMap::new(), 0.0, ns_clone.duration)
                             } else {
-                                res_clone(&ns_clone).and_then(|(url, headers)| {
+                                res_clone(&ns_clone, &cancel_t).and_then(|(url, headers)| {
+                                    if cancel_t.load(Ordering::Relaxed) {
+                                        return Err("cancelled".to_string());
+                                    }
                                     open_decoder(&url, headers, 0.0, ns_clone.duration)
                                 })
                             };
+                            if cancel_t.load(Ordering::Relaxed) {
+                                return;
+                            }
                             let _ = tx.send(opened.map(|d| (d, ns_clone)));
                         });
-                        pending_next_rx = Some(rx);
+                        pending_next_rx = Some((cancel, rx));
                     }
                 }
             }
@@ -1070,6 +1258,16 @@ fn producer_loop(
                     }
                 }
             }
+        }
+
+        if !frames.is_empty() && awaiting_first_frames {
+            awaiting_first_frames = false;
+            let st = if paused.load(Ordering::Relaxed) {
+                PlaybackState::Paused
+            } else {
+                PlaybackState::Playing
+            };
+            let _ = ev_tx.send(EngineEvent::StateChanged(st));
         }
 
         if frames.is_empty() {
@@ -1109,6 +1307,10 @@ fn producer_loop(
                     if let Ok(mut l) = analyzer.loudness.lock() {
                         l.reset(stream_sr);
                     }
+                    if awaiting_first_frames {
+                        awaiting_first_frames = false;
+                        let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Playing));
+                    }
                     let _ = ev_tx.send(EngineEvent::FormatChanged(fmt));
                     let _ = ev_tx.send(EngineEvent::TrackStarted(ns));
                     continue;
@@ -1132,11 +1334,19 @@ fn producer_loop(
                             if let Ok(mut l) = analyzer.loudness.lock() {
                                 l.reset(stream_sr);
                             }
+                            if awaiting_first_frames {
+                                awaiting_first_frames = false;
+                                let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Playing));
+                            }
                             let _ = ev_tx.send(EngineEvent::FormatChanged(fmt));
                             let _ = ev_tx.send(EngineEvent::TrackStarted(ns));
                             continue;
                         }
                     }
+                }
+                if awaiting_first_frames {
+                    awaiting_first_frames = false;
+                    let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Stopped));
                 }
                 active_dec = None;
                 active_resamp = None;

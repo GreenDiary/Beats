@@ -19,7 +19,7 @@ use crate::ui::lyrics_search::LyricsSearchState;
 use crate::ui::style::{
     apply_amoled_style, beats_slider, beats_vslider, card_frame, chip_button, close_button,
     download_icon_button, paint_download_indicator,
-    fmt_time, fullscreen_icon_button, home_circle_button, install_system_fallback_fonts,
+    fmt_time, fullscreen_icon_button, header_action_button, home_circle_button, install_system_fallback_fonts,
     nav_arrow_button, nothing_nav_button, paint_nothing_text, paint_panel_crossfade,
     paint_playing_bars, paint_search_icon, paint_status_dot, panel_frame, pill_button, play_pause_icon_button,
     repeat_icon_button, shuffle_icon_button, sidebar_collapse_button, transport_icon_button,
@@ -27,7 +27,7 @@ use crate::ui::style::{
     BG_BLACK, BORDER_HAIRLINE, SURFACE_ACTIVE, SURFACE_CARD, SURFACE_HOVER, SURFACE_PANEL, SURFACE_PILL,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::ui::tageditor::TagEditorState;
+use crate::ui::tageditor::{OpenOutcome, TagEditorState};
 use crate::ui::visuals::{
     paint_eq_curve, paint_vinyl_hero, show_analyzer_card, show_lyrics_view,
 };
@@ -35,7 +35,7 @@ use egui::{
     pos2, vec2, Align, Color32, Context, Key, Layout, Rect, RichText, Rounding, ScrollArea, Sense,
     Stroke, TextureHandle, TextureOptions, Ui, ViewportCommand,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -208,6 +208,9 @@ pub struct BeatsApp {
     pub fft: SpectrumAnalyzer,
     pub logo_tex: Option<TextureHandle>,
     sidebar_icons_tex: Option<TextureHandle>,
+    pub selected_tracks: HashSet<i64>,
+    last_selected_idx: Option<usize>,
+    was_tag_busy: bool,
     pub tag_editor: TagEditorState,
     pub lyrics_search: LyricsSearchState,
 
@@ -253,6 +256,7 @@ impl BeatsApp {
         let mut player = Player::new(lib.clone(), &settings);
         let mut scanner = Scanner::new(lib.clone());
         scanner.refresh_watch(settings.watch_folders);
+        scanner.sweep_stale_tag_temps();
         if settings.scan_on_start && !lib.list_folders().is_empty() {
             scanner.scan_all();
         }
@@ -330,6 +334,9 @@ impl BeatsApp {
             fft: SpectrumAnalyzer::new(),
             logo_tex: Some(logo_tex),
             sidebar_icons_tex,
+            selected_tracks: HashSet::new(),
+            last_selected_idx: None,
+            was_tag_busy: false,
             tag_editor: TagEditorState::new(),
             lyrics_search: LyricsSearchState::new(),
             bg_tx,
@@ -353,6 +360,34 @@ impl BeatsApp {
         self.toast = Some((msg.into(), Instant::now() + Duration::from_secs(4)));
     }
 
+    fn open_tag_editor(&mut self, tracks: Vec<Track>, ctx: &Context) {
+        match self.tag_editor.open_for(tracks, ctx) {
+            OpenOutcome::Opened => {}
+            OpenOutcome::Empty => self.toast("No local tracks to edit tags"),
+            OpenOutcome::Busy => {
+                self.toast("Tag Editor is busy — wait or cancel the current batch first")
+            }
+            OpenOutcome::ConfirmDiscard => {
+                self.toast("Tag Editor has unsaved edits — confirm in the Tag Editor window")
+            }
+        }
+    }
+
+    fn selected_in_view(&self) -> Vec<Track> {
+        let q = self.track_filter.trim().to_ascii_lowercase();
+        self.track_cache
+            .iter()
+            .filter(|t| {
+                self.selected_tracks.contains(&t.id)
+                    && (q.is_empty()
+                        || t.title.to_ascii_lowercase().contains(&q)
+                        || t.artist.to_ascii_lowercase().contains(&q)
+                        || t.album.to_ascii_lowercase().contains(&q))
+            })
+            .cloned()
+            .collect()
+    }
+
     pub fn navigate(&mut self, target: Page) {
         if target != self.page {
             self.nav_back.push(self.page.clone());
@@ -367,6 +402,8 @@ impl BeatsApp {
         let is_discovery = matches!(&target, Page::Smart(k) if k == "discovery");
         self.page = target;
         self.track_filter.clear();
+        self.selected_tracks.clear();
+        self.last_selected_idx = None;
         self.refresh_page_data();
         if is_discovery && !self.track_cache.is_empty() {
             let ids: Vec<i64> = self.track_cache.iter().map(|t| t.id).collect();
@@ -379,6 +416,8 @@ impl BeatsApp {
             self.nav_forward.push(self.page.clone());
             self.page = prev;
             self.track_filter.clear();
+            self.selected_tracks.clear();
+            self.last_selected_idx = None;
             self.refresh_page_data();
         }
     }
@@ -388,6 +427,8 @@ impl BeatsApp {
             self.nav_back.push(self.page.clone());
             self.page = next;
             self.track_filter.clear();
+            self.selected_tracks.clear();
+            self.last_selected_idx = None;
             self.refresh_page_data();
         }
     }
@@ -554,6 +595,8 @@ impl BeatsApp {
                     title,
                     stream_path,
                     local_path,
+                    tags_incomplete,
+                    no_cover_art,
                     ..
                 } => {
                     self.settings.downloaded.insert(stream_path, local_path);
@@ -562,7 +605,13 @@ impl BeatsApp {
                     if self.downloader.active_count() == 0 {
                         self.active_download_title = None;
                     }
-                    self.toast(format!("Downloaded · {title}"));
+                    if tags_incomplete {
+                        self.toast(format!("Downloaded (tags incomplete) · {title}"));
+                    } else if no_cover_art {
+                        self.toast(format!("Downloaded (no cover art) · {title}"));
+                    } else {
+                        self.toast(format!("Downloaded · {title}"));
+                    }
                 }
                 DownloadEvent::Updated(_, DownloadStatus::Failed(err)) => {
                     if self.downloader.active_count() == 0 {
@@ -778,6 +827,7 @@ impl BeatsApp {
             if ctrl && i.key_pressed(Key::Comma) { actions.push("settings"); }
             if ctrl && i.key_pressed(Key::D) { actions.push("fav"); }
             if ctrl && i.key_pressed(Key::E) { actions.push("tags"); }
+            if !typing && ctrl && i.key_pressed(Key::A) { actions.push("select_all"); }
             if ctrl && i.key_pressed(Key::S) { actions.push("shuffle"); }
             if ctrl && i.key_pressed(Key::R) { actions.push("repeat"); }
             if i.key_pressed(Key::F11) { actions.push("f11"); }
@@ -843,9 +893,41 @@ impl BeatsApp {
                     self.navigate(Page::Search);
                     self.focus_search = true;
                 }
+                "select_all" => {
+                    if matches!(
+                        self.page,
+                        Page::Songs
+                            | Page::AlbumDetail { .. }
+                            | Page::ArtistDetail { .. }
+                            | Page::GenreDetail { .. }
+                            | Page::Smart(_)
+                            | Page::Playlist(_)
+                            | Page::Search
+                    ) {
+                        let q = self.track_filter.trim().to_ascii_lowercase();
+                        self.selected_tracks.clear();
+                        for t in &self.track_cache {
+                            let matches_q = q.is_empty()
+                                || t.title.to_ascii_lowercase().contains(&q)
+                                || t.artist.to_ascii_lowercase().contains(&q)
+                                || t.album.to_ascii_lowercase().contains(&q);
+                            if matches_q {
+                                self.selected_tracks.insert(t.id);
+                            }
+                        }
+                        self.last_selected_idx = None;
+                    }
+                }
                 "tags" => {
-                    if let Some(cur) = self.player.current.clone() {
-                        self.tag_editor.open_for(vec![cur], ctx);
+                    if !self.selected_tracks.is_empty() {
+                        let sel = self.selected_in_view();
+                        if sel.is_empty() {
+                            self.toast("No selected tracks in current filter");
+                        } else {
+                            self.open_tag_editor(sel, ctx);
+                        }
+                    } else if let Some(cur) = self.player.current.clone() {
+                        self.open_tag_editor(vec![cur], ctx);
                     }
                 }
                 "f11" => {
@@ -863,6 +945,9 @@ impl BeatsApp {
                         self.fullscreen_np = false;
                         set_borderless_fullscreen(false);
                         ctx.request_repaint();
+                    } else if !self.selected_tracks.is_empty() {
+                        self.selected_tracks.clear();
+                        self.last_selected_idx = None;
                     }
                 }
                 _ => {}
@@ -1284,6 +1369,7 @@ impl BeatsApp {
             .show(ctx, |ui| {
                     let cur = self.player.current.clone();
                     let playing = self.player.engine.state == PlaybackState::Playing;
+                    let buffering = self.player.engine.state == PlaybackState::Buffering;
                     let pos = self.player.engine.position();
                     let dur = cur
                         .as_ref()
@@ -1340,7 +1426,7 @@ impl BeatsApp {
                         // Center: Vector Transport + Seek Slider (seek only on release/click -> zero distortion!)
                         cols[1].vertical_centered(|ui| {
                             ui.horizontal(|ui| {
-                                let row_w = 216.0_f32;
+                                let row_w = 224.0_f32;
                                 ui.add_space(((ui.available_width() - row_w) * 0.5).max(0.0));
                                 if shuffle_icon_button(ui, self.settings.shuffle, 30.0)
                                     .on_hover_text("Shuffle (Ctrl+S)")
@@ -1351,8 +1437,14 @@ impl BeatsApp {
                                 if transport_icon_button(ui, false, 30.0).on_hover_text("Previous").clicked() {
                                     self.player.prev(&self.settings);
                                 }
-                                if play_pause_icon_button(ui, playing, 36.0)
-                                    .on_hover_text(if playing { "Pause (Space)" } else { "Play (Space)" })
+                                if play_pause_icon_button(ui, playing, buffering, 36.0)
+                                    .on_hover_text(if buffering {
+                                        "Buffering stream…"
+                                    } else if playing {
+                                        "Pause (Space)"
+                                    } else {
+                                        "Play (Space)"
+                                    })
                                     .clicked()
                                 {
                                     self.player.toggle(&self.settings);
@@ -1565,8 +1657,10 @@ impl BeatsApp {
                     let tracks = std::mem::take(&mut self.queue_tracks_cache);
                     let cur_idx = self.player.index;
                     let cur_id = self.player.current.as_ref().map(|t| t.id);
-                    let mut play_i = None;
-                    let mut rem_i = None;
+                    let mut play_i: Option<usize> = None;
+                    let mut rem_i: Option<usize> = None;
+                    let mut menu_action: Option<(usize, TrackMenuAction)> = None;
+                    let playlists = self.playlists_cache.clone();
 
                     ScrollArea::vertical().id_salt("queue_drawer_scroll").auto_shrink([false, false]).show_rows(ui, 52.0, tracks.len(), |ui, range| {
                         for i in range {
@@ -1577,7 +1671,7 @@ impl BeatsApp {
                             } else {
                                 Color32::TRANSPARENT
                             };
-                            egui::Frame::none()
+                            let row_resp = egui::Frame::none()
                                 .fill(bg)
                                 .stroke(Stroke::NONE)
                                 .rounding(Rounding::same(8.0))
@@ -1592,43 +1686,54 @@ impl BeatsApp {
                                             paint_playing_bars(ui, 3.5, self.playing_bars);
                                         }
                                         let max_text_w = (ui.available_width() - 30.0).max(80.0);
-                                        let resp = ui
-                                            .vertical(|ui| {
-                                                ui.set_max_width(max_text_w);
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(&t.title)
-                                                            .color(if is_cur { ACCENT_GREEN } else { TEXT_PRIMARY })
-                                                            .strong(),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(&t.artist).small().color(TEXT_SECONDARY),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                            })
-                                            .response;
-                                        if resp.interact(Sense::click()).clicked() {
-                                            play_i = Some(i);
-                                        }
+                                        ui.vertical(|ui| {
+                                            ui.set_max_width(max_text_w);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&t.title)
+                                                        .color(if is_cur { ACCENT_GREEN } else { TEXT_PRIMARY })
+                                                        .strong(),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&t.artist).small().color(TEXT_SECONDARY),
+                                                )
+                                                .truncate(),
+                                            );
+                                        });
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                             if close_button(ui, 18.0).clicked() {
                                                 rem_i = Some(i);
                                             }
                                         });
                                     });
-                                });
+                                })
+                                .response
+                                .interact(Sense::click());
+                            if row_resp.clicked() && rem_i != Some(i) {
+                                play_i = Some(i);
+                            }
+                            row_resp.context_menu(|ui| {
+                                if let Some(act) = show_track_context_menu(ui, t, &playlists, true) {
+                                    menu_action = Some((i, act));
+                                }
+                            });
                         }
                     });
                     self.queue_tracks_cache = tracks;
-                    if let Some(i) = play_i {
-                        self.player.play_index(i, 0.0, true, &self.settings);
+                    if let Some((i, act)) = menu_action {
+                        match act {
+                            TrackMenuAction::PlayNow => play_i = Some(i),
+                            TrackMenuAction::RemoveFromQueue => rem_i = Some(i),
+                            other => self.apply_track_menu_action(other, ctx, true),
+                        }
                     }
                     if let Some(i) = rem_i {
                         self.player.remove_from_queue(i, &self.settings);
+                    } else if let Some(i) = play_i {
+                        self.player.play_index(i, 0.0, true, &self.settings);
                     }
                 });
             });
@@ -1642,11 +1747,11 @@ impl BeatsApp {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !tracks.is_empty() {
-                    if pill_button(ui, "Play All", true).clicked() {
+                    if header_action_button(ui, "Play All", false, false).clicked() {
                         let ids: Vec<i64> = tracks.iter().map(|t| t.id).collect();
                         self.player.play_tracks(ids, 0, &self.settings);
                     }
-                    if pill_button(ui, "Shuffle", self.settings.shuffle).clicked() {
+                    if header_action_button(ui, "Shuffle", self.settings.shuffle, false).clicked() {
                         self.settings.shuffle = !self.settings.shuffle;
                         self.settings.save();
                         if self.settings.shuffle {
@@ -1654,11 +1759,29 @@ impl BeatsApp {
                             self.player.play_tracks(ids, 0, &self.settings);
                         }
                     }
+                    if !matches!(self.page, Page::Songs | Page::Search)
+                        && tracks.iter().any(|t| t.source == "local")
+                        && header_action_button(ui, "Edit Tags", false, false).clicked()
+                    {
+                        let q = self.track_filter.trim().to_ascii_lowercase();
+                        let batch: Vec<Track> = tracks
+                            .iter()
+                            .filter(|t| {
+                                t.source == "local"
+                                    && (q.is_empty()
+                                        || t.title.to_ascii_lowercase().contains(&q)
+                                        || t.artist.to_ascii_lowercase().contains(&q)
+                                        || t.album.to_ascii_lowercase().contains(&q))
+                            })
+                            .cloned()
+                            .collect();
+                        self.open_tag_editor(batch, ctx);
+                    }
                 }
                 if let Some(pid) = playlist_id {
                     if let Some(pl) = self.playlists_cache.iter().find(|p| p.id == pid).cloned() {
                         if let Some(link) = pl.link.clone() {
-                            if pill_button(ui, "Sync", false).clicked() {
+                            if header_action_button(ui, "Sync", false, false).clicked() {
                                 let tx = self.bg_tx.clone();
                                 let s = self.settings.clone();
                                 self.toast("Syncing remote playlist…");
@@ -1667,11 +1790,11 @@ impl BeatsApp {
                                 });
                             }
                         }
-                        if tracks.iter().any(|t| t.source != "local") && pill_button(ui, "Download All", false).clicked() {
+                        if tracks.iter().any(|t| t.source != "local") && header_action_button(ui, "Download All", false, false).clicked() {
                             self.downloader.enqueue_many(tracks, &self.settings);
                             self.toast("Queued playlist for offline download");
                         }
-                        if chip_button(ui, "Delete", false).clicked() {
+                        if header_action_button(ui, "Delete", false, true).clicked() {
                             self.lib.delete_playlist(pid);
                             self.refresh_caches();
                             self.navigate(Page::Home);
@@ -1690,12 +1813,25 @@ impl BeatsApp {
                 .rounding(Rounding::same(10.0))
                 .inner_margin(egui::Margin::symmetric(12.0, 7.0))
                 .show(ui, |ui| {
-                    ui.add_sized(
+                    let filter_resp = ui.add_sized(
                         vec2(260.0, 22.0),
                         egui::TextEdit::singleline(&mut self.track_filter)
                             .frame(false)
                             .hint_text(RichText::new("Filter tracks…").color(TEXT_SECONDARY)),
                     );
+                    if filter_resp.changed() && !self.selected_tracks.is_empty() {
+                        let fq = self.track_filter.trim().to_ascii_lowercase();
+                        self.selected_tracks.retain(|id| {
+                            tracks.iter().any(|t| {
+                                t.id == *id
+                                    && (fq.is_empty()
+                                        || t.title.to_ascii_lowercase().contains(&fq)
+                                        || t.artist.to_ascii_lowercase().contains(&fq)
+                                        || t.album.to_ascii_lowercase().contains(&fq))
+                            })
+                        });
+                        self.last_selected_idx = None;
+                    }
                 });
             if matches!(self.page, Page::Songs) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1734,13 +1870,71 @@ impl BeatsApp {
 
         let cur_id = self.player.current.as_ref().map(|t| t.id);
         let mut play_idx: Option<usize> = None;
-        let mut edit_track: Option<Track> = None;
-        let mut queue_next: Option<i64> = None;
-        let mut queue_add: Option<i64> = None;
-        let mut fav_toggle: Option<i64> = None;
-        let mut dl_track: Option<Track> = None;
-        let mut add_to_pl: Option<(i64, i64)> = None;
+        let mut menu_action: Option<(usize, TrackMenuAction)> = None;
         let playlists = self.playlists_cache.clone();
+
+        let sel_in_view: Vec<&Track> = filtered
+            .iter()
+            .copied()
+            .filter(|t| self.selected_tracks.contains(&t.id))
+            .collect();
+        let sel_count = sel_in_view.len();
+        let mut batch_edit = false;
+        let mut batch_queue = false;
+        let mut batch_playlist: Option<i64> = None;
+        let mut batch_clear = false;
+
+        if sel_count >= 2 {
+            let local_cnt = sel_in_view.iter().filter(|t| t.source == "local").count();
+            egui::Frame::none()
+                .fill(SURFACE_CARD)
+                .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(30, 215, 96, 130)))
+                .rounding(Rounding::same(10.0))
+                .inner_margin(egui::Margin::symmetric(12.0, 6.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("{sel_count} selected"))
+                                .strong()
+                                .small()
+                                .color(ACCENT_GREEN),
+                        );
+                        ui.add_space(6.0);
+                        if local_cnt > 0 {
+                            let lbl = if local_cnt < sel_count {
+                                format!("Edit Tags ({local_cnt} local)")
+                            } else {
+                                "Edit Tags".to_string()
+                            };
+                            if pill_button(ui, &lbl, true).clicked() {
+                                batch_edit = true;
+                            }
+                        }
+                        if chip_button(ui, "Add to Queue", false).clicked() {
+                            batch_queue = true;
+                        }
+                        if !playlists.is_empty() {
+                            ui.menu_button(
+                                RichText::new("Add to Playlist ▾").small().color(TEXT_PRIMARY),
+                                |ui| {
+                                    for pl in &playlists {
+                                        if ui.button(&pl.name).clicked() {
+                                            batch_playlist = Some(pl.id);
+                                            ui.close_menu();
+                                        }
+                                    }
+                                },
+                            );
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if chip_button(ui, "Clear", false).clicked() {
+                                batch_clear = true;
+                            }
+                        });
+                    });
+                });
+            ui.add_space(6.0);
+        }
 
         ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -1748,14 +1942,22 @@ impl BeatsApp {
                 for row_i in range {
                     let t = filtered[row_i];
                     let is_cur = cur_id == Some(t.id);
+                    let is_sel = self.selected_tracks.contains(&t.id);
                     let row_bg = if is_cur {
                         SURFACE_ACTIVE
+                    } else if is_sel {
+                        SURFACE_HOVER
                     } else {
                         Color32::TRANSPARENT
                     };
+                    let row_stroke = if is_sel {
+                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(30, 215, 96, 140))
+                    } else {
+                        Stroke::NONE
+                    };
                     let resp = egui::Frame::none()
                         .fill(row_bg)
-                        .stroke(Stroke::NONE)
+                        .stroke(row_stroke)
                         .rounding(Rounding::same(8.0))
                         .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                         .show(ui, |ui| {
@@ -1819,80 +2021,129 @@ impl BeatsApp {
 
                     if resp.double_clicked() {
                         play_idx = Some(row_i);
+                    } else if resp.clicked() {
+                        let mods = ui.input(|i| i.modifiers);
+                        if mods.shift {
+                            let anchor = self.last_selected_idx.unwrap_or(row_i).min(filtered.len().saturating_sub(1));
+                            let (lo, hi) = if anchor <= row_i { (anchor, row_i) } else { (row_i, anchor) };
+                            for idx in lo..=hi.min(filtered.len().saturating_sub(1)) {
+                                self.selected_tracks.insert(filtered[idx].id);
+                            }
+                        } else if mods.ctrl || mods.command {
+                            if !self.selected_tracks.remove(&t.id) {
+                                self.selected_tracks.insert(t.id);
+                            }
+                            self.last_selected_idx = Some(row_i);
+                        } else {
+                            self.selected_tracks.clear();
+                            self.selected_tracks.insert(t.id);
+                            self.last_selected_idx = Some(row_i);
+                        }
                     }
                     resp.context_menu(|ui| {
-                        if ui.button("Play now").clicked() {
-                            play_idx = Some(row_i);
-                            ui.close_menu();
-                        }
-                        if ui.button("Play next").clicked() {
-                            queue_next = Some(t.id);
-                            ui.close_menu();
-                        }
-                        if ui.button("Add to queue").clicked() {
-                            queue_add = Some(t.id);
-                            ui.close_menu();
-                        }
-                        if ui.button(if t.favorite { "Remove favorite" } else { "Add to favorites" }).clicked() {
-                            fav_toggle = Some(t.id);
-                            ui.close_menu();
-                        }
-                        if t.source == "local" {
-                            if ui.button("Edit tags…").clicked() {
-                                edit_track = Some(t.clone());
+                        if is_sel && sel_count >= 2 {
+                            let local_cnt = sel_in_view.iter().filter(|x| x.source == "local").count();
+                            if local_cnt > 0
+                                && ui
+                                    .button(format!("Edit tags ({local_cnt} tracks)…"))
+                                    .clicked()
+                            {
+                                batch_edit = true;
                                 ui.close_menu();
                             }
-                            if ui.button("Reveal in Explorer").clicked() {
-                                if let Some(parent) = Path::new(&t.path).parent() {
-                                    let _ = open::that(parent);
-                                }
+                            if ui.button(format!("Add {sel_count} to queue")).clicked() {
+                                batch_queue = true;
                                 ui.close_menu();
                             }
-                        } else if ui.button("Download offline").clicked() {
-                            dl_track = Some(t.clone());
-                            ui.close_menu();
-                        }
-                        if !playlists.is_empty() {
-                            ui.menu_button("Add to playlist", |ui| {
-                                for pl in &playlists {
-                                    if ui.button(&pl.name).clicked() {
-                                        add_to_pl = Some((pl.id, t.id));
-                                        ui.close_menu();
+                            if !playlists.is_empty() {
+                                ui.menu_button(format!("Add {sel_count} to playlist"), |ui| {
+                                    for pl in &playlists {
+                                        if ui.button(&pl.name).clicked() {
+                                            batch_playlist = Some(pl.id);
+                                            ui.close_menu();
+                                        }
                                     }
-                                }
-                            });
+                                });
+                            }
+                            if ui.button("Clear selection").clicked() {
+                                batch_clear = true;
+                                ui.close_menu();
+                            }
+                        } else if let Some(act) = show_track_context_menu(ui, t, &playlists, false) {
+                            menu_action = Some((row_i, act));
                         }
                     });
                 }
             });
 
+        if batch_edit {
+            let batch: Vec<Track> = sel_in_view.iter().map(|t| (*t).clone()).collect();
+            self.open_tag_editor(batch, ctx);
+        }
+        if batch_queue {
+            let ids: Vec<i64> = sel_in_view.iter().map(|t| t.id).collect();
+            self.player.add_to_queue(&ids, &self.settings);
+            self.toast(format!("Added {} track(s) to queue", ids.len()));
+        }
+        if let Some(pid) = batch_playlist {
+            let ids: Vec<i64> = sel_in_view.iter().map(|t| t.id).collect();
+            self.lib.add_to_playlist(pid, &ids);
+            self.playlists_cache = self.lib.list_playlists();
+            self.toast(format!("Added {} track(s) to playlist", ids.len()));
+        }
+        if batch_clear {
+            self.selected_tracks.clear();
+            self.last_selected_idx = None;
+        }
+
+        if let Some((i, act)) = menu_action {
+            match act {
+                TrackMenuAction::PlayNow => play_idx = Some(i),
+                TrackMenuAction::RemoveFromQueue => {}
+                other => self.apply_track_menu_action(other, ctx, false),
+            }
+        }
         if let Some(i) = play_idx {
             let ids: Vec<i64> = filtered.iter().map(|t| t.id).collect();
             self.player.play_tracks(ids, i, &self.settings);
         }
-        if let Some(id) = queue_next {
-            self.player.play_next(&[id], &self.settings);
-            self.toast("Queued next");
-        }
-        if let Some(id) = queue_add {
-            self.player.add_to_queue(&[id], &self.settings);
-            self.toast("Added to queue");
-        }
-        if let Some(id) = fav_toggle {
-            self.player.toggle_favorite(Some(id));
-            self.refresh_page_data();
-        }
-        if let Some(tr) = edit_track {
-            self.tag_editor.open_for(vec![tr], ctx);
-        }
-        if let Some(tr) = dl_track {
-            self.downloader.enqueue(tr, &self.settings);
-            self.toast("Queued download");
-        }
-        if let Some((pid, tid)) = add_to_pl {
-            self.lib.add_to_playlist(pid, &[tid]);
-            self.playlists_cache = self.lib.list_playlists();
-            self.toast("Added to playlist");
+    }
+
+    fn apply_track_menu_action(&mut self, action: TrackMenuAction, ctx: &Context, refresh_queue: bool) {
+        match action {
+            TrackMenuAction::PlayNow | TrackMenuAction::RemoveFromQueue => {}
+            TrackMenuAction::PlayNext(id) => {
+                self.player.play_next(&[id], &self.settings);
+                self.toast("Queued next");
+            }
+            TrackMenuAction::AddToQueue(id) => {
+                self.player.add_to_queue(&[id], &self.settings);
+                self.toast("Added to queue");
+            }
+            TrackMenuAction::ToggleFavorite(id) => {
+                self.player.toggle_favorite(Some(id));
+                if refresh_queue {
+                    self.queue_cache_ids.clear();
+                }
+                self.refresh_page_data();
+            }
+            TrackMenuAction::EditTags(tr) => {
+                self.open_tag_editor(vec![tr], ctx);
+            }
+            TrackMenuAction::RevealInExplorer(path) => {
+                if let Some(parent) = Path::new(&path).parent() {
+                    let _ = open::that(parent);
+                }
+            }
+            TrackMenuAction::DownloadOffline(tr) => {
+                self.downloader.enqueue(tr, &self.settings);
+                self.toast("Queued download");
+            }
+            TrackMenuAction::AddToPlaylist(pid, tid) => {
+                self.lib.add_to_playlist(pid, &[tid]);
+                self.playlists_cache = self.lib.list_playlists();
+                self.toast("Added to playlist");
+            }
         }
     }
 
@@ -2985,10 +3236,22 @@ impl eframe::App for BeatsApp {
         }
 
         // Secondary tool windows (Tag Editor & Lyrics Search)
-        if self.tag_editor.show(ctx, &self.lib, &self.settings.folder_art_names) {
+        let modified_tag_ids = self.tag_editor.show(ctx, &self.lib, &self.settings.folder_art_names);
+        if self.tag_editor.busy != self.was_tag_busy {
+            self.was_tag_busy = self.tag_editor.busy;
+            self.scanner.set_paused(self.was_tag_busy);
+            if self.was_tag_busy {
+                self.scanner.cancel();
+            }
+        }
+        if !modified_tag_ids.is_empty() {
+            for id in &modified_tag_ids {
+                self.art.invalidate(*id);
+            }
             if let Some(ref cur) = self.player.current {
-                self.art.invalidate(cur.id);
-                self.player.current = self.lib.get_track(cur.id);
+                if modified_tag_ids.contains(&cur.id) {
+                    self.player.current = self.lib.get_track(cur.id);
+                }
             }
             self.refresh_caches();
         }
@@ -3041,7 +3304,10 @@ impl eframe::App for BeatsApp {
             self.playing_bars[i] += (target_bars[i] - self.playing_bars[i]) * alpha;
         }
 
-        if (playing && self.page == Page::NowPlaying && self.settings.np_analyzer)
+        let buffering = self.player.engine.state == PlaybackState::Buffering;
+        if buffering {
+            ctx.request_repaint();
+        } else if (playing && self.page == Page::NowPlaying && self.settings.np_analyzer)
             || self.scanner.is_running()
         {
             ctx.request_repaint_after(Duration::from_millis(40));
@@ -3120,6 +3386,7 @@ impl eframe::App for BeatsApp {
                             ui.add_space(14.0);
                             let albums = std::mem::take(&mut self.albums_cache);
                             let mut open_album = None;
+                            let mut edit_album = None;
                             let avail = (ui.available_width() - 16.0).max(160.0);
                             let gap = 18.0_f32;
                             let cols = ((avail + gap) / (168.0 + gap)).floor().max(2.0) as usize;
@@ -3146,7 +3413,8 @@ impl eframe::App for BeatsApp {
                                                     |ui| {
                                                         ui.set_width(tile_w);
                                                         ui.spacing_mut().item_spacing.y = 3.0;
-                                                        if paint_frameless_art(ui, tile_w, tex, 8.0).clicked() {
+                                                        let art_r = paint_frameless_art(ui, tile_w, tex, 8.0);
+                                                        if art_r.clicked() {
                                                             open_album = Some((a.album.clone(), a.album_artist.clone()));
                                                         }
                                                         ui.add_space(4.0);
@@ -3173,6 +3441,14 @@ impl eframe::App for BeatsApp {
                                                         if title_r.clicked() || sub_r.clicked() {
                                                             open_album = Some((a.album.clone(), a.album_artist.clone()));
                                                         }
+                                                        for r in [&art_r, &title_r, &sub_r] {
+                                                            r.context_menu(|ui| {
+                                                                if ui.button("Edit tags…").clicked() {
+                                                                    edit_album = Some((a.album.clone(), a.album_artist.clone()));
+                                                                    ui.close_menu();
+                                                                }
+                                                            });
+                                                        }
                                                     },
                                                 );
                                             }
@@ -3181,6 +3457,10 @@ impl eframe::App for BeatsApp {
                                     }
                                 });
                             self.albums_cache = albums;
+                            if let Some((album, album_artist)) = edit_album {
+                                let trs = self.lib.album_tracks(&album, &album_artist);
+                                self.open_tag_editor(trs, ctx);
+                            }
                             if let Some((album, album_artist)) = open_album {
                                 self.navigate(Page::AlbumDetail { album, album_artist });
                             }
@@ -3198,6 +3478,7 @@ impl eframe::App for BeatsApp {
                             ui.add_space(14.0);
                             let artists = std::mem::take(&mut self.artists_cache);
                             let mut open_artist = None;
+                            let mut edit_artist = None;
                             let avail = (ui.available_width() - 16.0).max(160.0);
                             let gap = 20.0_f32;
                             let cols = ((avail + gap) / (156.0 + gap)).floor().max(2.0) as usize;
@@ -3224,7 +3505,8 @@ impl eframe::App for BeatsApp {
                                                     |ui| {
                                                         ui.set_width(tile_w);
                                                         ui.spacing_mut().item_spacing.y = 3.0;
-                                                        if paint_frameless_art(ui, tile_w, tex, tile_w * 0.5).clicked() {
+                                                        let art_r = paint_frameless_art(ui, tile_w, tex, tile_w * 0.5);
+                                                        if art_r.clicked() {
                                                             open_artist = Some(a.name.clone());
                                                         }
                                                         ui.add_space(5.0);
@@ -3247,6 +3529,14 @@ impl eframe::App for BeatsApp {
                                                         if name_r.clicked() || stats_r.clicked() {
                                                             open_artist = Some(a.name.clone());
                                                         }
+                                                        for r in [&art_r, &name_r, &stats_r] {
+                                                            r.context_menu(|ui| {
+                                                                if ui.button("Edit tags…").clicked() {
+                                                                    edit_artist = Some(a.name.clone());
+                                                                    ui.close_menu();
+                                                                }
+                                                            });
+                                                        }
                                                     },
                                                 );
                                             }
@@ -3255,6 +3545,10 @@ impl eframe::App for BeatsApp {
                                     }
                                 });
                             self.artists_cache = artists;
+                            if let Some(name) = edit_artist {
+                                let trs = self.lib.artist_tracks(&name);
+                                self.open_tag_editor(trs, ctx);
+                            }
                             if let Some(name) = open_artist {
                                 self.navigate(Page::ArtistDetail { name });
                             }
@@ -3272,13 +3566,25 @@ impl eframe::App for BeatsApp {
                             ui.add_space(10.0);
                             let genres = self.genres_cache.clone();
                             let mut open_g = None;
+                            let mut edit_g = None;
                             ui.horizontal_wrapped(|ui| {
                                 for g in &genres {
-                                    if pill_button(ui, &format!("{} ({})", g.name, g.track_count), false).clicked() {
+                                    let resp = pill_button(ui, &format!("{} ({})", g.name, g.track_count), false);
+                                    if resp.clicked() {
                                         open_g = Some(g.name.clone());
                                     }
+                                    resp.context_menu(|ui| {
+                                        if ui.button("Edit tags…").clicked() {
+                                            edit_g = Some(g.name.clone());
+                                            ui.close_menu();
+                                        }
+                                    });
                                 }
                             });
+                            if let Some(name) = edit_g {
+                                let trs = self.lib.genre_tracks(&name);
+                                self.open_tag_editor(trs, ctx);
+                            }
                             if let Some(name) = open_g {
                                 self.navigate(Page::GenreDetail { name });
                             }
@@ -3308,23 +3614,42 @@ impl eframe::App for BeatsApp {
                                 });
                             });
                             ui.add_space(12.0);
+                            let mut edit_folder = None;
                             for (path, cnt) in self.lib.list_folders() {
-                                card_frame().show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.vertical(|ui| {
-                                            ui.label(RichText::new(&path).strong().color(TEXT_PRIMARY));
-                                            ui.label(RichText::new(format!("{cnt} tracks")).small().color(TEXT_SECONDARY));
+                                let card_resp = card_frame()
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.label(RichText::new(&path).strong().color(TEXT_PRIMARY));
+                                                ui.label(RichText::new(format!("{cnt} tracks")).small().color(TEXT_SECONDARY));
+                                            });
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                if chip_button(ui, "Remove", false).clicked() {
+                                                    self.lib.remove_folder(&path);
+                                                    self.scanner.refresh_watch(self.settings.watch_folders);
+                                                    self.refresh_caches();
+                                                }
+                                                if cnt > 0 && chip_button(ui, "Edit Tags", false).clicked() {
+                                                    edit_folder = Some(path.clone());
+                                                }
+                                            });
                                         });
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if chip_button(ui, "Remove", false).clicked() {
-                                                self.lib.remove_folder(&path);
-                                                self.scanner.refresh_watch(self.settings.watch_folders);
-                                                self.refresh_caches();
-                                            }
-                                        });
+                                    })
+                                    .response
+                                    .interact(Sense::click());
+                                if cnt > 0 {
+                                    card_resp.context_menu(|ui| {
+                                        if ui.button("Edit tags…").clicked() {
+                                            edit_folder = Some(path.clone());
+                                            ui.close_menu();
+                                        }
                                     });
-                                });
+                                }
                                 ui.add_space(6.0);
+                            }
+                            if let Some(folder_path) = edit_folder {
+                                let trs = self.lib.folder_tracks(&folder_path);
+                                self.open_tag_editor(trs, ctx);
                             }
                         }
                         Page::Smart(kind) => {
@@ -3398,6 +3723,14 @@ impl eframe::App for BeatsApp {
                                 paint_status_dot(ui, 3.8, ACCENT_GREEN);
                                 ui.label(RichText::new("DOWNLOADING").monospace().small().strong().color(ACCENT_GREEN));
                                 ui.label(RichText::new(label).small().color(ACCENT_WHITE));
+                                if close_button(ui, 16.0)
+                                    .on_hover_text("Cancel downloads")
+                                    .clicked()
+                                {
+                                    self.downloader.cancel_all();
+                                    self.active_download_title = None;
+                                    self.toast("Cancelled downloads");
+                                }
                             });
                         });
                 });
@@ -3439,4 +3772,76 @@ impl eframe::App for BeatsApp {
         self.player.engine.shutdown();
         cleanup_smtc_covers();
     }
+}
+
+enum TrackMenuAction {
+    PlayNow,
+    PlayNext(i64),
+    AddToQueue(i64),
+    RemoveFromQueue,
+    ToggleFavorite(i64),
+    EditTags(Track),
+    RevealInExplorer(String),
+    DownloadOffline(Track),
+    AddToPlaylist(i64, i64),
+}
+
+fn show_track_context_menu(
+    ui: &mut Ui,
+    t: &Track,
+    playlists: &[Playlist],
+    in_queue: bool,
+) -> Option<TrackMenuAction> {
+    let mut action = None;
+    if ui.button("Play now").clicked() {
+        action = Some(TrackMenuAction::PlayNow);
+        ui.close_menu();
+    }
+    if ui.button("Play next").clicked() {
+        action = Some(TrackMenuAction::PlayNext(t.id));
+        ui.close_menu();
+    }
+    if ui.button("Add to queue").clicked() {
+        action = Some(TrackMenuAction::AddToQueue(t.id));
+        ui.close_menu();
+    }
+    if in_queue && ui.button("Remove from queue").clicked() {
+        action = Some(TrackMenuAction::RemoveFromQueue);
+        ui.close_menu();
+    }
+    if ui
+        .button(if t.favorite {
+            "Remove favorite"
+        } else {
+            "Add to favorites"
+        })
+        .clicked()
+    {
+        action = Some(TrackMenuAction::ToggleFavorite(t.id));
+        ui.close_menu();
+    }
+    if t.source == "local" {
+        if ui.button("Edit tags…").clicked() {
+            action = Some(TrackMenuAction::EditTags(t.clone()));
+            ui.close_menu();
+        }
+        if ui.button("Reveal in Explorer").clicked() {
+            action = Some(TrackMenuAction::RevealInExplorer(t.path.clone()));
+            ui.close_menu();
+        }
+    } else if ui.button("Download offline").clicked() {
+        action = Some(TrackMenuAction::DownloadOffline(t.clone()));
+        ui.close_menu();
+    }
+    if !playlists.is_empty() {
+        ui.menu_button("Add to playlist", |ui| {
+            for pl in playlists {
+                if ui.button(&pl.name).clicked() {
+                    action = Some(TrackMenuAction::AddToPlaylist(pl.id, t.id));
+                    ui.close_menu();
+                }
+            }
+        });
+    }
+    action
 }

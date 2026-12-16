@@ -27,6 +27,7 @@ pub struct Scanner {
     cancel: Arc<AtomicBool>,
     _watcher: Option<RecommendedWatcher>,
     fs_dirty: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
 }
 
 impl Scanner {
@@ -40,6 +41,7 @@ impl Scanner {
             cancel: Arc::new(AtomicBool::new(false)),
             _watcher: None,
             fs_dirty: Arc::new(AtomicBool::new(false)),
+            paused: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -55,8 +57,55 @@ impl Scanner {
         out
     }
 
+    pub fn set_paused(&self, paused: bool) {
+        let was_paused = self.paused.swap(paused, Ordering::SeqCst);
+        if was_paused && !paused {
+            // Queue one clean rescan after unpausing so changes during the batch are never lost.
+            self.fs_dirty.store(true, Ordering::Relaxed);
+        }
+    }
+
     pub fn take_fs_dirty(&self) -> bool {
+        if self.paused.load(Ordering::Relaxed) {
+            // Withhold rescan while paused without losing the dirty flag.
+            return false;
+        }
         self.fs_dirty.swap(false, Ordering::Relaxed)
+    }
+
+    /// Removes orphaned `.beats_tag_tmp_*` files left behind by an abrupt crash.
+    pub fn sweep_stale_tag_temps(&self) {
+        let folders: Vec<String> = self.lib.list_folders().into_iter().map(|(p, _)| p).collect();
+        if folders.is_empty() {
+            return;
+        }
+        thread::spawn(move || {
+            for folder in folders {
+                let root = Path::new(&folder);
+                if !root.exists() {
+                    continue;
+                }
+                for entry in WalkDir::new(root).into_iter().flatten() {
+                    if !entry.file_type().is_file() {
+                        continue;
+                    }
+                    if let Some(name) = entry.file_name().to_str() {
+                        if name.contains(".beats_tag_tmp_") {
+                            let is_stale = entry
+                                .metadata()
+                                .ok()
+                                .and_then(|m| m.modified().ok())
+                                .and_then(|t| t.elapsed().ok())
+                                .map(|age| age >= std::time::Duration::from_secs(600))
+                                .unwrap_or(false);
+                            if is_stale {
+                                let _ = std::fs::remove_file(entry.path());
+                            }
+                        }
+                    }
+                }
+            }
+        });
     }
 
     pub fn refresh_watch(&mut self, enabled: bool) {
@@ -66,8 +115,15 @@ impl Scanner {
         }
         let dirty = Arc::clone(&self.fs_dirty);
         let Ok(mut watcher) = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
-            if res.is_ok() {
-                dirty.store(true, Ordering::Relaxed);
+            if let Ok(ev) = res {
+                let relevant = ev.paths.is_empty()
+                    || ev.paths.iter().any(|p| {
+                        let s = p.to_string_lossy();
+                        !s.ends_with(".beats_part") && !s.contains(".beats_tag_tmp")
+                    });
+                if relevant {
+                    dirty.store(true, Ordering::Relaxed);
+                }
             }
         }) else {
             return;
@@ -102,7 +158,17 @@ impl Scanner {
                     if !root.exists() {
                         continue;
                     }
-                    for entry in WalkDir::new(root).follow_links(true).into_iter().flatten() {
+                    for entry in WalkDir::new(root)
+                        .follow_links(true)
+                        .into_iter()
+                        .filter_entry(|e| {
+                            !e.file_name()
+                                .to_str()
+                                .map(|n| n.ends_with(".beats_part") || n.contains(".beats_tag_tmp"))
+                                .unwrap_or(false)
+                        })
+                        .flatten()
+                    {
                         if cancel.load(Ordering::Relaxed) {
                             break;
                         }
