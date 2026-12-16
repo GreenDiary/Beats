@@ -10,7 +10,7 @@ use crate::library::streaming::{
 use crate::library::tags::{read_tags, write_tags, TagPatch};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -25,7 +25,15 @@ struct TempDirGuard(PathBuf);
 
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        // Retry briefly on Windows so killed child processes finish releasing open .part/.m4a handles
+        for attempt in 0..12 {
+            match fs::remove_dir_all(&self.0) {
+                Ok(()) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(_) if attempt < 11 => thread::sleep(Duration::from_millis(40)),
+                Err(_) => break,
+            }
+        }
     }
 }
 
@@ -691,8 +699,8 @@ fn fallback_ffmpeg_tag(path: &Path, t: &Track, cancel: &AtomicBool) -> bool {
         if fs::rename(&tmp_out, path).is_ok() {
             return true;
         }
-        let _ = fs::remove_file(&tmp_out);
     }
+    let _ = fs::remove_file(&tmp_out);
     false
 }
 
@@ -724,8 +732,12 @@ fn unique_destination_path(dest_dir: &Path, base: &str, ext: &str) -> PathBuf {
 }
 
 /// Atomically move a completed file from staging into `dest`.
-/// Falls back to copying into a `.beats_part` temp file in `dest`'s folder then renaming.
-fn move_to_destination(src: &Path, dest: &Path) -> Result<(), String> {
+/// Falls back to a cancellable 64 KB chunked copy into a `.beats_part` temp file then atomic rename,
+/// guaranteeing zero half-copied files remain if the user cancels mid-transfer.
+fn move_to_destination(src: &Path, dest: &Path, cancel: &AtomicBool) -> Result<(), String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_string());
+    }
     if fs::rename(src, dest).is_ok() {
         return Ok(());
     }
@@ -736,9 +748,38 @@ fn move_to_destination(src: &Path, dest: &Path) -> Result<(), String> {
             .unwrap_or("track")
     );
     let part_path = dest.with_file_name(part_name);
-    if let Err(e) = fs::copy(src, &part_path) {
+    let copy_res: Result<(), String> = (|| {
+        let mut reader = fs::File::open(src)
+            .map_err(|e| format!("failed to open staged file: {e}"))?;
+        let mut writer = fs::File::create(&part_path)
+            .map_err(|e| format!("failed to create destination part file: {e}"))?;
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".to_string());
+            }
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("failed to read staged file: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            writer
+                .write_all(&buf[..n])
+                .map_err(|e| format!("failed to write downloaded file: {e}"))?;
+        }
+        writer
+            .flush()
+            .map_err(|e| format!("failed to flush downloaded file: {e}"))?;
+        Ok(())
+    })();
+    if let Err(e) = copy_res {
         let _ = fs::remove_file(&part_path);
-        return Err(format!("failed to copy downloaded file: {e}"));
+        return Err(e);
+    }
+    if cancel.load(Ordering::Relaxed) {
+        let _ = fs::remove_file(&part_path);
+        return Err("cancelled".to_string());
     }
     if let Err(e) = fs::rename(&part_path, dest) {
         let _ = fs::remove_file(&part_path);
@@ -788,7 +829,7 @@ fn run_one_download(
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
-        cmd.args(["--no-warnings", "--no-playlist"]);
+        cmd.args(["--no-warnings", "--no-playlist", "--no-cache-dir"]);
         if let Some(rt) = js_runtime_arg() {
             cmd.args(["--js-runtimes", &rt]);
         }
@@ -861,12 +902,22 @@ fn run_one_download(
         }
     }
 
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_string());
+    }
     let staged_path = find_staged_audio(&stage_dir, &manifest_path)
         .ok_or_else(|| "downloaded file not found".to_string())?;
 
     // Fetch letterbox-trimmed square JPEG artwork (with timeout, status check, and 404 filter)
     let expected_artwork = t.thumb.as_deref().is_some_and(|u| !u.trim().is_empty());
-    let art_bytes = t.thumb.as_deref().and_then(fetch_square_jpeg_artwork);
+    let art_bytes = if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_string());
+    } else {
+        t.thumb.as_deref().and_then(fetch_square_jpeg_artwork)
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_string());
+    }
     let mut no_cover_art = expected_artwork && art_bytes.is_none();
 
     let album_artist = if t.albumartist.is_empty() {
@@ -927,7 +978,7 @@ fn run_one_download(
     let base = sanitize_name(&raw_stem);
     let final_path = unique_destination_path(dest_dir, &base, ext);
 
-    move_to_destination(&staged_path, &final_path)?;
+    move_to_destination(&staged_path, &final_path, cancel)?;
 
     Ok((final_path, tags_incomplete, no_cover_art))
 }

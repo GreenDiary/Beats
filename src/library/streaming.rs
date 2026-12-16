@@ -276,7 +276,12 @@ pub fn download_ffmpeg_binary() -> Result<String, String> {
                 let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
                 if fname == "ffmpeg.exe" || fname == "ffprobe.exe" {
                     let dst = target_bin.join(&fname);
-                    fs::copy(entry.path(), &dst).map_err(|e| format!("copy {fname} failed: {e}"))?;
+                    let tmp_dst = target_bin.join(format!("{fname}.tmp"));
+                    fs::copy(entry.path(), &tmp_dst).map_err(|e| format!("copy {fname} failed: {e}"))?;
+                    if let Err(e) = fs::rename(&tmp_dst, &dst) {
+                        let _ = fs::remove_file(&tmp_dst);
+                        return Err(format!("install {fname} failed: {e}"));
+                    }
                     if fname == "ffmpeg.exe" {
                         installed_ffmpeg = Some(dst);
                     }
@@ -330,7 +335,7 @@ fn run_ytdlp_cancellable(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
-    cmd.arg("--no-warnings");
+    cmd.args(["--no-warnings", "--no-cache-dir"]);
     if let Some(rt) = js_runtime_arg() {
         cmd.args(["--js-runtimes", &rt]);
     }
