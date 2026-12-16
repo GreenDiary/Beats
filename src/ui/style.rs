@@ -1,4 +1,4 @@
-//! Beats v1.5.1 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
+//! Beats v1.5.2 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
 //! zero lines/borders, ambient cross-fade header glow, and vibrant #1ED760 green + #FFFFFF accents).
 use egui::{
     epaint::{Mesh, Vertex, WHITE_UV},
@@ -966,4 +966,68 @@ pub fn fmt_time(sec: f64) -> String {
     } else {
         format!("{m}:{s:02}")
     }
+}
+
+/// User-facing offline toast/status message.
+pub const OFFLINE_MSG: &str = "Uh oh, you are offline";
+
+/// Detect network/DNS/connection errors so raw backend URLs and tracebacks are never shown when offline.
+pub fn is_offline_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    [
+        "uh oh, you are offline",
+        "getaddrinfo failed",
+        "failed to resolve",
+        "error sending request",
+        "transporterror",
+        "name or service not known",
+        "no such host",
+        "temporary failure in name resolution",
+        "network is unreachable",
+        "errno 11001",
+        "dns error",
+        "unable to download webpage",
+        "connection refused",
+        "connection reset",
+        "nodename nor servname",
+        "failed to lookup address",
+        "no internet",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Crisp procedural vector broken-internet (offline Wi-Fi + slash) icon.
+pub fn paint_offline_icon(ui: &mut Ui, size: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    let p = ui.painter();
+    let c = pos2(rect.center().x, rect.bottom() - size * 0.22);
+    let sw = (size * 0.105).max(1.4);
+    let stroke = Stroke::new(sw, color);
+
+    // Three concentric Wi-Fi arcs (-135 deg .. -45 deg)
+    for frac in [0.68_f32, 0.45_f32, 0.24_f32] {
+        let r = size * frac;
+        let segs = 12usize;
+        let a0 = -std::f32::consts::FRAC_PI_4 * 3.0;
+        let a1 = -std::f32::consts::FRAC_PI_4;
+        let pts: Vec<Pos2> = (0..=segs)
+            .map(|k| {
+                let a = a0 + (a1 - a0) * (k as f32 / segs as f32);
+                pos2(c.x + r * a.cos(), c.y + r * a.sin())
+            })
+            .collect();
+        p.add(egui::Shape::line(pts, stroke));
+    }
+    // Bottom dot
+    p.circle_filled(c, (size * 0.08).max(1.3), color);
+    // Diagonal slash across the icon
+    let pad = size * 0.14;
+    p.line_segment(
+        [
+            pos2(rect.left() + pad, rect.top() + pad),
+            pos2(rect.right() - pad, rect.bottom() - pad),
+        ],
+        Stroke::new((sw * 1.15).max(1.6), color),
+    );
 }

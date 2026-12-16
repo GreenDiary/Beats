@@ -2,8 +2,8 @@
 use crate::library::db::Track;
 use crate::library::lyrics::{lrclib_search, save_lyrics, LrcLibHit};
 use crate::ui::style::{
-    card_frame, pill_button, ACCENT_RED, ACCENT_WHITE, BG_BLACK, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    card_frame, is_offline_error, paint_offline_icon, pill_button, ACCENT_RED, ACCENT_WHITE,
+    BG_BLACK, OFFLINE_MSG, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use egui::{Context, ViewportBuilder, ViewportId};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -75,7 +75,13 @@ impl LyricsSearchState {
                     self.selected = if list.is_empty() { None } else { Some(0) };
                     self.results = list;
                 }
-                Err(e) => self.status = format!("Search error: {e}"),
+                Err(e) => {
+                    self.status = if is_offline_error(&e) {
+                        OFFLINE_MSG.to_string()
+                    } else {
+                        format!("Search error: {e}")
+                    };
+                }
             }
         }
 
@@ -106,7 +112,14 @@ impl LyricsSearchState {
                             }
                         });
                         ui.add_space(6.0);
-                        ui.label(egui::RichText::new(&self.status).small().color(TEXT_SECONDARY));
+                        if self.status == OFFLINE_MSG {
+                            ui.horizontal(|ui| {
+                                paint_offline_icon(ui, 15.0, ACCENT_RED);
+                                ui.label(egui::RichText::new(OFFLINE_MSG).small().strong().color(ACCENT_WHITE));
+                            });
+                        } else {
+                            ui.label(egui::RichText::new(&self.status).small().color(TEXT_SECONDARY));
+                        }
                         ui.add_space(8.0);
 
                         ui.columns(2, |cols| {

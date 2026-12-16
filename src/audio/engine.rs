@@ -1190,14 +1190,19 @@ fn producer_loop(
         };
 
         let eff_crossfade = if exclusive_mode { 0.0 } else { crossfade };
-        // Asynchronously preload upcoming track ahead of crossfade / gapless boundary
+        // Asynchronously preload upcoming local track ahead of crossfade / gapless boundary.
+        // Streaming tracks transition cleanly via TrackEnded after ring drain so yt-dlp never
+        // stalls the audio thread or triggers premature/skipped transitions on mismatched durations.
         if (eff_crossfade > 0.1 || gapless)
             && next_dec.is_none()
             && preloaded_next.is_none()
             && pending_next_rx.is_none()
         {
             if let (Some(ref src), Some(ref ns)) = (&active_src, &next_src_hint) {
-                if preload_failed_for != Some((ns.track_id, ns.queue_index)) {
+                if src.source_kind == "local"
+                    && ns.source_kind == "local"
+                    && preload_failed_for != Some((ns.track_id, ns.queue_index))
+                {
                     let dur = src.duration;
                     let sr = stream_sr.max(1) as f64;
                     let base = f64::from_bits(base_pos_bits.load(Ordering::Relaxed));
@@ -1271,8 +1276,19 @@ fn producer_loop(
         }
 
         if frames.is_empty() {
-            // If there is no gapless/crossfade next track queued, wait for remaining buffer to finish playing
-            if next_dec.is_none() && !(gapless && (preloaded_next.is_some() || next_src_hint.is_some())) {
+            let local_gapless_ready = gapless
+                && active_src.as_ref().map(|s| s.source_kind == "local").unwrap_or(false)
+                && (preloaded_next
+                    .as_ref()
+                    .map(|(_, ns)| ns.source_kind == "local")
+                    .unwrap_or(false)
+                    || next_src_hint
+                        .as_ref()
+                        .map(|ns| ns.source_kind == "local")
+                        .unwrap_or(false));
+            // Wait for remaining ring buffer audio to finish playing before advancing (crucial for
+            // streams so the last ~2s aren't cut off and the UI switches in exact sync with audio).
+            if next_dec.is_none() && !local_gapless_ready {
                 let rem = ring.len();
                 if rem > 0 {
                     thread::sleep(Duration::from_millis(12));
@@ -1314,12 +1330,16 @@ fn producer_loop(
                     let _ = ev_tx.send(EngineEvent::FormatChanged(fmt));
                     let _ = ev_tx.send(EngineEvent::TrackStarted(ns));
                     continue;
-                } else if gapless {
-                    let candidate = preloaded_next.take().or_else(|| {
-                        next_src_hint.take().and_then(|ns| {
-                            open_src(&ns, 0.0).ok().map(|nd| (nd, ns))
-                        })
-                    });
+                } else if gapless && finished_src.source_kind == "local" {
+                    let candidate = preloaded_next
+                        .take()
+                        .filter(|(_, ns)| ns.source_kind == "local")
+                        .or_else(|| {
+                            next_src_hint
+                                .take()
+                                .filter(|ns| ns.source_kind == "local")
+                                .and_then(|ns| open_src(&ns, 0.0).ok().map(|nd| (nd, ns)))
+                        });
                     if let Some((nd, ns)) = candidate {
                         let fmt = nd.format();
                         let nsr = fmt.sample_rate.max(8000);
@@ -1344,13 +1364,20 @@ fn producer_loop(
                         }
                     }
                 }
-                if awaiting_first_frames {
-                    awaiting_first_frames = false;
-                    let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Stopped));
+                if let Some((c, _)) = pending_next_rx.take() {
+                    c.store(true, Ordering::Relaxed);
                 }
+                preloaded_next = None;
                 active_dec = None;
                 active_resamp = None;
-                let _ = ev_tx.send(EngineEvent::TrackEnded(finished_src));
+                if awaiting_first_frames {
+                    // Stream closed before delivering any audio frames — surface error instead of silently skipping
+                    awaiting_first_frames = false;
+                    let _ = ev_tx.send(EngineEvent::Error("Stream ended before audio started".into()));
+                    let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Stopped));
+                } else {
+                    let _ = ev_tx.send(EngineEvent::TrackEnded(finished_src));
+                }
             }
             continue;
         }

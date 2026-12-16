@@ -21,7 +21,8 @@ use crate::ui::style::{
     download_icon_button, paint_download_indicator,
     fmt_time, fullscreen_icon_button, header_action_button, home_circle_button, install_system_fallback_fonts,
     nav_arrow_button, nothing_nav_button, paint_nothing_text, paint_panel_crossfade,
-    paint_playing_bars, paint_search_icon, paint_status_dot, panel_frame, pill_button, play_pause_icon_button,
+    is_offline_error, paint_offline_icon, paint_playing_bars, paint_search_icon, paint_status_dot,
+    panel_frame, pill_button, play_pause_icon_button, OFFLINE_MSG,
     repeat_icon_button, shuffle_icon_button, sidebar_collapse_button, transport_icon_button,
     window_ctrl_button, SidebarIcon, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE, AMBIENT_GLOW_TOP,
     BG_BLACK, BORDER_HAIRLINE, SURFACE_ACTIVE, SURFACE_CARD, SURFACE_HOVER, SURFACE_PANEL, SURFACE_PILL,
@@ -357,7 +358,13 @@ impl BeatsApp {
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), Instant::now() + Duration::from_secs(4)));
+        let raw = msg.into();
+        let clean = if is_offline_error(&raw) {
+            OFFLINE_MSG.to_string()
+        } else {
+            raw
+        };
+        self.toast = Some((clean, Instant::now() + Duration::from_secs(4)));
     }
 
     fn open_tag_editor(&mut self, tracks: Vec<Track>, ctx: &Context) {
@@ -1423,42 +1430,49 @@ impl BeatsApp {
                             });
                         });
 
-                        // Center: Vector Transport + Seek Slider (seek only on release/click -> zero distortion!)
+                        // Center: Isolated fixed-height Vector Transport + Seek Slider
                         cols[1].vertical_centered(|ui| {
-                            ui.horizontal(|ui| {
-                                let row_w = 224.0_f32;
-                                ui.add_space(((ui.available_width() - row_w) * 0.5).max(0.0));
-                                if shuffle_icon_button(ui, self.settings.shuffle, 30.0)
-                                    .on_hover_text("Shuffle (Ctrl+S)")
-                                    .clicked()
-                                {
-                                    self.player.toggle_shuffle(&mut self.settings);
-                                }
-                                if transport_icon_button(ui, false, 30.0).on_hover_text("Previous").clicked() {
-                                    self.player.prev(&self.settings);
-                                }
-                                if play_pause_icon_button(ui, playing, buffering, 36.0)
-                                    .on_hover_text(if buffering {
-                                        "Buffering stream…"
-                                    } else if playing {
-                                        "Pause (Space)"
-                                    } else {
-                                        "Play (Space)"
-                                    })
-                                    .clicked()
-                                {
-                                    self.player.toggle(&self.settings);
-                                }
-                                if transport_icon_button(ui, true, 30.0).on_hover_text("Next").clicked() {
-                                    self.player.next(&self.settings);
-                                }
-                                if repeat_icon_button(ui, &self.settings.repeat, 30.0)
-                                    .on_hover_text("Repeat (Ctrl+R)")
-                                    .clicked()
-                                {
-                                    self.player.cycle_repeat(&mut self.settings);
-                                }
-                            });
+                            let row_h = 44.0_f32;
+                            // 30 + 8 + 30 + 8 + 44 + 8 + 30 + 8 + 30 = 196.0
+                            let row_w = 196.0_f32;
+                            ui.allocate_ui_with_layout(
+                                vec2(ui.available_width(), row_h),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    ui.add_space(((ui.available_width() - row_w) * 0.5).max(0.0));
+                                    if shuffle_icon_button(ui, self.settings.shuffle, 30.0)
+                                        .on_hover_text("Shuffle (Ctrl+S)")
+                                        .clicked()
+                                    {
+                                        self.player.toggle_shuffle(&mut self.settings);
+                                    }
+                                    if transport_icon_button(ui, false, 30.0).on_hover_text("Previous").clicked() {
+                                        self.player.prev(&self.settings);
+                                    }
+                                    if play_pause_icon_button(ui, playing, buffering, 36.0)
+                                        .on_hover_text(if buffering {
+                                            "Buffering stream…"
+                                        } else if playing {
+                                            "Pause (Space)"
+                                        } else {
+                                            "Play (Space)"
+                                        })
+                                        .clicked()
+                                    {
+                                        self.player.toggle(&self.settings);
+                                    }
+                                    if transport_icon_button(ui, true, 30.0).on_hover_text("Next").clicked() {
+                                        self.player.next(&self.settings);
+                                    }
+                                    if repeat_icon_button(ui, &self.settings.repeat, 30.0)
+                                        .on_hover_text("Repeat (Ctrl+R)")
+                                        .clicked()
+                                    {
+                                        self.player.cycle_repeat(&mut self.settings);
+                                    }
+                                },
+                            );
 
                             ui.horizontal(|ui| {
                                 let max_d = (dur as f32).max(1.0);
@@ -2662,16 +2676,20 @@ impl BeatsApp {
         ui.add_space(10.0);
         if let Some(col) = self.stream_collection.clone() {
             card_frame().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(&col.name).size(16.0).strong().color(ACCENT_WHITE));
-                        ui.label(
-                            RichText::new(format!("{} tracks · {}", col.tracks.len(), col.origin))
-                                .small()
-                                .color(TEXT_SECONDARY),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.vertical(|ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&col.name).size(16.0).strong().color(ACCENT_WHITE),
+                        )
+                        .truncate(),
+                    );
+                    ui.label(
+                        RichText::new(format!("{} tracks · {}", col.tracks.len(), col.origin))
+                            .small()
+                            .color(TEXT_SECONDARY),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
                         if pill_button(ui, "Save as Playlist", true).clicked() {
                             if let Ok(pid) = self.lib.create_playlist(
                                 &col.name,
@@ -3845,13 +3863,20 @@ impl eframe::App for BeatsApp {
 
         if let Some((ref msg, until)) = self.toast {
             if Instant::now() < until {
-                let is_err = msg.starts_with("Download failed") || msg.starts_with("Playback error");
+                let is_offline = msg == OFFLINE_MSG;
+                let is_err = is_offline
+                    || msg.starts_with("Download failed")
+                    || msg.starts_with("Playback error")
+                    || msg.starts_with("Sync failed")
+                    || msg.contains("failed:");
                 let is_done = msg.starts_with("Downloaded");
                 let border_col = if is_err { ACCENT_RED } else { ACCENT_GREEN };
                 let y_off = if active_dl > 0 { -148.0 } else { -108.0 };
+                let max_toast_w = (ctx.screen_rect().width() - 48.0).clamp(220.0, 480.0);
                 egui::Area::new(egui::Id::new("beats_toast"))
                     .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-18.0, y_off))
                     .show(ctx, |ui| {
+                        ui.set_max_width(max_toast_w);
                         egui::Frame::none()
                             .fill(BG_BLACK)
                             .stroke(Stroke::new(1.0_f32, border_col))
@@ -3859,12 +3884,19 @@ impl eframe::App for BeatsApp {
                             .inner_margin(egui::Margin::symmetric(14.0, 8.0))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    if is_err {
+                                    if is_offline {
+                                        paint_offline_icon(ui, 16.0, ACCENT_RED);
+                                    } else if is_err {
                                         paint_status_dot(ui, 3.8, ACCENT_RED);
                                     } else if is_done {
                                         paint_status_dot(ui, 3.5, ACCENT_GREEN);
                                     }
-                                    ui.label(RichText::new(msg).small().strong().color(ACCENT_WHITE));
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(msg).small().strong().color(ACCENT_WHITE),
+                                        )
+                                        .wrap(),
+                                    );
                                 });
                             });
                     });

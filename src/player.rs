@@ -393,7 +393,13 @@ impl Player {
                     self.counted_play = false;
                     self.sync_next_hint(s);
                 }
-                EngineEvent::TrackEnded(_) => {
+                EngineEvent::TrackEnded(finished_src) => {
+                    // Ignore stale TrackEnded events from an already-superseded track
+                    if self.current.as_ref().map(|t| t.id) != Some(finished_src.track_id)
+                        && self.index != Some(finished_src.queue_index)
+                    {
+                        continue;
+                    }
                     if self.sleep_mode == SleepMode::EndOfTrack {
                         self.sleep_mode = SleepMode::Off;
                         self.engine.stop();
