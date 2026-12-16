@@ -1,9 +1,9 @@
-# Beats — Engineering Architecture & Developer Reference (`v1.4.5`)
+# Beats — Engineering Architecture & Developer Reference (`v1.5.0`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 26 source files · 14,479 LOC · **Stable Release:** `v1.4.5`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 26 source files · 14,479 LOC · **Stable Release:** `v1.5.0`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
-This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.4.5`.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.0`.
 
 ---
 
@@ -28,7 +28,7 @@ This document is the canonical engineering blueprint for **Beats**. It documents
 
 Beats is engineered around four strict invariants that separate it from Electron/Chromium desktop players:
 
-| Engineering Pillar | Concrete Target / Implementation in `v1.4.5` |
+| Engineering Pillar | Concrete Target / Implementation in `v1.5.0` |
 | :--- | :--- |
 | **Ultra-Low Memory Footprint** | **15–20 MB idle RAM** / **55–60 MB active RAM**, **~20 MB** stripped LTO binary (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`). |
 | **Glitch-Free Real-Time Audio** | Wait-free, lock-free **SPSC ring buffer** (`SpscAudioRing`, 262,144 stereo frames = 2.0 MB fixed allocation), elevated OS thread priorities, and Windows 11 EcoQoS (`ProcessPowerThrottling`) opt-out so minimized playback never stutters. |
@@ -57,7 +57,7 @@ Beats/
 │   ├── styles.css                 # Pure black #000000 / #121212 tonal design system stylesheet
 │   ├── app.js                     # Stage switcher, ambient glow, codec filters, lightbox, GitHub API hydration
 │   ├── beats.png                  # Favicon & navbar logo
-│   └── screenshots/               # 8 canonical v1.4.5 screenshots (home, songs, home-queue, now-playing, fullscreen, equalizer, audio-settings, shortcuts)
+│   └── screenshots/               # 8 canonical v1.5.0 screenshots (home, songs, home-queue, now-playing, fullscreen, equalizer, audio-settings, shortcuts)
 └── src/                           # 26 Rust source files · 14,479 lines of code
     ├── main.rs               (52) # Single-instance bootstrap, Win32 init, eframe launch
     ├── config.rs            (236) # Persistent JSON settings (%APPDATA%\Beats\config.json)
@@ -230,7 +230,7 @@ Computed dynamically via indexed SQL queries in `src/library/db.rs`:
 3. **Recently Added** (`ORDER BY date_added DESC LIMIT 100`)
 4. **Favorites** (`is_favorite = 1 ORDER BY artist, title`)
 5. **Never Played** (`play_count = 0 ORDER BY date_added DESC`)
-6. **Discovery Mix** (Randomly sampled unplayed/low-play tracks; in `v1.4.5`, clicking Discovery Mix automatically starts playing randomized tracks from the list)
+6. **Discovery Mix** (Randomly sampled unplayed/low-play tracks; in `v1.5.0`, clicking Discovery Mix automatically starts playing randomized tracks from the list)
 7. **Lossless** (`is_lossless = 1` — FLAC, ALAC, WAV, AIFF, APE, WavPack, DSF)
 8. **Hi-Res** (`is_hires = 1` — Lossless AND `bit_depth >= 24` OR `sample_rate > 48000`)
 
@@ -254,7 +254,7 @@ Computed dynamically via indexed SQL queries in `src/library/db.rs`:
 - **Pure Black Canvas:** `#000000` outer background with `#121212` floating rounded panels (`10 px` radius) and subtle `1 px` hairline borders (`#242424`).
 - **Accent Palette:** Signature Beats Green (`#1ED760`) for active playback indicators, active sidebar state, and reactive bars; high-contrast `#FFFFFF` pills for primary actions.
 - **Dynamic Ambient Cover-Art Glow:** `ui/art.rs` extracts the dominant saturated color from the active track's album art and interpolates it smoothly across the top of the main content panel.
-- **Chrome Layout (`v1.4.5`):** Top-left app logo removed; Back (`<`) and Forward (`>`) navigation buttons sit flush at the absolute top-left corner, followed by centered Home button + Global Search pill (`Ctrl+K`), and top-right Queue toggle + custom Win32 Minimize / Maximize / Close buttons.
+- **Chrome Layout (`v1.5.0`):** Top-left app logo removed; Back (`<`) and Forward (`>`) navigation buttons sit flush at the absolute top-left corner, followed by centered Home button + Global Search pill (`Ctrl+K`), and top-right Queue toggle + custom Win32 Minimize / Maximize / Close buttons.
 - **Global Search Exit (`v1.4.4+`):** Typing in Global Search immediately switches to live results without clicking the magnifying glass; clicking the `×` clear button clears the query and returns the user to their **last opened non-Search tab/page**.
 
 ### 7.2 Icon Architecture (Sprite Sheet vs. Procedural Vectors)
@@ -273,7 +273,7 @@ Beats intentionally splits icons into two systems for sharpness and minimal bina
   - **Paused & Visible:** Drops to **2.5 fps** (`400 ms` interval).
   - **Minimized / Hidden to Tray:** Drops to **2 fps** (`500 ms` interval) to keep CPU near 0% while still servicing background timers and platform events.
 
-### 7.4 Reliable Session Persistence (`v1.4.5`)
+### 7.4 Reliable Session Persistence (`v1.5.0`)
 To ensure Beats resumes the exact last-played track after Windows shutdown, reboot, or sleep:
 1. **Immediate Save on Track Change:** Whenever a new track starts, `config.last_track_id` and `config.last_position` are flushed immediately to `%APPDATA%\Beats\config.json`.
 2. **Frame-1 Overwrite Guard (`last_saved_track_id`):** Prevents the very first UI frame after launch (before the decoder reports position) from overwriting `last_position` with `0.0`.

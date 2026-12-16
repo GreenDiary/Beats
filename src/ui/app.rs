@@ -1740,70 +1740,152 @@ impl BeatsApp {
     }
 
     fn show_track_table(&mut self, ui: &mut Ui, ctx: &Context, title: &str, subtitle: &str, tracks: &[Track], playlist_id: Option<i64>) {
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                paint_nothing_text(ui, title, 18.0, ACCENT_WHITE);
-                ui.label(RichText::new(subtitle).small().color(TEXT_SECONDARY));
+        enum HeaderBtnAction {
+            PlayAll,
+            Shuffle,
+            EditTags,
+            Sync(i64, String),
+            DownloadAll,
+            Delete(i64),
+        }
+
+        let has_tracks = !tracks.is_empty();
+        let show_edit_tags = has_tracks
+            && !matches!(self.page, Page::Songs | Page::Search)
+            && tracks.iter().any(|t| t.source == "local");
+        let pl_info = playlist_id
+            .and_then(|pid| self.playlists_cache.iter().find(|p| p.id == pid).cloned());
+        let pl_link = pl_info.as_ref().and_then(|p| p.link.clone());
+        let show_download_all = pl_info.is_some() && tracks.iter().any(|t| t.source != "local");
+
+        // Measure title + buttons width so narrow center panes (Sidebar + Queue open) stack
+        // the action pills cleanly underneath instead of colliding with the title.
+        let mut est_buttons_w = 0.0_f32;
+        if has_tracks {
+            est_buttons_w += 90.0 + 90.0; // Play All + Shuffle
+            if show_edit_tags {
+                est_buttons_w += 98.0;
+            }
+        }
+        if pl_info.is_some() {
+            if pl_link.is_some() {
+                est_buttons_w += 84.0;
+            }
+            if show_download_all {
+                est_buttons_w += 124.0;
+            }
+            est_buttons_w += 88.0; // Delete
+        }
+        let title_w = ui.fonts(|f| {
+            f.layout_no_wrap(title.to_owned(), egui::FontId::proportional(19.0), ACCENT_WHITE)
+                .size()
+                .x
+        });
+        let fits_inline = ui.available_width() >= title_w + est_buttons_w + 32.0;
+
+        let shuffle_on = self.settings.shuffle;
+        let mut header_action: Option<HeaderBtnAction> = None;
+
+        let render_buttons = |ui: &mut Ui, action: &mut Option<HeaderBtnAction>| {
+            if has_tracks {
+                if header_action_button(ui, "Play All", false, false).clicked() {
+                    *action = Some(HeaderBtnAction::PlayAll);
+                }
+                if header_action_button(ui, "Shuffle", shuffle_on, false).clicked() {
+                    *action = Some(HeaderBtnAction::Shuffle);
+                }
+                if show_edit_tags && header_action_button(ui, "Edit Tags", false, false).clicked() {
+                    *action = Some(HeaderBtnAction::EditTags);
+                }
+            }
+            if let Some(ref pl) = pl_info {
+                if let Some(ref link) = pl_link {
+                    if header_action_button(ui, "Sync", false, false).clicked() {
+                        *action = Some(HeaderBtnAction::Sync(pl.id, link.clone()));
+                    }
+                }
+                if show_download_all && header_action_button(ui, "Download All", false, false).clicked() {
+                    *action = Some(HeaderBtnAction::DownloadAll);
+                }
+                if header_action_button(ui, "Delete", false, true).clicked() {
+                    *action = Some(HeaderBtnAction::Delete(pl.id));
+                }
+            }
+        };
+
+        if fits_inline {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    paint_nothing_text(ui, title, 18.0, ACCENT_WHITE);
+                    ui.label(RichText::new(subtitle).small().color(TEXT_SECONDARY));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    render_buttons(ui, &mut header_action);
+                });
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if !tracks.is_empty() {
-                    if header_action_button(ui, "Play All", false, false).clicked() {
+        } else {
+            ui.vertical(|ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(title).size(18.0).strong().color(ACCENT_WHITE))
+                        .truncate(),
+                );
+                ui.label(RichText::new(subtitle).small().color(TEXT_SECONDARY));
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    render_buttons(ui, &mut header_action);
+                });
+            });
+        }
+
+        if let Some(act) = header_action {
+            match act {
+                HeaderBtnAction::PlayAll => {
+                    let ids: Vec<i64> = tracks.iter().map(|t| t.id).collect();
+                    self.player.play_tracks(ids, 0, &self.settings);
+                }
+                HeaderBtnAction::Shuffle => {
+                    self.settings.shuffle = !self.settings.shuffle;
+                    self.settings.save();
+                    if self.settings.shuffle {
                         let ids: Vec<i64> = tracks.iter().map(|t| t.id).collect();
                         self.player.play_tracks(ids, 0, &self.settings);
                     }
-                    if header_action_button(ui, "Shuffle", self.settings.shuffle, false).clicked() {
-                        self.settings.shuffle = !self.settings.shuffle;
-                        self.settings.save();
-                        if self.settings.shuffle {
-                            let ids: Vec<i64> = tracks.iter().map(|t| t.id).collect();
-                            self.player.play_tracks(ids, 0, &self.settings);
-                        }
-                    }
-                    if !matches!(self.page, Page::Songs | Page::Search)
-                        && tracks.iter().any(|t| t.source == "local")
-                        && header_action_button(ui, "Edit Tags", false, false).clicked()
-                    {
-                        let q = self.track_filter.trim().to_ascii_lowercase();
-                        let batch: Vec<Track> = tracks
-                            .iter()
-                            .filter(|t| {
-                                t.source == "local"
-                                    && (q.is_empty()
-                                        || t.title.to_ascii_lowercase().contains(&q)
-                                        || t.artist.to_ascii_lowercase().contains(&q)
-                                        || t.album.to_ascii_lowercase().contains(&q))
-                            })
-                            .cloned()
-                            .collect();
-                        self.open_tag_editor(batch, ctx);
-                    }
                 }
-                if let Some(pid) = playlist_id {
-                    if let Some(pl) = self.playlists_cache.iter().find(|p| p.id == pid).cloned() {
-                        if let Some(link) = pl.link.clone() {
-                            if header_action_button(ui, "Sync", false, false).clicked() {
-                                let tx = self.bg_tx.clone();
-                                let s = self.settings.clone();
-                                self.toast("Syncing remote playlist…");
-                                thread::spawn(move || {
-                                    let _ = tx.send(BgResult::PlaylistSynced(pid, fetch_link(&link, &s)));
-                                });
-                            }
-                        }
-                        if tracks.iter().any(|t| t.source != "local") && header_action_button(ui, "Download All", false, false).clicked() {
-                            self.downloader.enqueue_many(tracks, &self.settings);
-                            self.toast("Queued playlist for offline download");
-                        }
-                        if header_action_button(ui, "Delete", false, true).clicked() {
-                            self.lib.delete_playlist(pid);
-                            self.refresh_caches();
-                            self.navigate(Page::Home);
-                            return;
-                        }
-                    }
+                HeaderBtnAction::EditTags => {
+                    let q = self.track_filter.trim().to_ascii_lowercase();
+                    let batch: Vec<Track> = tracks
+                        .iter()
+                        .filter(|t| {
+                            t.source == "local"
+                                && (q.is_empty()
+                                    || t.title.to_ascii_lowercase().contains(&q)
+                                    || t.artist.to_ascii_lowercase().contains(&q)
+                                    || t.album.to_ascii_lowercase().contains(&q))
+                        })
+                        .cloned()
+                        .collect();
+                    self.open_tag_editor(batch, ctx);
                 }
-            });
-        });
+                HeaderBtnAction::Sync(pid, link) => {
+                    let tx = self.bg_tx.clone();
+                    let s = self.settings.clone();
+                    self.toast("Syncing remote playlist…");
+                    thread::spawn(move || {
+                        let _ = tx.send(BgResult::PlaylistSynced(pid, fetch_link(&link, &s)));
+                    });
+                }
+                HeaderBtnAction::DownloadAll => {
+                    self.downloader.enqueue_many(tracks, &self.settings);
+                    self.toast("Queued playlist for offline download");
+                }
+                HeaderBtnAction::Delete(pid) => {
+                    self.lib.delete_playlist(pid);
+                    self.refresh_caches();
+                    self.navigate(Page::Home);
+                    return;
+                }
+            }
+        }
 
         ui.add_space(10.0);
         ui.horizontal(|ui| {
@@ -2603,11 +2685,22 @@ impl BeatsApp {
 
         let results = self.stream_results.clone();
         ScrollArea::vertical().show(ui, |ui| {
-            for item in &results {
+            for (idx, item) in results.iter().enumerate() {
                 ui.horizontal(|ui| {
                     if chip_button(ui, "▶", false).clicked() {
-                        let ids = self.upsert_stream_items(std::slice::from_ref(item));
-                        self.player.play_tracks(ids, 0, &self.settings);
+                        let mut ids = Vec::with_capacity(results.len());
+                        let mut start_idx = 0usize;
+                        for (j, r) in results.iter().enumerate() {
+                            if let Some(&id) = self.upsert_stream_items(std::slice::from_ref(r)).first() {
+                                if j == idx {
+                                    start_idx = ids.len();
+                                }
+                                ids.push(id);
+                            }
+                        }
+                        if !ids.is_empty() {
+                            self.player.play_tracks(ids, start_idx, &self.settings);
+                        }
                     }
                     if download_icon_button(ui, 24.0).on_hover_text("Download offline").clicked() {
                         let ids = self.upsert_stream_items(std::slice::from_ref(item));

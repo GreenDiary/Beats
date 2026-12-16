@@ -234,7 +234,7 @@ pub fn header_action_button(ui: &mut Ui, label: &str, active: bool, destructive:
     let h = 30.0_f32;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     let (fill, fg) = if resp.hovered() && destructive {
-        (Color32::from_rgba_unmultiplied(235, 68, 78, 44), ACCENT_RED)
+        (ACCENT_RED, ACCENT_WHITE)
     } else if resp.hovered() {
         (
             Color32::from_rgba_unmultiplied(255, 255, 255, 38),
