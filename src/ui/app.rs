@@ -1666,53 +1666,67 @@ impl BeatsApp {
                         for i in range {
                             let t = &tracks[i];
                             let is_cur = cur_idx == Some(i) || (cur_idx.is_none() && cur_id == Some(t.id));
-                            let bg = if is_cur {
+                            let row_w = ui.available_width();
+                            let (row_rect, row_resp) = ui.allocate_exact_size(vec2(row_w, 48.0), Sense::click());
+                            let hovered = ui.rect_contains_pointer(row_rect);
+                            let bg = if hovered {
+                                SURFACE_HOVER
+                            } else if is_cur {
                                 SURFACE_ACTIVE
                             } else {
                                 Color32::TRANSPARENT
                             };
-                            let row_resp = egui::Frame::none()
-                                .fill(bg)
-                                .stroke(Stroke::NONE)
-                                .rounding(Rounding::same(8.0))
-                                .inner_margin(egui::Margin::symmetric(8.0, 5.0))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let tex = self.art.get(t, &self.settings.folder_art_names);
-                                        if paint_cover_thumb(ui, 36.0, tex, 7.0).clicked() {
-                                            play_i = Some(i);
-                                        }
-                                        if is_cur {
-                                            paint_playing_bars(ui, 3.5, self.playing_bars);
-                                        }
-                                        let max_text_w = (ui.available_width() - 30.0).max(80.0);
-                                        ui.vertical(|ui| {
-                                            ui.set_max_width(max_text_w);
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(&t.title)
-                                                        .color(if is_cur { ACCENT_GREEN } else { TEXT_PRIMARY })
-                                                        .strong(),
-                                                )
-                                                .truncate(),
-                                            );
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(&t.artist).small().color(TEXT_SECONDARY),
-                                                )
-                                                .truncate(),
-                                            );
-                                        });
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if close_button(ui, 18.0).clicked() {
-                                                rem_i = Some(i);
-                                            }
-                                        });
+                            if bg != Color32::TRANSPARENT {
+                                ui.painter().rect_filled(row_rect, Rounding::same(8.0), bg);
+                            }
+                            let inner_rect = row_rect.shrink2(vec2(8.0, 5.0));
+                            let mut close_clicked = false;
+                            ui.allocate_new_ui(
+                                egui::UiBuilder::new()
+                                    .max_rect(inner_rect)
+                                    .layout(Layout::left_to_right(Align::Center)),
+                                |ui| {
+                                    let tex = self.art.get(t, &self.settings.folder_art_names);
+                                    if paint_cover_thumb(ui, 36.0, tex, 7.0).clicked() {
+                                        play_i = Some(i);
+                                    }
+                                    if is_cur {
+                                        paint_playing_bars(ui, 3.5, self.playing_bars);
+                                    }
+                                    let max_text_w = (ui.available_width() - 26.0).max(80.0);
+                                    ui.vertical(|ui| {
+                                        ui.set_max_width(max_text_w);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&t.title)
+                                                    .color(if is_cur { ACCENT_GREEN } else { TEXT_PRIMARY })
+                                                    .strong(),
+                                            )
+                                            .truncate(),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&t.artist).small().color(TEXT_SECONDARY),
+                                            )
+                                            .truncate(),
+                                        );
                                     });
-                                })
-                                .response
-                                .interact(Sense::click());
-                            if row_resp.clicked() && rem_i != Some(i) {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if hovered {
+                                            if close_button(ui, 18.0)
+                                                .on_hover_text("Remove from queue")
+                                                .clicked()
+                                            {
+                                                rem_i = Some(i);
+                                                close_clicked = true;
+                                            }
+                                        } else {
+                                            ui.allocate_space(vec2(18.0, 18.0));
+                                        }
+                                    });
+                                },
+                            );
+                            if row_resp.clicked() && !close_clicked {
                                 play_i = Some(i);
                             }
                             row_resp.context_menu(|ui| {

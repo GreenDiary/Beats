@@ -1,9 +1,9 @@
-# Beats — Engineering Architecture & Developer Reference (`v1.5.0`)
+# Beats — Engineering Architecture & Developer Reference (`v1.5.1`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 26 source files · 14,479 LOC · **Stable Release:** `v1.5.0`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 26 source files · 18,299 LOC · **Stable Release:** `v1.5.1`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
-This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.0`.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.1`.
 
 ---
 
@@ -28,7 +28,7 @@ This document is the canonical engineering blueprint for **Beats**. It documents
 
 Beats is engineered around four strict invariants that separate it from Electron/Chromium desktop players:
 
-| Engineering Pillar | Concrete Target / Implementation in `v1.5.0` |
+| Engineering Pillar | Concrete Target / Implementation in `v1.5.1` |
 | :--- | :--- |
 | **Ultra-Low Memory Footprint** | **15–20 MB idle RAM** / **55–60 MB active RAM**, **~20 MB** stripped LTO binary (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`). |
 | **Glitch-Free Real-Time Audio** | Wait-free, lock-free **SPSC ring buffer** (`SpscAudioRing`, 262,144 stereo frames = 2.0 MB fixed allocation), elevated OS thread priorities, and Windows 11 EcoQoS (`ProcessPowerThrottling`) opt-out so minimized playback never stutters. |
@@ -57,8 +57,8 @@ Beats/
 │   ├── styles.css                 # Pure black #000000 / #121212 tonal design system stylesheet
 │   ├── app.js                     # Stage switcher, ambient glow, codec filters, lightbox, GitHub API hydration
 │   ├── beats.png                  # Favicon & navbar logo
-│   └── screenshots/               # 8 canonical v1.5.0 screenshots (home, songs, home-queue, now-playing, fullscreen, equalizer, audio-settings, shortcuts)
-└── src/                           # 26 Rust source files · 14,479 lines of code
+│   └── screenshots/               # 8 canonical v1.5.1 screenshots (home, songs, home-queue, now-playing, fullscreen, equalizer, audio-settings, shortcuts)
+└── src/                           # 26 Rust source files · 18,299 lines of code
     ├── main.rs               (52) # Single-instance bootstrap, Win32 init, eframe launch
     ├── config.rs            (236) # Persistent JSON settings (%APPDATA%\Beats\config.json)
     ├── player.rs            (516) # Playback controller, queue, shuffle/repeat, sleep timer, session restore
@@ -230,7 +230,7 @@ Computed dynamically via indexed SQL queries in `src/library/db.rs`:
 3. **Recently Added** (`ORDER BY date_added DESC LIMIT 100`)
 4. **Favorites** (`is_favorite = 1 ORDER BY artist, title`)
 5. **Never Played** (`play_count = 0 ORDER BY date_added DESC`)
-6. **Discovery Mix** (Randomly sampled unplayed/low-play tracks; in `v1.5.0`, clicking Discovery Mix automatically starts playing randomized tracks from the list)
+6. **Discovery Mix** (Randomly sampled unplayed/low-play tracks; in `v1.5.1`, clicking Discovery Mix automatically starts playing randomized tracks from the list)
 7. **Lossless** (`is_lossless = 1` — FLAC, ALAC, WAV, AIFF, APE, WavPack, DSF)
 8. **Hi-Res** (`is_hires = 1` — Lossless AND `bit_depth >= 24` OR `sample_rate > 48000`)
 
@@ -254,7 +254,7 @@ Computed dynamically via indexed SQL queries in `src/library/db.rs`:
 - **Pure Black Canvas:** `#000000` outer background with `#121212` floating rounded panels (`10 px` radius) and subtle `1 px` hairline borders (`#242424`).
 - **Accent Palette:** Signature Beats Green (`#1ED760`) for active playback indicators, active sidebar state, and reactive bars; high-contrast `#FFFFFF` pills for primary actions.
 - **Dynamic Ambient Cover-Art Glow:** `ui/art.rs` extracts the dominant saturated color from the active track's album art and interpolates it smoothly across the top of the main content panel.
-- **Chrome Layout (`v1.5.0`):** Top-left app logo removed; Back (`<`) and Forward (`>`) navigation buttons sit flush at the absolute top-left corner, followed by centered Home button + Global Search pill (`Ctrl+K`), and top-right Queue toggle + custom Win32 Minimize / Maximize / Close buttons.
+- **Chrome Layout (`v1.5.1`):** Top-left app logo removed; Back (`<`) and Forward (`>`) navigation buttons sit flush at the absolute top-left corner, followed by centered Home button + Global Search pill (`Ctrl+K`), and top-right Queue toggle + custom Win32 Minimize / Maximize / Close buttons.
 - **Global Search Exit (`v1.4.4+`):** Typing in Global Search immediately switches to live results without clicking the magnifying glass; clicking the `×` clear button clears the query and returns the user to their **last opened non-Search tab/page**.
 
 ### 7.2 Icon Architecture (Sprite Sheet vs. Procedural Vectors)
@@ -273,7 +273,7 @@ Beats intentionally splits icons into two systems for sharpness and minimal bina
   - **Paused & Visible:** Drops to **2.5 fps** (`400 ms` interval).
   - **Minimized / Hidden to Tray:** Drops to **2 fps** (`500 ms` interval) to keep CPU near 0% while still servicing background timers and platform events.
 
-### 7.4 Reliable Session Persistence (`v1.5.0`)
+### 7.4 Reliable Session Persistence (`v1.5.1`)
 To ensure Beats resumes the exact last-played track after Windows shutdown, reboot, or sleep:
 1. **Immediate Save on Track Change:** Whenever a new track starts, `config.last_track_id` and `config.last_position` are flushed immediately to `%APPDATA%\Beats\config.json`.
 2. **Frame-1 Overwrite Guard (`last_saved_track_id`):** Prevents the very first UI frame after launch (before the decoder reports position) from overwriting `last_position` with `0.0`.
@@ -405,3 +405,28 @@ Every item below was encountered and solved during Beats development. Future mai
 1. **Modularize `src/ui/app.rs` (3,442 LOC):** Extract individual page renderers (`home.rs`, `songs.rs`, `now_playing.rs`, `settings.rs`, `queue.rs`, `streaming.rs`) into `src/ui/pages/` while keeping `BeatsApp` as a slim state coordinator.
 2. **Unit & Integration Test Expansion:** Add headless unit tests for `SpscAudioRing` wraparound/flush invariants, `DspChain` biquad stability, ITU-R BS.775 downmix gain, and SQLite Smart List queries.
 3. **Optional Hardware Media Key / ASIO Exploration:** Keep WASAPI Exclusive as the primary bit-perfect path; evaluate optional ASIO output only behind a Cargo feature flag so the default binary remains MIT-clean and dependency-light.
+
+---
+
+## 13. `v1.5.0` – `v1.5.1` Architectural & Feature Additions
+
+### 13.1 Non-Blocking Streaming Pipeline & Buffering Ring (`engine.rs`, `streaming.rs`, `player.rs`, `style.rs`, `app.rs`)
+- **Cancellable Process-Tree Stream Resolution**: Stream loads run off the UI thread with an `AtomicBool` cancel flag, 30 s per-attempt timeout budget, and Windows process-tree termination (`taskkill /PID <pid> /T /F`) so rapid track skipping never leaves orphan `yt-dlp.exe` or `ffmpeg.exe` processes.
+- **Direct Seek-During-Load Handoff**: Seek requests issued while a stream is resolving are queued and passed directly into decoder initialization so playback starts immediately at the requested timestamp.
+- **Animated `#1ED760` Buffering Ring**: A rotating green ring orbits the Play/Pause button while a stream resolves or buffers (`is_buffering()`).
+- **Full Search-Result Queueing**: Clicking Play on a YouTube Music search result upserts and queues the full returned results list starting at the clicked index, enabling Next/Previous, Shuffle, and seamless auto-advance.
+
+### 13.2 Stall-Protected Offline Downloader (`downloader.rs`, `scanner.rs`)
+- **Temp-Dir Isolation & PID-Aware Sweep**: Downloads stage in `%TEMP%\beats_dl_stage\<pid>_<job>` with `--print-to-file after_move:filepath`, atomic `.beats_part` move, and non-destructive ` (2)` deduplication. Startup sweep checks live PIDs via `OpenProcess`/`GetExitCodeProcess` (`windows-sys 0.59`) so concurrent instances are never disrupted.
+- **Inactivity Stall Timeout & Cancellation**: 90 s staging-folder growth timeout (30 min hard cap) with automatic fallback retry, `catch_unwind` + RAII worker-count guard, and a one-click `×` Cancel All button in the download toast.
+- **Cover Art & Tag Accuracy**: Trims YouTube `hqdefault` letterbox bars, center-crops to 1:1 RGB8 JPEG, and distinguishes `"Downloaded (no cover art)"` from `"Downloaded (tags incomplete)"`.
+
+### 13.3 Hardened Batch Tag Editor & 4 Entry Points (`tageditor.rs`, `tags.rs`, `db.rs`, `scanner.rs`, `app.rs`)
+- **4 Entry Points**: Track-table multi-select (`Click`, `Ctrl+Click`, `Shift+Click`, `Ctrl+A`, `Esc`, action bar, batch right-click), uniform collection header **Edit Tags** button, Album/Artist/Genre/Folder card right-click (and Folder chip), and `Ctrl+E`.
+- **Atomic Writes & Safe Rename**: `write_tags` follows symlinks, copies to sibling `.beats_tag_tmp_<pid>_<seq>`, writes via Lofty, and atomically replaces via `fs::rename`. `update_track_path` runs inside a single SQLite transaction while the filesystem scanner is paused (retaining `fs_dirty` so changes flush cleanly on unpause).
+- **Per-Field Dirty Tracking & Grouped Auto-Number**: `<mixed>` hints preserve untouched fields while cleared dirty fields erase tags; Auto-Number groups by `(parent_dir, albumartist, album, disc)` with natural filename sorting, DB-backed full album totals, optional "continue after highest track #", and live preview before confirm.
+- **Non-Blocking Workers & Compact Viewport**: All batch operations run on background threads with `catch_unwind`, per-track cancellation, `> 200`-track confirmation, and in-place **Retry Failed** inside a `680 × 520` viewport matching Online Lyrics Search.
+
+### 13.4 UI Polish & 1:1 Square Cover Art (`art.rs`, `style.rs`, `app.rs`)
+- **1:1 Square Cover Art (`art.rs`)**: `crop_to_square` trims dark letterbox/pillarbox bars on non-square YouTube/Spotify thumbnails (16:9, 9:16, 4:3) and center-crops them to exact 1:1 squares for Homepage playlist cards, Queue, Now Playing, grids, and Windows SMTC while passing already-square album covers through untouched.
+- **Responsive Collection Headers & Hover UX**: `show_track_table` dynamically wraps header action pills onto a clean second row when Sidebar + Queue narrow the center pane; `Delete` highlights with a solid `ACCENT_RED` pill and crisp white text on hover; Queue drawer rows highlight on hover and reveal a click-safe `×` remove button only while hovered.

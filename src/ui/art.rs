@@ -254,10 +254,78 @@ fn decode_job_thumb(job: &ArtJob) -> Option<(ColorImage, Color32)> {
     Some((img, ambient))
 }
 
+/// Trim dark letterbox/pillarbox bars on non-square images (e.g. YouTube hqdefault 4:3/16:9/9:16)
+/// and center-crop to a clean 1:1 square. Already-square album covers pass through untouched.
+fn crop_to_square(img: image::DynamicImage) -> image::DynamicImage {
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 || w == h {
+        return img;
+    }
+    let rgb = img.to_rgb8();
+    let is_dark_row = |y: u32| -> bool {
+        let step = (w / 32).max(1);
+        let mut x = 0;
+        while x < w {
+            let p = rgb.get_pixel(x, y).0;
+            if p[0] > 18 || p[1] > 18 || p[2] > 18 {
+                return false;
+            }
+            x += step;
+        }
+        true
+    };
+    let is_dark_col = |x: u32, y0: u32, y1: u32| -> bool {
+        let span = y1.saturating_sub(y0);
+        let step = (span / 32).max(1);
+        let mut y = y0;
+        while y < y1 {
+            let p = rgb.get_pixel(x, y).0;
+            if p[0] > 18 || p[1] > 18 || p[2] > 18 {
+                return false;
+            }
+            y += step;
+        }
+        true
+    };
+    let max_trim_y = h / 4;
+    let mut top = 0u32;
+    while top < max_trim_y && top + 16 < h && is_dark_row(top) {
+        top += 1;
+    }
+    let mut bottom = h;
+    while h - bottom < max_trim_y && bottom > top + 16 && is_dark_row(bottom - 1) {
+        bottom -= 1;
+    }
+    let max_trim_x = w / 4;
+    let mut left = 0u32;
+    while left < max_trim_x && left + 16 < w && is_dark_col(left, top, bottom) {
+        left += 1;
+    }
+    let mut right = w;
+    while w - right < max_trim_x && right > left + 16 && is_dark_col(right - 1, top, bottom) {
+        right -= 1;
+    }
+
+    let cw = right.saturating_sub(left);
+    let ch = bottom.saturating_sub(top);
+    let trimmed = if cw >= 32 && ch >= 32 && (left > 0 || top > 0 || right < w || bottom < h) {
+        img.crop_imm(left, top, cw, ch)
+    } else {
+        img
+    };
+    let (tw, th) = (trimmed.width(), trimmed.height());
+    let side = tw.min(th);
+    if tw != th && side > 0 {
+        trimmed.crop_imm((tw - side) / 2, (th - side) / 2, side, side)
+    } else {
+        trimmed
+    }
+}
+
 pub fn decode_square_thumb(raw: &[u8], max_dim: u32) -> Option<ColorImage> {
-    let img = image::load_from_memory(raw).ok()?;
+    let img = crop_to_square(image::load_from_memory(raw).ok()?);
     let resized = img
-        .resize(max_dim, max_dim, image::imageops::FilterType::Triangle)
+        .resize_exact(max_dim, max_dim, image::imageops::FilterType::Triangle)
         .to_rgba8();
     drop(img);
     let (w, h) = resized.dimensions();
@@ -283,9 +351,9 @@ pub fn export_smtc_cover(track: &Track, folder_art_names: &str) -> Option<String
                 .map(|b| b.to_vec())
         })
     }?;
-    let img = image::load_from_memory(&bytes).ok()?;
+    let img = crop_to_square(image::load_from_memory(&bytes).ok()?);
     let resized = img
-        .resize(300, 300, image::imageops::FilterType::Triangle)
+        .resize_exact(300, 300, image::imageops::FilterType::Triangle)
         .to_rgb8();
     let tmp_dir = std::env::temp_dir();
     let out_name = format!("beats_smtc_{}.jpg", track.id);
