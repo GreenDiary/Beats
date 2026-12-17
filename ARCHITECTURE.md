@@ -1,6 +1,6 @@
-# Beats — Engineering Architecture & Developer Reference (`v1.5.4`)
+# Beats — Engineering Architecture & Developer Reference (`v1.5.5`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 26 source files · 18,970 LOC · **Stable Release:** `v1.5.4`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 26 source files · 19,248 LOC · **Stable Release:** `v1.5.5`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
 This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.3`.
@@ -58,7 +58,7 @@ Beats/
 │   ├── app.js                     # Stage switcher, ambient glow, codec filters, lightbox, GitHub API hydration
 │   ├── beats.png                  # Favicon & navbar logo
 │   └── screenshots/               # 8 canonical v1.5.3 screenshots (home, songs, home-queue, now-playing, fullscreen, equalizer, audio-settings, shortcuts)
-└── src/                           # 26 Rust source files · 18,970 lines of code
+└── src/                           # 26 Rust source files · 19,248 lines of code
     ├── main.rs               (52) # Single-instance bootstrap, Win32 init, eframe launch
     ├── config.rs            (236) # Persistent JSON settings (%APPDATA%\Beats\config.json)
     ├── player.rs            (516) # Playback controller, queue, shuffle/repeat, sleep timer, session restore
@@ -453,3 +453,10 @@ Every item below was encountered and solved during Beats development. Future mai
   - Transparent single-click reconnect when resuming a stream paused ≥ 60 s or whose idle CDN socket closed during pause; seeking a paused stream parks cleanly in `suspended_stream` instead of spawning an idle FFmpeg pipe.
   - Short-circuited `lrclib_fetch_result` on network errors (eliminating 4× serial hangs) with automatic lyrics retry after reconnecting; routed Tag Editor artwork/lyrics and About updater errors through `is_offline_error` + `paint_offline_icon`.
   - Stopped batch "Download All" offline failure cascades with a single `"Uh oh, you are offline"` notice, and separated real local file I/O errors from clean `UnexpectedEof` in `SymphoniaDecoder` so disconnected USB/NAS drives pause instead of skipping the queue.
+- **3-Tier 403-Proof Streaming Ladder (`src/audio/decoder.rs`, `src/audio/engine.rs`, `src/library/streaming.rs`, `src/player.rs`)**:
+  - Dedicated FFmpeg `-user_agent` flag (stripping conflicting `Accept-Encoding`/`Host`/`Connection` headers), SABR/DRM format filtering in `extract_playable_url`, and updated `tv,android_vr,web_safari` fallback clients across both streaming and offline downloads.
+  - Added `YtDlpPipeDecoder` (Tier 2): zero-disk RAM pipe (`yt-dlp --no-cache-dir --no-part -o -` → `ffmpeg -i pipe:0`) so `yt-dlp` handles YouTube SABR, PO tokens, TLS, and 403 retries natively whenever direct FFmpeg URLs return `403 Forbidden`, with immediate offline short-circuiting and full process-tree cleanup on stop/drop.
+
+### 13.8 v1.5.5 — 403-Proof Streaming Finalization & Dead-Code Optimization Pass
+- **Dead-Code Removal**: Removed superseded wrappers `resolve_stream_url` / `resolve_stream_url_cancellable` (`streaming.rs`), `load_lyrics` / `LyricsBatchRunner::is_running` (`lyrics.rs`), `filename_from_tags` (`tags.rs`), `Downloader::state` (`downloader.rs`), stale `#[allow(dead_code)]` on `Scanner::cancel`, and the unreachable streaming branch inside the local-only gapless/crossfade preloader (`engine.rs`).
+- **Decoder & Engine Deduplication**: Extracted shared `read_pcm_f32le_frames`, `spawn_stderr_drain`, and `last_stderr_line` helpers in `decoder.rs`, and unified `open_resolved` in `engine.rs`.

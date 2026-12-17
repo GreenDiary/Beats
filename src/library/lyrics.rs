@@ -342,10 +342,6 @@ pub fn load_lyrics_with_status(t: &Track, allow_online: bool) -> (Lyrics, bool) 
     (Lyrics::default(), false)
 }
 
-#[allow(dead_code)]
-pub fn load_lyrics(t: &Track, allow_online: bool) -> Lyrics {
-    load_lyrics_with_status(t, allow_online).0
-}
 
 #[derive(Debug, Clone)]
 pub enum BatchLyricsEvent {
@@ -379,11 +375,6 @@ impl LyricsBatchRunner {
             tx,
             rx,
         }
-    }
-
-    #[allow(dead_code)]
-    pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::Relaxed)
     }
 
     pub fn cancel(&self) {

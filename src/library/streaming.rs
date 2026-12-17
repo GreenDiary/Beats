@@ -467,14 +467,21 @@ fn collect_headers(primary: &Value, fallback: &Value) -> HashMap<String, String>
 /// Extract a direct playable audio URL + HTTP headers from yt-dlp JSON,
 /// handling top-level `url`, `requested_formats`, and `formats` arrays.
 pub fn extract_playable_url(entry: &Value) -> Option<(String, HashMap<String, String>)> {
-    if let Some(u) = entry["url"].as_str().filter(|s| !s.is_empty()) {
-        return Some((u.to_string(), collect_headers(entry, entry)));
+    let is_usable = |f: &Value| {
+        let proto = f["protocol"].as_str().unwrap_or("");
+        let has_drm = f["has_drm"].as_bool().unwrap_or(false);
+        !has_drm && proto != "sabr" && f["url"].as_str().is_some_and(|s| s.starts_with("http"))
+    };
+    if is_usable(entry) {
+        if let Some(u) = entry["url"].as_str() {
+            return Some((u.to_string(), collect_headers(entry, entry)));
+        }
     }
     if let Some(reqs) = entry["requested_formats"].as_array() {
         if let Some(fmt) = reqs
             .iter()
-            .find(|f| f["acodec"].as_str().unwrap_or("none") != "none" && f["url"].as_str().is_some_and(|s| !s.is_empty()))
-            .or_else(|| reqs.iter().find(|f| f["url"].as_str().is_some_and(|s| !s.is_empty())))
+            .find(|f| f["acodec"].as_str().unwrap_or("none") != "none" && is_usable(f))
+            .or_else(|| reqs.iter().find(|f| is_usable(f)))
         {
             if let Some(u) = fmt["url"].as_str() {
                 return Some((u.to_string(), collect_headers(fmt, entry)));
@@ -484,10 +491,7 @@ pub fn extract_playable_url(entry: &Value) -> Option<(String, HashMap<String, St
     if let Some(fmts) = entry["formats"].as_array() {
         let best_audio = fmts
             .iter()
-            .filter(|f| {
-                f["acodec"].as_str().unwrap_or("none") != "none"
-                    && f["url"].as_str().is_some_and(|s| s.starts_with("http"))
-            })
+            .filter(|f| f["acodec"].as_str().unwrap_or("none") != "none" && is_usable(f))
             .max_by(|a, b| {
                 let a_only = a["vcodec"].as_str().unwrap_or("none") == "none";
                 let b_only = b["vcodec"].as_str().unwrap_or("none") == "none";
@@ -504,27 +508,12 @@ pub fn extract_playable_url(entry: &Value) -> Option<(String, HashMap<String, St
     None
 }
 
-#[allow(dead_code)]
-pub fn resolve_stream_url(
-    source_kind: &str,
-    url: Option<&str>,
-    artist: &str,
-    title: &str,
-    cookies: &str,
-) -> Result<(String, HashMap<String, String>), String> {
-    let never = AtomicBool::new(false);
-    resolve_stream_url_cancellable(source_kind, url, artist, title, cookies, &never)
-}
-
-pub fn resolve_stream_url_cancellable(
-    source_kind: &str,
-    url: Option<&str>,
-    artist: &str,
-    title: &str,
-    cookies: &str,
-    cancel: &AtomicBool,
-) -> Result<(String, HashMap<String, String>), String> {
-    resolve_stream_url_with_mode(source_kind, url, artist, title, cookies, false, cancel)
+pub fn stream_target(source_kind: &str, url: Option<&str>, artist: &str, title: &str) -> String {
+    if source_kind == "spotify" || url.unwrap_or("").is_empty() {
+        format!("ytsearch1:{artist} - {title} audio")
+    } else {
+        url.unwrap_or_default().to_string()
+    }
 }
 
 pub fn resolve_stream_url_with_mode(
@@ -539,17 +528,13 @@ pub fn resolve_stream_url_with_mode(
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled".to_string());
     }
-    let target = if source_kind == "spotify" || url.unwrap_or("").is_empty() {
-        format!("ytsearch1:{artist} - {title} audio")
-    } else {
-        url.unwrap_or_default().to_string()
-    };
+    let target = stream_target(source_kind, url, artist, title);
 
     let run_fallback = |t: String| {
         run_ytdlp_cancellable(
             &[
                 "--extractor-args".into(),
-                "youtube:player_client=android_vr,android,ios,mweb".into(),
+                "youtube:player_client=tv,android_vr,web_safari".into(),
                 "-f".into(),
                 "bestaudio/best/18".into(),
                 "--dump-single-json".into(),

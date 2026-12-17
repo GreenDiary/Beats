@@ -188,11 +188,6 @@ impl Downloader {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn state(&self, path: &str) -> Option<DownloadStatus> {
-        self.states.lock().ok()?.get(path).cloned()
-    }
-
     pub fn active_count(&self) -> usize {
         let active = self.active_workers.lock().map(|g| *g).unwrap_or(0);
         let queued = self.queue.lock().map(|g| g.len()).unwrap_or(0);
@@ -854,7 +849,7 @@ fn run_one_download(
         if use_fallback_client {
             cmd.args([
                 "--extractor-args",
-                "youtube:player_client=android_vr,android,ios,mweb",
+                "youtube:player_client=tv,android_vr,web_safari",
                 "-f",
                 "bestaudio[ext=m4a]/bestaudio/best/18",
             ]);

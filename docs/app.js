@@ -6,7 +6,7 @@
   "use strict";
 
   const REPO = "GreenDiary/Beats";
-  const FALLBACK_VERSION = "1.5.4";
+  const FALLBACK_VERSION = "1.5.5";
 
   const VIEWS = {
     home: {
@@ -184,7 +184,7 @@
       }
     })
     .catch(() => {
-      // Graceful fallback: static v1.5.4 links remain active
+      // Graceful fallback: static v1.5.5 links remain active
       document.querySelectorAll("[data-version]").forEach((el) => {
         if (!el.textContent.trim()) el.textContent = `v${FALLBACK_VERSION}`;
       });

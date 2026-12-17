@@ -1,7 +1,7 @@
 //! Threaded audio engine powered by Symphonia + FFmpeg with dual WASAPI backends:
 //! RodioWasapiSharedBackend (Shared Mode) and WasapiExclusiveBackend (Bit-Perfect Exclusive Mode).
 use crate::audio::analyzer::{AnalysisSummary, SharedAnalyzer};
-use crate::audio::decoder::{open_decoder, AudioDecoder, StreamFormat};
+use crate::audio::decoder::{open_decoder, open_ytdlp_pipe_decoder, AudioDecoder, StreamFormat};
 use crate::audio::dsp::{DspChain, DspParams, LinearResampler};
 use crate::audio::wasapi_exclusive::WasapiExclusiveBackend;
 use cpal::traits::{DeviceTrait, HostTrait};
@@ -416,7 +416,19 @@ enum EngineCmd {
     Shutdown,
 }
 
-pub type StreamResolver = Arc<dyn Fn(&TrackSource, bool, &AtomicBool) -> Result<(String, HashMap<String, String>), String> + Send + Sync>;
+#[derive(Debug, Clone)]
+pub enum ResolvedStream {
+    DirectUrl(String, HashMap<String, String>),
+    YtDlpPipe {
+        ytdlp_bin: String,
+        target: String,
+        cookies: String,
+        js_runtime: Option<String>,
+    },
+}
+
+pub type StreamResolver =
+    Arc<dyn Fn(&TrackSource, u8, &AtomicBool) -> Result<ResolvedStream, String> + Send + Sync>;
 
 pub struct AudioEngine {
     cmd_tx: Sender<EngineCmd>,
@@ -694,7 +706,7 @@ fn producer_loop(
         load_id: u64,
         src: TrackSource,
         start_sec: f64,
-        used_fallback: bool,
+        tier: u8,
         cancel: Arc<AtomicBool>,
         seek_bits: Arc<AtomicU64>,
         started_at: Instant,
@@ -703,7 +715,7 @@ fn producer_loop(
 
     let mut pending_load: Option<PendingStreamLoad> = None;
     let mut suspended_stream: Option<(TrackSource, f64)> = None;
-    let mut load_used_fallback = false;
+    let mut load_tier: u8 = 0;
     let mut paused_at: Option<Instant> = None;
     let mut unpaused_at: Option<Instant> = None;
     let mut load_gen: u64 = 0;
@@ -714,11 +726,36 @@ fn producer_loop(
     let mut stream_open = false;
     let mut awaiting_first_frames = false;
 
+    fn open_resolved(
+        resolved: ResolvedStream,
+        start_sec: f64,
+        duration: f64,
+    ) -> Result<Box<dyn AudioDecoder>, String> {
+        match resolved {
+            ResolvedStream::DirectUrl(url, headers) => {
+                open_decoder(&url, headers, start_sec, duration)
+            }
+            ResolvedStream::YtDlpPipe {
+                ytdlp_bin,
+                target,
+                cookies,
+                js_runtime,
+            } => open_ytdlp_pipe_decoder(
+                ytdlp_bin,
+                target,
+                cookies,
+                js_runtime,
+                start_sec,
+                duration,
+            ),
+        }
+    }
+
     let spawn_stream_load = |my_gen: u64,
                              src: TrackSource,
                              start_sec: f64,
                              autoplay: bool,
-                             force_fallback: bool|
+                             tier: u8|
      -> PendingStreamLoad {
         let (tx, rx) = mpsc::channel();
         let src_clone = src.clone();
@@ -730,7 +767,7 @@ fn producer_loop(
         let eff_init = start_sec.max(0.0);
         thread::spawn(move || {
             let mut chosen_start = eff_init;
-            let opened = res_clone(&src_clone, force_fallback, &cancel_t).and_then(|(url, headers)| {
+            let opened = res_clone(&src_clone, tier, &cancel_t).and_then(|resolved| {
                 if cancel_t.load(Ordering::Relaxed) {
                     return Err("cancelled".to_string());
                 }
@@ -738,10 +775,10 @@ fn producer_loop(
                 if req.is_finite() {
                     chosen_start = req.max(0.0);
                 }
-                open_decoder(&url, headers, chosen_start, src_clone.duration)
+                open_resolved(resolved, chosen_start, src_clone.duration)
             });
             if cancel_t.load(Ordering::Relaxed) {
-                // Dropping `opened` here kills any spawned FFmpeg child immediately
+                // Dropping `opened` here kills any spawned yt-dlp/FFmpeg child immediately
                 return;
             }
             let _ = tx.send(opened.map(|d| (d, src_clone, chosen_start, autoplay)));
@@ -750,7 +787,7 @@ fn producer_loop(
             load_id: my_gen,
             src,
             start_sec: eff_init,
-            used_fallback: force_fallback,
+            tier,
             cancel,
             seek_bits,
             started_at: Instant::now(),
@@ -763,8 +800,8 @@ fn producer_loop(
             open_decoder(&src.path, HashMap::new(), start_sec, src.duration)
         } else {
             let never = AtomicBool::new(false);
-            let (url, headers) = resolver(src, false, &never)?;
-            open_decoder(&url, headers, start_sec, src.duration)
+            let resolved = resolver(src, 0, &never)?;
+            open_resolved(resolved, start_sec, src.duration)
         }
     };
 
@@ -857,7 +894,7 @@ fn producer_loop(
                         pl.cancel.store(true, Ordering::Relaxed);
                     }
                     suspended_stream = None;
-                    load_used_fallback = false;
+                    load_tier = 0;
                     paused_at = None;
                     unpaused_at = None;
                     active_dec = None;
@@ -914,7 +951,7 @@ fn producer_loop(
                             .map(|s| s.source_kind != "local")
                             .unwrap_or(false);
                         if is_stream && !paused.load(Ordering::Relaxed) {
-                            load_used_fallback = false;
+                            load_tier = 0;
                             awaiting_first_frames = true;
                             let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Buffering));
                         }
@@ -954,7 +991,7 @@ fn producer_loop(
                         pl.cancel.store(true, Ordering::Relaxed);
                     }
                     suspended_stream = None;
-                    load_used_fallback = false;
+                    load_tier = 0;
                     paused_at = None;
                     unpaused_at = None;
                     awaiting_first_frames = false;
@@ -994,7 +1031,7 @@ fn producer_loop(
                             let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Paused));
                         } else {
                             let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Buffering));
-                            pending_load = Some(spawn_stream_load(my_gen, src, eff_start, true, false));
+                            pending_load = Some(spawn_stream_load(my_gen, src, eff_start, true, 0));
                         }
                     } else {
                         let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Buffering));
@@ -1105,7 +1142,7 @@ fn producer_loop(
                 if pl.load_id == load_gen {
                     match res {
                         Ok((mut dec, src, start_sec, autoplay)) => {
-                            load_used_fallback = pl.used_fallback;
+                            load_tier = pl.tier;
                             // Only re-seek if a newer seek arrived after open_decoder already started
                             let latest_req = f64::from_bits(pl.seek_bits.load(Ordering::Relaxed));
                             let eff_start = if latest_req.is_finite() && (latest_req - start_sec).abs() > 0.25 {
@@ -1223,13 +1260,13 @@ fn producer_loop(
             if let Some((src, resume_pos)) = suspended_stream.take() {
                 load_gen = load_gen.wrapping_add(1);
                 let my_gen = load_gen;
-                load_used_fallback = false;
+                load_tier = 0;
                 awaiting_first_frames = false;
                 ring.request_flush();
                 played_frames.store(0, Ordering::Relaxed);
                 base_pos_bits.store(resume_pos.max(0.0).to_bits(), Ordering::Relaxed);
                 let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Buffering));
-                pending_load = Some(spawn_stream_load(my_gen, src, resume_pos, true, false));
+                pending_load = Some(spawn_stream_load(my_gen, src, resume_pos, true, 0));
             }
         }
 
@@ -1364,20 +1401,10 @@ fn producer_loop(
                     if dur > 1.0 && dur - pos <= preload_lead {
                         let (tx, rx) = mpsc::channel();
                         let ns_clone = ns.clone();
-                        let res_clone = Arc::clone(&resolver);
                         let cancel = Arc::new(AtomicBool::new(false));
                         let cancel_t = Arc::clone(&cancel);
                         thread::spawn(move || {
-                            let opened = if ns_clone.source_kind == "local" {
-                                open_decoder(&ns_clone.path, HashMap::new(), 0.0, ns_clone.duration)
-                            } else {
-                                res_clone(&ns_clone, false, &cancel_t).and_then(|(url, headers)| {
-                                    if cancel_t.load(Ordering::Relaxed) {
-                                        return Err("cancelled".to_string());
-                                    }
-                                    open_decoder(&url, headers, 0.0, ns_clone.duration)
-                                })
-                            };
+                            let opened = open_decoder(&ns_clone.path, HashMap::new(), 0.0, ns_clone.duration);
                             if cancel_t.load(Ordering::Relaxed) {
                                 return;
                             }
@@ -1526,14 +1553,18 @@ fn producer_loop(
 
                 if awaiting_first_frames {
                     awaiting_first_frames = false;
-                    if finished_src.source_kind != "local" && !load_used_fallback {
-                        // Primary yt-dlp URL delivered 0 audio frames (e.g. HTTP 403 / SABR / stale CDN).
-                        // Automatically retry once with anonymous mobile/VR fallback clients before erroring.
+                    let is_offline_fail = dec_fail
+                        .as_deref()
+                        .is_some_and(crate::ui::style::is_offline_error);
+                    if finished_src.source_kind != "local" && load_tier < 2 && !is_offline_fail {
+                        // Escalate 0-frame / HTTP 403 / SABR stream failures automatically:
+                        // Tier 0 (primary URL) -> Tier 1 (tv/android_vr/web_safari) -> Tier 2 (zero-disk yt-dlp|ffmpeg RAM pipe).
                         load_gen = load_gen.wrapping_add(1);
                         let my_gen = load_gen;
-                        load_used_fallback = true;
+                        let next_tier = load_tier + 1;
+                        load_tier = next_tier;
                         let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Buffering));
-                        pending_load = Some(spawn_stream_load(my_gen, finished_src, cur_pos, true, true));
+                        pending_load = Some(spawn_stream_load(my_gen, finished_src, cur_pos, true, next_tier));
                     } else if finished_src.source_kind != "local" {
                         suspended_stream = Some((finished_src, cur_pos));
                         paused.store(true, Ordering::Relaxed);
@@ -1555,11 +1586,11 @@ fn producer_loop(
                         // CDN closed an idle socket during a manual pause — reconnect transparently in one click
                         load_gen = load_gen.wrapping_add(1);
                         let my_gen = load_gen;
-                        load_used_fallback = false;
+                        load_tier = 0;
                         base_pos_bits.store(cur_pos.to_bits(), Ordering::Relaxed);
                         played_frames.store(0, Ordering::Relaxed);
                         let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Buffering));
-                        pending_load = Some(spawn_stream_load(my_gen, finished_src, cur_pos, true, false));
+                        pending_load = Some(spawn_stream_load(my_gen, finished_src, cur_pos, true, 0));
                     } else {
                         // Mid-stream network disconnect: pause at exact position instead of advancing/erroring,
                         // so reconnecting and pressing Play resumes seamlessly from where playback stopped.

@@ -505,11 +505,6 @@ pub fn parse_from_filename(path: &Path) -> (Option<i32>, Option<String>, String)
     (None, None, stem.to_string())
 }
 
-#[allow(dead_code)]
-pub fn filename_from_tags(t: &Track, pattern: &str) -> String {
-    filename_from_tags_bounded(t, pattern, 180)
-}
-
 /// Formats a safe Windows/POSIX filename stem from tags, stripping illegal/control chars,
 /// avoiding reserved Windows device names, trimming trailing dots/spaces, and respecting `max_stem_chars`.
 pub fn filename_from_tags_bounded(t: &Track, pattern: &str, max_stem_chars: usize) -> String {

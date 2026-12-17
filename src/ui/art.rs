@@ -21,6 +21,7 @@ fn art_http_client() -> Option<&'static reqwest::blocking::Client> {
     CLIENT
         .get_or_init(|| {
             reqwest::blocking::Client::builder()
+                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
                 .connect_timeout(Duration::from_secs(5))
                 .timeout(Duration::from_secs(6))
                 .build()

@@ -1,9 +1,11 @@
 //! High-level Player controller: queue, shuffle/repeat, ReplayGain leveling, sleep timer, session.
 use crate::audio::dsp::DspParams;
-use crate::audio::engine::{AudioEngine, EngineEvent, PlaybackState, TrackSource};
+use crate::audio::engine::{AudioEngine, EngineEvent, PlaybackState, ResolvedStream, TrackSource};
 use crate::config::{SessionState, Settings};
 use crate::library::db::{Library, Track};
-use crate::library::streaming::resolve_stream_url_with_mode;
+use crate::library::streaming::{
+    js_runtime_arg, resolve_stream_url_with_mode, stream_target, ytdlp_path,
+};
 use rand::seq::SliceRandom;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -34,17 +36,31 @@ impl Player {
     pub fn new(lib: Library, settings: &Settings) -> Self {
         let cookies = Arc::new(Mutex::new(settings.ytdlp_cookies.clone()));
         let cookies_c = Arc::clone(&cookies);
-        let resolver = Arc::new(move |src: &TrackSource, force_fallback: bool, cancel: &AtomicBool| {
+        let resolver = Arc::new(move |src: &TrackSource, tier: u8, cancel: &AtomicBool| {
             let ck = cookies_c.lock().map(|g| g.clone()).unwrap_or_default();
-            resolve_stream_url_with_mode(
+            if tier >= 2 {
+                let ytdlp_bin = ytdlp_path().ok_or_else(|| {
+                    "yt-dlp not found. Install it or click 'Download yt-dlp' in Settings → Streaming."
+                        .to_string()
+                })?;
+                let target = stream_target(&src.source_kind, src.url.as_deref(), &src.artist, &src.title);
+                return Ok(ResolvedStream::YtDlpPipe {
+                    ytdlp_bin,
+                    target,
+                    cookies: "none".into(),
+                    js_runtime: js_runtime_arg(),
+                });
+            }
+            let (url, headers) = resolve_stream_url_with_mode(
                 &src.source_kind,
                 src.url.as_deref(),
                 &src.artist,
                 &src.title,
                 &ck,
-                force_fallback,
+                tier == 1,
                 cancel,
-            )
+            )?;
+            Ok(ResolvedStream::DirectUrl(url, headers))
         });
 
         let dsp = dsp_from_settings(settings);

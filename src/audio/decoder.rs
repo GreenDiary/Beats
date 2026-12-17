@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -406,6 +406,68 @@ fn probe_local_audio(path: &str) -> Option<ProbedAudio> {
     parse_ffprobe_output(&text)
 }
 
+fn spawn_stderr_drain(
+    pipe: Option<ChildStderr>,
+    stderr_buf: Arc<Mutex<String>>,
+) -> Option<thread::JoinHandle<()>> {
+    pipe.map(|mut pipe| {
+        thread::spawn(move || {
+            let mut tmp = [0u8; 512];
+            loop {
+                match pipe.read(&mut tmp) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if let Ok(mut buf) = stderr_buf.lock() {
+                            if buf.len() < 4096 {
+                                buf.push_str(&String::from_utf8_lossy(&tmp[..n]));
+                            }
+                        }
+                    }
+                }
+            }
+        })
+    })
+}
+
+fn last_stderr_line(stderr_buf: &Mutex<String>) -> String {
+    stderr_buf
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.lines()
+                .rev()
+                .map(|l| l.trim())
+                .find(|l| !l.is_empty())
+                .map(|l| l.to_string())
+        })
+        .unwrap_or_default()
+}
+
+fn read_pcm_f32le_frames(stdout: &mut Option<ChildStdout>, max_frames: usize) -> Vec<[f32; 2]> {
+    let Some(ref mut out_stream) = stdout else {
+        return Vec::new();
+    };
+    let byte_len = max_frames * 8; // 2 channels * 4 bytes f32
+    let mut raw = vec![0u8; byte_len];
+    let mut total = 0;
+    while total < byte_len {
+        match out_stream.read(&mut raw[total..]) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(_) => break,
+        }
+    }
+    let frames = total / 8;
+    let mut res = Vec::with_capacity(frames);
+    for i in 0..frames {
+        let off = i * 8;
+        let l = f32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
+        let r = f32::from_le_bytes([raw[off + 4], raw[off + 5], raw[off + 6], raw[off + 7]]);
+        res.push([l, r]);
+    }
+    res
+}
+
 /// FFmpeg subprocess pipe decoder (used for HTTP streams and exotic local codecs).
 pub struct FfmpegPipeDecoder {
     source: String,
@@ -499,16 +561,31 @@ impl FfmpegPipeDecoder {
                 "10000000",
             ]);
             if !self.headers.is_empty() {
+                let mut user_agent: Option<String> = None;
                 let mut hdr = String::new();
                 for (k, v) in &self.headers {
                     let ck = k.replace(['\r', '\n'], "");
                     let cv = v.replace(['\r', '\n'], "");
+                    let kl = ck.to_ascii_lowercase();
+                    if kl == "user-agent" {
+                        user_agent = Some(cv);
+                        continue;
+                    }
+                    // Strip headers that conflict with FFmpeg's HTTP client on googlevideo.com
+                    if matches!(kl.as_str(), "accept-encoding" | "host" | "connection" | "content-length") {
+                        continue;
+                    }
                     hdr.push_str(&ck);
                     hdr.push_str(": ");
                     hdr.push_str(&cv);
                     hdr.push_str("\r\n");
                 }
-                cmd.args(["-headers", &hdr]);
+                if let Some(ua) = user_agent {
+                    cmd.args(["-user_agent", &ua]);
+                }
+                if !hdr.is_empty() {
+                    cmd.args(["-headers", &hdr]);
+                }
             }
         }
         if start_sec > 0.05 {
@@ -539,23 +616,7 @@ impl FfmpegPipeDecoder {
         let stderr_buf = Arc::new(Mutex::new(String::new()));
         self.stderr_buf = Arc::clone(&stderr_buf);
         self.exit_status = None;
-        self.stderr_thread = stderr_pipe.map(|mut pipe| {
-            thread::spawn(move || {
-                let mut tmp = [0u8; 512];
-                loop {
-                    match pipe.read(&mut tmp) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            if let Ok(mut buf) = stderr_buf.lock() {
-                                if buf.len() < 4096 {
-                                    buf.push_str(&String::from_utf8_lossy(&tmp[..n]));
-                                }
-                            }
-                        }
-                    }
-                }
-            })
-        });
+        self.stderr_thread = spawn_stderr_drain(stderr_pipe, stderr_buf);
         self.child = Some(child);
         Ok(())
     }
@@ -585,28 +646,7 @@ impl AudioDecoder for FfmpegPipeDecoder {
     }
 
     fn read_frames(&mut self, max_frames: usize) -> Vec<[f32; 2]> {
-        let Some(ref mut out_stream) = self.stdout else {
-            return Vec::new();
-        };
-        let byte_len = max_frames * 8; // 2 channels * 4 bytes f32
-        let mut raw = vec![0u8; byte_len];
-        let mut total = 0;
-        while total < byte_len {
-            match out_stream.read(&mut raw[total..]) {
-                Ok(0) => break,
-                Ok(n) => total += n,
-                Err(_) => break,
-            }
-        }
-        let frames = total / 8;
-        let mut res = Vec::with_capacity(frames);
-        for i in 0..frames {
-            let off = i * 8;
-            let l = f32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
-            let r = f32::from_le_bytes([raw[off + 4], raw[off + 5], raw[off + 6], raw[off + 7]]);
-            res.push([l, r]);
-        }
-        res
+        read_pcm_f32le_frames(&mut self.stdout, max_frames)
     }
 
     fn seek(&mut self, seconds: f64) -> Result<(), String> {
@@ -633,18 +673,7 @@ impl AudioDecoder for FfmpegPipeDecoder {
                 let _ = h.join();
             }
         }
-        let err_line = self
-            .stderr_buf
-            .lock()
-            .ok()
-            .and_then(|g| {
-                g.lines()
-                    .rev()
-                    .map(|l| l.trim())
-                    .find(|l| !l.is_empty())
-                    .map(|l| l.to_string())
-            })
-            .unwrap_or_default();
+        let err_line = last_stderr_line(&self.stderr_buf);
 
         match self.exit_status {
             Some(st) if st.success() => None,
@@ -699,6 +728,242 @@ pub fn open_decoder(
         path_or_url.to_string(),
         headers,
         ffmpeg,
+        start_sec,
+        known_duration,
+    )?;
+    Ok(Box::new(dec))
+}
+
+/// Bulletproof zero-disk streaming decoder: pipes `yt-dlp -o -` directly into `ffmpeg -i pipe:0`
+/// purely in RAM so yt-dlp handles SABR, PO tokens, TLS, cookies, and 403 retries natively.
+pub struct YtDlpPipeDecoder {
+    ytdlp_bin: String,
+    ffmpeg_bin: String,
+    target: String,
+    cookies: String,
+    js_runtime: Option<String>,
+    info: StreamFormat,
+    ytdlp_child: Option<Child>,
+    ffmpeg_child: Option<Child>,
+    stdout: Option<ChildStdout>,
+    stderr_buf: Arc<Mutex<String>>,
+    ffmpeg_err_thread: Option<thread::JoinHandle<()>>,
+    ytdlp_err_thread: Option<thread::JoinHandle<()>>,
+    exit_status: Option<ExitStatus>,
+}
+
+impl YtDlpPipeDecoder {
+    pub fn open(
+        ytdlp_bin: String,
+        ffmpeg_bin: String,
+        target: String,
+        cookies: String,
+        js_runtime: Option<String>,
+        start_sec: f64,
+        duration: f64,
+    ) -> Result<Self, String> {
+        let info = StreamFormat {
+            codec: "STREAM".into(),
+            sample_rate: 48_000,
+            bit_depth: 32,
+            channels: 2,
+            bitrate: 0,
+            duration,
+            lossless: false,
+        };
+        let mut dec = Self {
+            ytdlp_bin,
+            ffmpeg_bin,
+            target,
+            cookies,
+            js_runtime,
+            info,
+            ytdlp_child: None,
+            ffmpeg_child: None,
+            stdout: None,
+            stderr_buf: Arc::new(Mutex::new(String::new())),
+            ffmpeg_err_thread: None,
+            ytdlp_err_thread: None,
+            exit_status: None,
+        };
+        dec.spawn(start_sec)?;
+        Ok(dec)
+    }
+
+    fn spawn(&mut self, start_sec: f64) -> Result<(), String> {
+        self.kill();
+        let mut yt = Command::new(&self.ytdlp_bin);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            yt.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        yt.args([
+            "--no-warnings",
+            "--no-cache-dir",
+            "--no-part",
+            "--no-playlist",
+            "--retries",
+            "3",
+            "--fragment-retries",
+            "3",
+            "-f",
+            "bestaudio/best/18",
+            "-o",
+            "-",
+        ]);
+        if let Some(ref rt) = self.js_runtime {
+            yt.args(["--js-runtimes", rt]);
+        }
+        if !self.cookies.is_empty() && self.cookies != "none" {
+            yt.args(["--cookies-from-browser", &self.cookies]);
+        }
+        yt.args(["--", &self.target])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut yt_child = yt
+            .spawn()
+            .map_err(|e| format!("failed to launch yt-dlp pipe: {e}"))?;
+        let yt_stdout = yt_child
+            .stdout
+            .take()
+            .ok_or_else(|| "yt-dlp stdout pipe unavailable".to_string())?;
+        let yt_stderr = yt_child.stderr.take();
+
+        let mut ff = Command::new(&self.ffmpeg_bin);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            ff.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        ff.args(["-hide_banner", "-loglevel", "error", "-i", "pipe:0"]);
+        if start_sec > 0.05 {
+            ff.args(["-ss", &format!("{:.3}", start_sec)]);
+        }
+        ff.args(["-vn", "-f", "f32le", "-ac", "2", "-ar", "48000", "pipe:1"])
+            .stdin(Stdio::from(yt_stdout))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut ff_child = match ff.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                crate::library::streaming::kill_process_tree(&mut yt_child);
+                return Err(format!("failed to launch ffmpeg ({}): {e}", self.ffmpeg_bin));
+            }
+        };
+
+        self.stdout = ff_child.stdout.take();
+        let ff_stderr = ff_child.stderr.take();
+        let stderr_buf = Arc::new(Mutex::new(String::new()));
+        self.stderr_buf = Arc::clone(&stderr_buf);
+        self.exit_status = None;
+
+        self.ytdlp_err_thread = spawn_stderr_drain(yt_stderr, Arc::clone(&stderr_buf));
+        self.ffmpeg_err_thread = spawn_stderr_drain(ff_stderr, stderr_buf);
+
+        self.ytdlp_child = Some(yt_child);
+        self.ffmpeg_child = Some(ff_child);
+        Ok(())
+    }
+
+    fn kill(&mut self) {
+        self.stdout = None;
+        if let Some(mut ff) = self.ffmpeg_child.take() {
+            let _ = ff.kill();
+            let _ = ff.wait();
+        }
+        if let Some(mut yt) = self.ytdlp_child.take() {
+            crate::library::streaming::kill_process_tree(&mut yt);
+        }
+        if let Some(h) = self.ffmpeg_err_thread.take() {
+            let _ = h.join();
+        }
+        if let Some(h) = self.ytdlp_err_thread.take() {
+            let _ = h.join();
+        }
+        self.exit_status = None;
+    }
+}
+
+impl Drop for YtDlpPipeDecoder {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+impl AudioDecoder for YtDlpPipeDecoder {
+    fn format(&self) -> StreamFormat {
+        self.info.clone()
+    }
+
+    fn read_frames(&mut self, max_frames: usize) -> Vec<[f32; 2]> {
+        read_pcm_f32le_frames(&mut self.stdout, max_frames)
+    }
+
+    fn seek(&mut self, seconds: f64) -> Result<(), String> {
+        self.spawn(seconds.max(0.0))
+    }
+
+    fn failure_reason(&mut self) -> Option<String> {
+        if self.exit_status.is_none() {
+            if let Some(ref mut c) = self.ffmpeg_child {
+                for _ in 0..15 {
+                    match c.try_wait() {
+                        Ok(Some(st)) => {
+                            self.exit_status = Some(st);
+                            break;
+                        }
+                        Ok(None) => thread::sleep(Duration::from_millis(10)),
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+        let yt_failed = if let Some(ref mut yt) = self.ytdlp_child {
+            match yt.try_wait() {
+                Ok(Some(st)) => !st.success(),
+                _ => false,
+            }
+        } else {
+            false
+        };
+        if self.exit_status.is_some() {
+            if let Some(h) = self.ffmpeg_err_thread.take() {
+                let _ = h.join();
+            }
+        }
+        let err_line = last_stderr_line(&self.stderr_buf);
+
+        match self.exit_status {
+            Some(st) if st.success() && !yt_failed => None,
+            _ => Some(if err_line.is_empty() {
+                "stream connection lost".to_string()
+            } else {
+                err_line
+            }),
+        }
+    }
+}
+
+pub fn open_ytdlp_pipe_decoder(
+    ytdlp_bin: String,
+    target: String,
+    cookies: String,
+    js_runtime: Option<String>,
+    start_sec: f64,
+    known_duration: f64,
+) -> Result<Box<dyn AudioDecoder>, String> {
+    let ffmpeg = find_binary("ffmpeg")
+        .ok_or_else(|| "FFmpeg not found (needed for streams or exotic codecs)".to_string())?;
+    let dec = YtDlpPipeDecoder::open(
+        ytdlp_bin,
+        ffmpeg,
+        target,
+        cookies,
+        js_runtime,
         start_sec,
         known_duration,
     )?;
