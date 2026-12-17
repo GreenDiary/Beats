@@ -5,7 +5,7 @@ use crate::audio::engine::{list_output_devices, PlaybackState};
 use crate::config::{Settings, APP_NAME, APP_REPO, APP_VERSION};
 use crate::library::db::{AlbumSummary, ArtistSummary, GenreSummary, Library, Playlist, Track};
 use crate::library::downloader::{DownloadEvent, DownloadStatus, Downloader};
-use crate::library::lyrics::{load_lyrics, BatchLyricsEvent, Lyrics, LyricsBatchRunner};
+use crate::library::lyrics::{load_lyrics_with_status, BatchLyricsEvent, Lyrics, LyricsBatchRunner};
 use crate::library::scanner::{ScanEvent, Scanner};
 use crate::library::streaming::{
     download_deno_binary, download_ffmpeg_binary, download_ytdlp_binary, fetch_link, ffmpeg_path,
@@ -73,7 +73,7 @@ pub enum SettingsTab {
 }
 
 enum BgResult {
-    LyricsLoaded(i64, Lyrics),
+    LyricsLoaded(i64, Lyrics, bool),
     StreamSearch(Result<Vec<StreamItem>, String>),
     StreamImport(Result<ImportedCollection, String>),
     PlaylistSynced(i64, Result<ImportedCollection, String>),
@@ -181,6 +181,8 @@ pub struct BeatsApp {
     pub lyrics_track_id: Option<i64>,
     pub current_lyrics: Lyrics,
     pub lyrics_loading: bool,
+    lyrics_network_failed: bool,
+    lyrics_retry_after: Option<Instant>,
 
     // Batch lyrics progress
     pub batch_progress: Option<(usize, usize, usize, String)>,
@@ -223,6 +225,7 @@ pub struct BeatsApp {
     last_saved_track_id: Option<i64>,
     smtc_cover_track_id: Option<i64>,
     smtc_cover_url: Option<String>,
+    smtc_cover_retry_after: Option<Instant>,
     smtc_cover_tx: mpsc::Sender<(i64, Option<String>)>,
     smtc_cover_rx: mpsc::Receiver<(i64, Option<String>)>,
     last_fs_scan: Instant,
@@ -317,6 +320,8 @@ impl BeatsApp {
             lyrics_track_id: None,
             current_lyrics: Lyrics::default(),
             lyrics_loading: false,
+            lyrics_network_failed: false,
+            lyrics_retry_after: None,
             batch_progress: None,
             stream_query: String::new(),
             stream_busy: false,
@@ -348,6 +353,7 @@ impl BeatsApp {
             last_saved_track_id: initial_track_id,
             smtc_cover_track_id: None,
             smtc_cover_url: None,
+            smtc_cover_retry_after: None,
             smtc_cover_tx,
             smtc_cover_rx,
             last_fs_scan: Instant::now(),
@@ -548,21 +554,30 @@ impl BeatsApp {
     fn ensure_lyrics_loaded(&mut self) {
         let Some(ref cur) = self.player.current else {
             self.lyrics_track_id = None;
+            self.lyrics_network_failed = false;
+            self.lyrics_retry_after = None;
             self.current_lyrics = Lyrics::default();
             return;
         };
-        if self.lyrics_track_id == Some(cur.id) {
+        let retry_ready = self.lyrics_network_failed
+            && !self.lyrics_loading
+            && (self.player.engine.state == PlaybackState::Playing || self.page == Page::NowPlaying)
+            && self
+                .lyrics_retry_after
+                .map_or(true, |until| Instant::now() >= until);
+        if self.lyrics_track_id == Some(cur.id) && !retry_ready {
             return;
         }
         self.lyrics_track_id = Some(cur.id);
         self.lyrics_loading = true;
+        self.lyrics_network_failed = false;
         self.current_lyrics = Lyrics::default();
         let track = cur.clone();
         let allow_online = self.settings.online_lyrics;
         let tx = self.bg_tx.clone();
         thread::spawn(move || {
-            let lyr = load_lyrics(&track, allow_online);
-            let _ = tx.send(BgResult::LyricsLoaded(track.id, lyr));
+            let (lyr, net_failed) = load_lyrics_with_status(&track, allow_online);
+            let _ = tx.send(BgResult::LyricsLoaded(track.id, lyr, net_failed));
         });
     }
 
@@ -659,10 +674,16 @@ impl BeatsApp {
 
         while let Ok(res) = self.bg_rx.try_recv() {
             match res {
-                BgResult::LyricsLoaded(tid, lyr) => {
+                BgResult::LyricsLoaded(tid, lyr, net_failed) => {
                     if self.lyrics_track_id == Some(tid) {
                         self.current_lyrics = lyr;
                         self.lyrics_loading = false;
+                        self.lyrics_network_failed = net_failed;
+                        self.lyrics_retry_after = if net_failed {
+                            Some(Instant::now() + Duration::from_secs(20))
+                        } else {
+                            None
+                        };
                     }
                 }
                 BgResult::StreamSearch(r) => {
@@ -3228,7 +3249,14 @@ impl BeatsApp {
                     }
                     crate::platform::updater::UpdateStatus::Failed(err) => {
                         ui.add_space(6.0);
-                        ui.label(RichText::new(format!("Update check failed: {err}")).small().color(TEXT_MUTED));
+                        if is_offline_error(err) {
+                            ui.horizontal(|ui| {
+                                paint_offline_icon(ui, 13.5, ACCENT_RED);
+                                ui.label(RichText::new(OFFLINE_MSG).small().color(ACCENT_RED));
+                            });
+                        } else {
+                            ui.label(RichText::new(format!("Update check failed: {err}")).small().color(TEXT_MUTED));
+                        }
                     }
                     _ => {}
                 }
@@ -3322,12 +3350,27 @@ impl eframe::App for BeatsApp {
                 self.player.save_session(&mut self.settings);
                 self.last_session_save = Instant::now();
             }
-            if self.smtc_cover_track_id != Some(cur.id) {
+            let smtc_track_changed = self.smtc_cover_track_id != Some(cur.id);
+            let smtc_retry_remote = !smtc_track_changed
+                && self.smtc_cover_url.is_none()
+                && cur.source != "local"
+                && self.player.engine.state == PlaybackState::Playing
+                && self
+                    .smtc_cover_retry_after
+                    .is_some_and(|until| Instant::now() >= until);
+            if smtc_track_changed || smtc_retry_remote {
                 self.smtc_cover_track_id = Some(cur.id);
-                self.smtc_cover_url = None;
-                if matches!(self.page, Page::Home) || matches!(self.page, Page::Smart(ref k) if k == "recent_played") {
-                    self.refresh_page_data();
+                if smtc_track_changed {
+                    self.smtc_cover_url = None;
+                    if matches!(self.page, Page::Home) || matches!(self.page, Page::Smart(ref k) if k == "recent_played") {
+                        self.refresh_page_data();
+                    }
                 }
+                self.smtc_cover_retry_after = if cur.source != "local" {
+                    Some(Instant::now() + Duration::from_secs(20))
+                } else {
+                    None
+                };
                 let track_clone = cur;
                 let names = self.settings.folder_art_names.clone();
                 let tx = self.smtc_cover_tx.clone();

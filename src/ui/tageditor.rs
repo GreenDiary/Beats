@@ -1,15 +1,16 @@
 //! Batch Tag Editor viewport: edit metadata, artwork (file/paste/iTunes), grouped auto-number,
 //! smart title case, tags <-> filename, safe DB-synced rename, cancel & retry support.
 use crate::library::db::{Library, Track};
-use crate::library::lyrics::{lrclib_fetch, save_lyrics};
+use crate::library::lyrics::{lrclib_fetch_result, save_lyrics};
 use crate::library::tags::{
     fetch_itunes_artwork, filename_from_tags_bounded, find_folder_art, get_embedded_art,
     get_embedded_lyrics, normalize_cover_art, parse_from_filename, read_tags, write_tags, TagPatch,
 };
 use crate::ui::art::decode_square_thumb;
 use crate::ui::style::{
-    card_frame, pill_button, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE, BG_BLACK, BORDER_HAIRLINE,
-    SURFACE_CARD, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    card_frame, is_offline_error, paint_offline_icon, pill_button, ACCENT_GREEN, ACCENT_RED,
+    ACCENT_WHITE, BG_BLACK, BORDER_HAIRLINE, OFFLINE_MSG, SURFACE_CARD, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY,
 };
 use egui::{Context, TextureHandle, TextureOptions, ViewportBuilder, ViewportId};
 use std::cmp::Ordering as CmpOrdering;
@@ -124,7 +125,7 @@ enum RetryableOp {
 
 enum AsyncMsg {
     Art(u64, Result<Vec<u8>, String>),
-    Lyrics(u64, Option<String>),
+    Lyrics(u64, Result<Option<String>, String>),
     Progress(usize, usize, String),
     BatchDone {
         updated_tracks: Vec<Track>,
@@ -399,17 +400,29 @@ impl TagEditorState {
                 }
                 AsyncMsg::Art(sid, Err(e)) if sid == self.session_id => {
                     self.fetching_art = false;
-                    self.status = format!("Artwork lookup failed: {e}");
+                    self.status = if is_offline_error(&e) {
+                        OFFLINE_MSG.into()
+                    } else {
+                        format!("Artwork lookup failed: {e}")
+                    };
                     self.status_is_error = true;
                 }
-                AsyncMsg::Lyrics(sid, Some(l)) if sid == self.session_id => {
+                AsyncMsg::Lyrics(sid, Ok(Some(l))) if sid == self.session_id => {
                     self.lyrics = l;
                     self.dirty.lyrics = true;
                     self.status = "Fetched lyrics from LRCLIB — click Save Tags".into();
                     self.status_is_error = false;
                 }
-                AsyncMsg::Lyrics(sid, None) if sid == self.session_id => {
+                AsyncMsg::Lyrics(sid, Ok(None)) if sid == self.session_id => {
                     self.status = "No lyrics found on LRCLIB".into();
+                    self.status_is_error = true;
+                }
+                AsyncMsg::Lyrics(sid, Err(e)) if sid == self.session_id => {
+                    self.status = if is_offline_error(&e) {
+                        OFFLINE_MSG.into()
+                    } else {
+                        format!("Lyrics lookup failed: {e}")
+                    };
                     self.status_is_error = true;
                 }
                 AsyncMsg::Art(_, _) | AsyncMsg::Lyrics(_, _) => {}
@@ -501,6 +514,9 @@ impl TagEditorState {
                                 } else {
                                     ACCENT_GREEN
                                 };
+                                if self.status == OFFLINE_MSG {
+                                    paint_offline_icon(ui, 13.5, status_col);
+                                }
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(&self.status).small().color(status_col),
@@ -1249,7 +1265,7 @@ impl TagEditorState {
                                                         self.status = "Fetching lyrics…".into();
                                                         self.status_is_error = false;
                                                         thread::spawn(move || {
-                                                            let _ = tx.send(AsyncMsg::Lyrics(sid, lrclib_fetch(&first)));
+                                                            let _ = tx.send(AsyncMsg::Lyrics(sid, lrclib_fetch_result(&first)));
                                                         });
                                                     }
                                                 }

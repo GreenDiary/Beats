@@ -166,8 +166,8 @@ fn pick_best_hit(hits: Vec<LrcLibHit>, target_dur: f64) -> Option<String> {
     best_synced.or(best_plain).map(|(_, txt)| txt)
 }
 
-pub fn lrclib_fetch(t: &Track) -> Option<String> {
-    let client = http_client().ok()?;
+pub fn lrclib_fetch_result(t: &Track) -> Result<Option<String>, String> {
+    let client = http_client()?;
     let clean_title = clean_meta_for_lyrics(&t.title);
     let clean_artist = clean_meta_for_lyrics(&t.artist);
     let primary_artist = clean_artist
@@ -177,7 +177,7 @@ pub fn lrclib_fetch(t: &Track) -> Option<String> {
         .trim()
         .to_string();
 
-    // 1. Exact /api/get
+    // 1. Exact /api/get — short-circuit immediately on transport/DNS/timeout error instead of 4x serial hangs
     let mut url = format!(
         "https://lrclib.net/api/get?track_name={}&artist_name={}",
         urlencoding::encode(&t.title),
@@ -189,24 +189,22 @@ pub fn lrclib_fetch(t: &Track) -> Option<String> {
     if t.duration > 1.0 {
         url.push_str(&format!("&duration={}", t.duration.round() as i64));
     }
-    if let Ok(resp) = client.get(&url).send() {
-        if resp.status().is_success() {
-            if let Ok(hit) = resp.json::<LrcLibHit>() {
-                if let Some(s) = hit.synced_lyrics.filter(|s| !s.trim().is_empty()) {
-                    return Some(s);
-                }
-                if let Some(p) = hit.plain_lyrics.filter(|s| !s.trim().is_empty()) {
-                    return Some(p);
-                }
+    let resp = client.get(&url).send().map_err(|e| e.to_string())?;
+    if resp.status().is_success() {
+        if let Ok(hit) = resp.json::<LrcLibHit>() {
+            if let Some(s) = hit.synced_lyrics.filter(|s| !s.trim().is_empty()) {
+                return Ok(Some(s));
+            }
+            if let Some(p) = hit.plain_lyrics.filter(|s| !s.trim().is_empty()) {
+                return Ok(Some(p));
             }
         }
     }
 
     // 2. Structured search with cleaned title & primary artist (preserves Bengali/Hindi/Indic Unicode)
-    if let Ok(hits) = lrclib_search("", &primary_artist, &clean_title) {
-        if let Some(found) = pick_best_hit(hits, t.duration) {
-            return Some(found);
-        }
+    let hits = lrclib_search("", &primary_artist, &clean_title)?;
+    if let Some(found) = pick_best_hit(hits, t.duration) {
+        return Ok(Some(found));
     }
 
     // 3. Broad fuzzy ?q= search (handles regional transliterations & streaming titles like "Title - Artist")
@@ -215,20 +213,23 @@ pub fn lrclib_fetch(t: &Track) -> Option<String> {
     } else {
         format!("{clean_title} {primary_artist}")
     };
-    if let Ok(hits) = lrclib_search(&fuzzy, "", "") {
-        if let Some(found) = pick_best_hit(hits, t.duration) {
-            return Some(found);
-        }
+    let hits = lrclib_search(&fuzzy, "", "")?;
+    if let Some(found) = pick_best_hit(hits, t.duration) {
+        return Ok(Some(found));
     }
+
     // 4. Title-only fallback when streaming title already includes artist or differs from tag
     if !clean_title.is_empty() && clean_title != fuzzy {
-        if let Ok(hits) = lrclib_search(&clean_title, "", "") {
-            if let Some(found) = pick_best_hit(hits, t.duration) {
-                return Some(found);
-            }
+        let hits = lrclib_search(&clean_title, "", "")?;
+        if let Some(found) = pick_best_hit(hits, t.duration) {
+            return Ok(Some(found));
         }
     }
-    None
+    Ok(None)
+}
+
+pub fn lrclib_fetch(t: &Track) -> Option<String> {
+    lrclib_fetch_result(t).ok().flatten()
 }
 
 pub fn lrclib_search(query: &str, artist: &str, title: &str) -> Result<Vec<LrcLibHit>, String> {
@@ -306,35 +307,44 @@ pub fn has_offline_lyrics(t: &Track) -> bool {
     cache_path(t).exists()
 }
 
-pub fn load_lyrics(t: &Track, allow_online: bool) -> Lyrics {
+pub fn load_lyrics_with_status(t: &Track, allow_online: bool) -> (Lyrics, bool) {
     // 1. Sidecar .lrc
     if t.source == "local" && !t.path.is_empty() {
         let p = Path::new(&t.path);
         let lrc = p.with_extension("lrc");
         if let Ok(text) = fs::read_to_string(&lrc) {
             if !text.trim().is_empty() {
-                return Lyrics::from_text(&text, ".lrc sidecar");
+                return (Lyrics::from_text(&text, ".lrc sidecar"), false);
             }
         }
         // 2. Embedded tag
         if let Some(emb) = get_embedded_lyrics(p) {
-            return Lyrics::from_text(&emb, "embedded tag");
+            return (Lyrics::from_text(&emb, "embedded tag"), false);
         }
     }
     // 3. Local cache
     if let Ok(cached) = fs::read_to_string(cache_path(t)) {
         if !cached.trim().is_empty() {
-            return Lyrics::from_text(&cached, "cached");
+            return (Lyrics::from_text(&cached, "cached"), false);
         }
     }
     // 4. Online LRCLIB
     if allow_online {
-        if let Some(online) = lrclib_fetch(t) {
-            let _ = fs::write(cache_path(t), &online);
-            return Lyrics::from_text(&online, "LRCLIB");
+        match lrclib_fetch_result(t) {
+            Ok(Some(online)) => {
+                let _ = fs::write(cache_path(t), &online);
+                return (Lyrics::from_text(&online, "LRCLIB"), false);
+            }
+            Ok(None) => return (Lyrics::default(), false),
+            Err(_) => return (Lyrics::default(), true),
         }
     }
-    Lyrics::default()
+    (Lyrics::default(), false)
+}
+
+#[allow(dead_code)]
+pub fn load_lyrics(t: &Track, allow_online: bool) -> Lyrics {
+    load_lyrics_with_status(t, allow_online).0
 }
 
 #[derive(Debug, Clone)]

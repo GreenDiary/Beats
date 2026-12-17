@@ -3,7 +3,10 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymError;
@@ -29,6 +32,11 @@ pub trait AudioDecoder: Send {
     fn format(&self) -> StreamFormat;
     fn read_frames(&mut self, max_frames: usize) -> Vec<[f32; 2]>;
     fn seek(&mut self, seconds: f64) -> Result<(), String>;
+    /// Returns `Some(reason)` if the decoder terminated due to an error (e.g. network drop or HTTP 403)
+    /// rather than reaching a clean natural end-of-stream.
+    fn failure_reason(&mut self) -> Option<String> {
+        None
+    }
 }
 
 pub struct SymphoniaDecoder {
@@ -40,6 +48,7 @@ pub struct SymphoniaDecoder {
     pending_pos: usize,
     sample_buf: Option<SampleBuffer<f32>>,
     eof: bool,
+    io_error: Option<String>,
 }
 
 impl SymphoniaDecoder {
@@ -104,6 +113,7 @@ impl SymphoniaDecoder {
             pending_pos: 0,
             sample_buf: None,
             eof: false,
+            io_error: None,
         })
     }
 
@@ -111,7 +121,18 @@ impl SymphoniaDecoder {
         loop {
             let packet = match self.reader.next_packet() {
                 Ok(p) => p,
-                Err(SymError::IoError(_)) | Err(SymError::ResetRequired) => {
+                Err(SymError::IoError(ref io_err))
+                    if io_err.kind() == std::io::ErrorKind::UnexpectedEof =>
+                {
+                    self.eof = true;
+                    return false;
+                }
+                Err(SymError::IoError(io_err)) => {
+                    self.io_error = Some(format!("Audio file read error: {io_err}"));
+                    self.eof = true;
+                    return false;
+                }
+                Err(SymError::ResetRequired) => {
                     self.eof = true;
                     return false;
                 }
@@ -241,7 +262,12 @@ impl AudioDecoder for SymphoniaDecoder {
         self.pending.clear();
         self.pending_pos = 0;
         self.eof = false;
+        self.io_error = None;
         Ok(())
+    }
+
+    fn failure_reason(&mut self) -> Option<String> {
+        self.io_error.clone()
     }
 }
 
@@ -389,6 +415,9 @@ pub struct FfmpegPipeDecoder {
     info: StreamFormat,
     child: Option<Child>,
     stdout: Option<ChildStdout>,
+    stderr_buf: Arc<Mutex<String>>,
+    stderr_thread: Option<thread::JoinHandle<()>>,
+    exit_status: Option<ExitStatus>,
 }
 
 impl FfmpegPipeDecoder {
@@ -441,6 +470,9 @@ impl FfmpegPipeDecoder {
             info,
             child: None,
             stdout: None,
+            stderr_buf: Arc::new(Mutex::new(String::new())),
+            stderr_thread: None,
+            exit_status: None,
         };
         dec.spawn(start_sec)?;
         Ok(dec)
@@ -456,7 +488,16 @@ impl FfmpegPipeDecoder {
         }
         cmd.args(["-hide_banner", "-loglevel", "error"]);
         if self.source.starts_with("http") {
-            cmd.args(["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]);
+            cmd.args([
+                "-reconnect",
+                "1",
+                "-reconnect_streamed",
+                "1",
+                "-reconnect_delay_max",
+                "5",
+                "-rw_timeout",
+                "10000000",
+            ]);
             if !self.headers.is_empty() {
                 let mut hdr = String::new();
                 for (k, v) in &self.headers {
@@ -488,12 +529,33 @@ impl FfmpegPipeDecoder {
         ]);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
 
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("failed to launch ffmpeg ({}): {e}", self.ffmpeg_bin))?;
         self.stdout = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+        let stderr_buf = Arc::new(Mutex::new(String::new()));
+        self.stderr_buf = Arc::clone(&stderr_buf);
+        self.exit_status = None;
+        self.stderr_thread = stderr_pipe.map(|mut pipe| {
+            thread::spawn(move || {
+                let mut tmp = [0u8; 512];
+                loop {
+                    match pipe.read(&mut tmp) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if let Ok(mut buf) = stderr_buf.lock() {
+                                if buf.len() < 4096 {
+                                    buf.push_str(&String::from_utf8_lossy(&tmp[..n]));
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+        });
         self.child = Some(child);
         Ok(())
     }
@@ -504,6 +566,10 @@ impl FfmpegPipeDecoder {
             let _ = c.kill();
             let _ = c.wait();
         }
+        if let Some(h) = self.stderr_thread.take() {
+            let _ = h.join();
+        }
+        self.exit_status = None;
     }
 }
 
@@ -545,6 +611,49 @@ impl AudioDecoder for FfmpegPipeDecoder {
 
     fn seek(&mut self, seconds: f64) -> Result<(), String> {
         self.spawn(seconds.max(0.0))
+    }
+
+    fn failure_reason(&mut self) -> Option<String> {
+        if self.exit_status.is_none() {
+            if let Some(ref mut c) = self.child {
+                for _ in 0..15 {
+                    match c.try_wait() {
+                        Ok(Some(st)) => {
+                            self.exit_status = Some(st);
+                            break;
+                        }
+                        Ok(None) => thread::sleep(Duration::from_millis(10)),
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+        if self.exit_status.is_some() {
+            if let Some(h) = self.stderr_thread.take() {
+                let _ = h.join();
+            }
+        }
+        let err_line = self
+            .stderr_buf
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.lines()
+                    .rev()
+                    .map(|l| l.trim())
+                    .find(|l| !l.is_empty())
+                    .map(|l| l.to_string())
+            })
+            .unwrap_or_default();
+
+        match self.exit_status {
+            Some(st) if st.success() => None,
+            Some(_) | None => Some(if err_line.is_empty() {
+                "stream connection lost".to_string()
+            } else {
+                err_line
+            }),
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-//! Beats v1.5.3 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
+//! Beats v1.5.4 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
 //! zero lines/borders, ambient cross-fade header glow, and vibrant #1ED760 green + #FFFFFF accents).
 use egui::{
     epaint::{Mesh, Vertex, WHITE_UV},
@@ -992,6 +992,20 @@ pub fn is_offline_error(msg: &str) -> bool {
         "nodename nor servname",
         "failed to lookup address",
         "no internet",
+        "stream connection lost",
+        "i/o error",
+        "input/output error",
+        "error number -10054",
+        "error number -10060",
+        "error number -10051",
+        "error number -10065",
+        "error number -138",
+        "error number -5",
+        "timed out",
+        "host is unreachable",
+        "network is down",
+        "tls fatal alert",
+        "could not resolve",
     ]
     .iter()
     .any(|needle| lower.contains(needle))

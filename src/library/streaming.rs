@@ -524,6 +524,18 @@ pub fn resolve_stream_url_cancellable(
     cookies: &str,
     cancel: &AtomicBool,
 ) -> Result<(String, HashMap<String, String>), String> {
+    resolve_stream_url_with_mode(source_kind, url, artist, title, cookies, false, cancel)
+}
+
+pub fn resolve_stream_url_with_mode(
+    source_kind: &str,
+    url: Option<&str>,
+    artist: &str,
+    title: &str,
+    cookies: &str,
+    force_fallback: bool,
+    cancel: &AtomicBool,
+) -> Result<(String, HashMap<String, String>), String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled".to_string());
     }
@@ -533,49 +545,56 @@ pub fn resolve_stream_url_cancellable(
         url.unwrap_or_default().to_string()
     };
 
-    let primary = run_ytdlp_cancellable(
-        &[
-            "-f".into(),
-            "bestaudio/best".into(),
-            "--dump-single-json".into(),
-            "--no-playlist".into(),
-            "--".into(),
-            target.clone(),
-        ],
-        cookies,
-        Some(cancel),
-    );
+    let run_fallback = |t: String| {
+        run_ytdlp_cancellable(
+            &[
+                "--extractor-args".into(),
+                "youtube:player_client=android_vr,android,ios,mweb".into(),
+                "-f".into(),
+                "bestaudio/best/18".into(),
+                "--dump-single-json".into(),
+                "--no-playlist".into(),
+                "--".into(),
+                t,
+            ],
+            "none",
+            Some(cancel),
+        )
+    };
 
-    let stdout = match primary {
-        Ok(s) => s,
-        Err(first_err) => {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("cancelled".to_string());
-            }
-            // Resilient fallback for YouTube SABR / missing JS runtime / locked browser cookie DB:
-            // retry anonymously with mobile/VR player clients and broader audio-capable fallback format.
-            let fallback = run_ytdlp_cancellable(
-                &[
-                    "--extractor-args".into(),
-                    "youtube:player_client=android_vr,android,ios,mweb".into(),
-                    "-f".into(),
-                    "bestaudio/best/18".into(),
-                    "--dump-single-json".into(),
-                    "--no-playlist".into(),
-                    "--".into(),
-                    target,
-                ],
-                "none",
-                Some(cancel),
-            );
-            match fallback {
-                Ok(s) => s,
-                Err(fb_err) => {
-                    return Err(if fb_err.trim().is_empty() {
-                        first_err
-                    } else {
-                        fb_err
-                    });
+    let stdout = if force_fallback {
+        run_fallback(target)?
+    } else {
+        let primary = run_ytdlp_cancellable(
+            &[
+                "-f".into(),
+                "bestaudio/best".into(),
+                "--dump-single-json".into(),
+                "--no-playlist".into(),
+                "--".into(),
+                target.clone(),
+            ],
+            cookies,
+            Some(cancel),
+        );
+
+        match primary {
+            Ok(s) => s,
+            Err(first_err) => {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("cancelled".to_string());
+                }
+                // Resilient fallback for YouTube SABR / missing JS runtime / locked browser cookie DB:
+                // retry anonymously with mobile/VR player clients and broader audio-capable fallback format.
+                match run_fallback(target) {
+                    Ok(s) => s,
+                    Err(fb_err) => {
+                        return Err(if fb_err.trim().is_empty() {
+                            first_err
+                        } else {
+                            fb_err
+                        });
+                    }
                 }
             }
         }

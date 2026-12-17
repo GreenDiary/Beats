@@ -326,6 +326,24 @@ impl Downloader {
                                     }
                                     break;
                                 }
+                                if crate::ui::style::is_offline_error(&err) {
+                                    // Stop batch cascade when offline: clear queued items and emit one offline notice
+                                    if let Ok(mut q) = queue.lock() {
+                                        q.clear();
+                                    }
+                                    if let Ok(mut st) = states.lock() {
+                                        st.retain(|_, v| !matches!(v, DownloadStatus::Queued));
+                                        st.insert(
+                                            t.path.clone(),
+                                            DownloadStatus::Failed(crate::ui::style::OFFLINE_MSG.to_string()),
+                                        );
+                                    }
+                                    let _ = tx.send(DownloadEvent::Updated(
+                                        t.path.clone(),
+                                        DownloadStatus::Failed(crate::ui::style::OFFLINE_MSG.to_string()),
+                                    ));
+                                    break;
+                                }
                                 if let Ok(mut st) = states.lock() {
                                     st.insert(t.path.clone(), DownloadStatus::Failed(err.clone()));
                                 }

@@ -1,6 +1,6 @@
-# Beats — Engineering Architecture & Developer Reference (`v1.5.3`)
+# Beats — Engineering Architecture & Developer Reference (`v1.5.4`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 26 source files · 18,497 LOC · **Stable Release:** `v1.5.3`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 26 source files · 18,970 LOC · **Stable Release:** `v1.5.4`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
 This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.3`.
@@ -58,7 +58,7 @@ Beats/
 │   ├── app.js                     # Stage switcher, ambient glow, codec filters, lightbox, GitHub API hydration
 │   ├── beats.png                  # Favicon & navbar logo
 │   └── screenshots/               # 8 canonical v1.5.3 screenshots (home, songs, home-queue, now-playing, fullscreen, equalizer, audio-settings, shortcuts)
-└── src/                           # 26 Rust source files · 18,497 lines of code
+└── src/                           # 26 Rust source files · 18,970 lines of code
     ├── main.rs               (52) # Single-instance bootstrap, Win32 init, eframe launch
     ├── config.rs            (236) # Persistent JSON settings (%APPDATA%\Beats\config.json)
     ├── player.rs            (516) # Playback controller, queue, shuffle/repeat, sleep timer, session restore
@@ -441,3 +441,15 @@ Every item below was encountered and solved during Beats development. Future mai
 - **Zero-Cache Streaming**: Passed `--no-cache-dir` to all `yt-dlp` streaming and download invocations so `yt-dlp` never writes extraction cache files to `%LOCALAPPDATA%\yt-dlp\cache\`.
 - **Clean Cancellation Cleanup**: Added handle-release retry backoff in `TempDirGuard::drop`, cancel checks before artwork fetch / tagging / final move, and a cancellable 64 KB chunked cross-drive copy in `move_to_destination` so cancelling an offline download leaves zero partial files in `%TEMP%` or the Music folder.
 - **Atomic Dependency Installers**: Verified one-click official download buttons for `yt-dlp`, `FFmpeg`, and `Deno` (JS runtime) on both the Streaming page and Settings → Streaming, and upgraded `download_ffmpeg_binary` to atomic `.tmp` → `rename`.
+
+### 13.7 v1.5.4 — Resilient Streaming Disconnect Pause, Position-Preserving Resume & 0-Frame Fallback
+- **FFmpeg Exit Status & Stderr Diagnostics (`src/audio/decoder.rs`)**: Added `AudioDecoder::failure_reason()`, `-rw_timeout 10000000` (10s socket timeout), and a bounded 4 KB background `stderr` drain thread in `FfmpegPipeDecoder` so the engine distinguishes clean EOF (`exit 0`) from network drops or HTTP 403/SABR rejections.
+- **Pause-at-Position on Mid-Stream Disconnect (`src/audio/engine.rs`)**: When a stream terminates abnormally (non-zero FFmpeg exit or EOF >10s before known duration), `producer_loop` parks the track in `suspended_stream` at the exact playback position (`base_pos + played_frames / sr`), transitions to `PlaybackState::Paused`, and surfaces `"Uh oh, you are offline"` without falsely emitting `TrackEnded`. Pressing Play after reconnecting freshly resolves the URL and spawns `ffmpeg -ss <resume_pos>`.
+- **Lazy Startup Stream Parking (`src/audio/engine.rs`)**: `EngineCmd::Load` with `autoplay: false` (e.g. `restore_session` on app restart) parks streaming tracks in `suspended_stream` without spawning `yt-dlp`/`ffmpeg` until the user presses Play, eliminating stale startup connections and expired URLs.
+- **Automatic 0-Frame Fallback Retry (`src/library/streaming.rs`, `src/audio/engine.rs`)**: Added `resolve_stream_url_with_mode(..., force_fallback, cancel)`. If the primary `yt-dlp` URL yields 0 PCM frames (e.g. YouTube SABR/HTTP 403), the engine transparently retries once with anonymous mobile/VR clients (`android_vr,android,ios,mweb`, `-f bestaudio/best/18`) from the same timestamp before reporting an error.
+- **Expanded FFmpeg Offline Detection (`src/ui/style.rs`)**: Added WinSock/FFmpeg network error patterns (`stream connection lost`, `i/o error`, `-10054`, `-10060`, `-138`, `timed out`, `could not resolve`) to `is_offline_error`.
+- **Offline Resilience Audit Fixes (`src/ui/art.rs`, `src/audio/engine.rs`, `src/audio/decoder.rs`, `src/library/lyrics.rs`, `src/library/downloader.rs`, `src/ui/tageditor.rs`, `src/ui/app.rs`)**:
+  - Shared 6 s timeout HTTP client in `ArtCache` + `export_smtc_cover`, 30 s remote thumbnail retry cooldown (never permanently blacklisting offline covers), and SMTC cover retry on resume.
+  - Transparent single-click reconnect when resuming a stream paused ≥ 60 s or whose idle CDN socket closed during pause; seeking a paused stream parks cleanly in `suspended_stream` instead of spawning an idle FFmpeg pipe.
+  - Short-circuited `lrclib_fetch_result` on network errors (eliminating 4× serial hangs) with automatic lyrics retry after reconnecting; routed Tag Editor artwork/lyrics and About updater errors through `is_offline_error` + `paint_offline_icon`.
+  - Stopped batch "Download All" offline failure cascades with a single `"Uh oh, you are offline"` notice, and separated real local file I/O errors from clean `UnexpectedEof` in `SymphoniaDecoder` so disconnected USB/NAS drives pause instead of skipping the queue.

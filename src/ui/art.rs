@@ -6,13 +6,28 @@ use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
+use std::time::{Duration, Instant};
 
 const MAX_CACHED_TEXTURES: usize = 96;
 const MAX_PENDING_JOBS: usize = 16;
 const MAX_MISSING_ENTRIES: usize = 2048;
+const REMOTE_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
 const THUMB_DIM: u32 = 128;
+
+fn art_http_client() -> Option<&'static reqwest::blocking::Client> {
+    static CLIENT: OnceLock<Option<reqwest::blocking::Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(6))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
 
 struct ArtJob {
     id: i64,
@@ -38,8 +53,9 @@ pub struct ArtCache {
     lru_tick: u64,
     in_flight: HashSet<i64>,
     missing: HashSet<i64>,
+    remote_retry_after: HashMap<i64, Instant>,
     queue: Arc<(Mutex<WorkerQueue>, Condvar)>,
-    rx: Receiver<(i64, Option<(ColorImage, Color32)>)>,
+    rx: Receiver<(i64, bool, Option<(ColorImage, Color32)>)>,
 }
 
 impl ArtCache {
@@ -74,8 +90,9 @@ impl ArtCache {
                         let job = q.pending.pop_back().unwrap();
                         (job, q.ctx.clone())
                     };
+                    let is_remote = job.source != "local";
                     let decoded = decode_job_thumb(&job);
-                    if tx.send((job.id, decoded)).is_err() {
+                    if tx.send((job.id, is_remote, decoded)).is_err() {
                         break;
                     }
                     if let Some(ctx) = wake_ctx {
@@ -89,6 +106,7 @@ impl ArtCache {
             lru_tick: 0,
             in_flight: HashSet::new(),
             missing: HashSet::new(),
+            remote_retry_after: HashMap::new(),
             queue,
             rx,
         }
@@ -97,12 +115,14 @@ impl ArtCache {
     pub fn invalidate(&mut self, track_id: i64) {
         self.textures.remove(&track_id);
         self.missing.remove(&track_id);
+        self.remote_retry_after.remove(&track_id);
     }
 
     /// Release cached cover textures when minimized/idle, optionally keeping only the active track.
     pub fn trim_to(&mut self, keep_id: Option<i64>) {
         self.textures.retain(|&k, _| Some(k) == keep_id);
         self.missing.clear();
+        self.remote_retry_after.clear();
         if let Ok(mut q) = self.queue.0.lock() {
             while let Some(dropped) = q.pending.pop_front() {
                 self.in_flight.remove(&dropped.id);
@@ -116,9 +136,10 @@ impl ArtCache {
                 q.ctx = Some(ctx.clone());
             }
         }
-        while let Ok((id, img_opt)) = self.rx.try_recv() {
+        while let Ok((id, is_remote, img_opt)) = self.rx.try_recv() {
             self.in_flight.remove(&id);
             if let Some((img, ambient)) = img_opt {
+                self.remote_retry_after.remove(&id);
                 let tex = ctx.load_texture(format!("art_{id}"), img, TextureOptions::LINEAR);
                 while self.textures.len() >= MAX_CACHED_TEXTURES {
                     let lru_key = self
@@ -141,6 +162,13 @@ impl ArtCache {
                         last_used: self.lru_tick,
                     },
                 );
+            } else if is_remote {
+                // Transient offline/network failures use a short cooldown instead of permanent blacklisting
+                if self.remote_retry_after.len() >= MAX_MISSING_ENTRIES {
+                    self.remote_retry_after.clear();
+                }
+                self.remote_retry_after
+                    .insert(id, Instant::now() + REMOTE_RETRY_COOLDOWN);
             } else {
                 if self.missing.len() >= MAX_MISSING_ENTRIES {
                     self.missing.clear();
@@ -161,7 +189,12 @@ impl ArtCache {
             entry.last_used = self.lru_tick;
             return Some(&entry.tex);
         }
-        if !self.in_flight.contains(&track.id) && !self.missing.contains(&track.id) {
+        let remote_cooling = self
+            .remote_retry_after
+            .get(&track.id)
+            .is_some_and(|until| Instant::now() < *until);
+        if !self.in_flight.contains(&track.id) && !self.missing.contains(&track.id) && !remote_cooling {
+            self.remote_retry_after.remove(&track.id);
             let (lock, cvar) = &*self.queue;
             if let Ok(mut q) = lock.lock() {
                 // Drop oldest stale off-screen job when the queue is full so scrolling fast
@@ -243,8 +276,11 @@ fn decode_job_thumb(job: &ArtJob) -> Option<(ColorImage, Color32)> {
         })
     } else {
         job.thumb.as_deref().and_then(|u| {
-            reqwest::blocking::get(u)
+            art_http_client()?
+                .get(u)
+                .send()
                 .ok()
+                .filter(|r| r.status().is_success())
                 .and_then(|r| r.bytes().ok())
                 .map(|b| b.to_vec())
         })
@@ -345,8 +381,11 @@ pub fn export_smtc_cover(track: &Track, folder_art_names: &str) -> Option<String
         })
     } else {
         track.thumb.as_deref().and_then(|u| {
-            reqwest::blocking::get(u)
+            art_http_client()?
+                .get(u)
+                .send()
                 .ok()
+                .filter(|r| r.status().is_success())
                 .and_then(|r| r.bytes().ok())
                 .map(|b| b.to_vec())
         })
