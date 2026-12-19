@@ -1,4 +1,4 @@
-//! Beats v1.5.5 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
+//! Beats v1.5.6 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
 //! zero lines/borders, ambient cross-fade header glow, and vibrant #1ED760 green + #FFFFFF accents).
 use egui::{
     epaint::{Mesh, Vertex, WHITE_UV},
@@ -66,6 +66,13 @@ pub fn install_system_fallback_fonts(ctx: &Context) {
             ("win_shonar", r"C:\Windows\Fonts\Shonar.ttf"),
             ("win_mangal", r"C:\Windows\Fonts\mangal.ttf"),
             ("win_kokila", r"C:\Windows\Fonts\kokila.ttf"),
+            ("win_raavi", r"C:\Windows\Fonts\raavi.ttf"),
+            ("win_latha", r"C:\Windows\Fonts\latha.ttf"),
+            ("win_gautami", r"C:\Windows\Fonts\gautami.ttf"),
+            ("win_shruti", r"C:\Windows\Fonts\shruti.ttf"),
+            ("win_tunga", r"C:\Windows\Fonts\tunga.ttf"),
+            ("win_kartika", r"C:\Windows\Fonts\kartika.ttf"),
+            ("win_kalinga", r"C:\Windows\Fonts\kalinga.ttf"),
         ] {
             if let Ok(bytes) = std::fs::read(path) {
                 fonts

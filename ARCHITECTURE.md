@@ -1,9 +1,9 @@
-# Beats — Engineering Architecture & Developer Reference (`v1.5.5`)
+# Beats — Engineering Architecture & Developer Reference (`v1.5.6`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 26 source files · 19,248 LOC · **Stable Release:** `v1.5.5`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~19,700 LOC · **Stable Release:** `v1.5.6`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
-This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.3`.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.6`.
 
 ---
 
@@ -28,7 +28,7 @@ This document is the canonical engineering blueprint for **Beats**. It documents
 
 Beats is engineered around four strict invariants that separate it from Electron/Chromium desktop players:
 
-| Engineering Pillar | Concrete Target / Implementation in `v1.5.3` |
+| Engineering Pillar | Concrete Target / Implementation in `v1.5.6` |
 | :--- | :--- |
 | **Ultra-Low Memory Footprint** | **15–20 MB idle RAM** / **55–60 MB active RAM**, **~20 MB** stripped LTO binary (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`). |
 | **Glitch-Free Real-Time Audio** | Wait-free, lock-free **SPSC ring buffer** (`SpscAudioRing`, 262,144 stereo frames = 2.0 MB fixed allocation), elevated OS thread priorities, and Windows 11 EcoQoS (`ProcessPowerThrottling`) opt-out so minimized playback never stutters. |
@@ -460,3 +460,11 @@ Every item below was encountered and solved during Beats development. Future mai
 ### 13.8 v1.5.5 — 403-Proof Streaming Finalization & Dead-Code Optimization Pass
 - **Dead-Code Removal**: Removed superseded wrappers `resolve_stream_url` / `resolve_stream_url_cancellable` (`streaming.rs`), `load_lyrics` / `LyricsBatchRunner::is_running` (`lyrics.rs`), `filename_from_tags` (`tags.rs`), `Downloader::state` (`downloader.rs`), stale `#[allow(dead_code)]` on `Scanner::cancel`, and the unreachable streaming branch inside the local-only gapless/crossfade preloader (`engine.rs`).
 - **Decoder & Engine Deduplication**: Extracted shared `read_pcm_f32le_frames`, `spawn_stderr_drain`, and `last_stderr_line` helpers in `decoder.rs`, and unified `open_resolved` in `engine.rs`.
+
+### 13.9 v1.5.6 — Playlist Dedup & Row Removal, Auto-Advancing Queue, Native Regional Lyrics Shaping & UI Polish (`db.rs`, `player.rs`, `shaper.rs`, `visuals.rs`, `style.rs`, `app.rs`)
+- **Playlist deduplication & hover `×` removal (`db.rs`, `app.rs`):** `add_to_playlist` now skips duplicates and returns `(added, skipped)` for clear toast feedback; `replace_playlist_items` and `replace_stream_with_local` also deduplicate. `remove_from_playlist` deletes a track and compacts positions, wired to a hover-only `×` button and context menu in `show_track_table` when viewing a playlist.
+- **Auto-advancing queue (`player.rs`, `app.rs`):** Completed tracks automatically leave the queue on both `TrackEnded` and gapless/crossfade `TrackStarted` transitions (under Repeat Off; Repeat All rotates finished tracks to the tail; Repeat One keeps the track in place). `show_queue_drawer` scrolls forward once whenever the active track changes.
+- **Native Windows complex-script lyrics shaping (`shaper.rs`, `visuals.rs`, `style.rs`):** Added `ShapedTextCache` using Win32 GDI/Uniscribe `DrawTextW` on a top-down 32-bit DIB with `Nirmala UI` + automatic Windows font linking, giving exact OpenType conjuncts, matra reordering, and mark placement for Hindi, Bengali, Punjabi, Tamil, Telugu, Kannada, Malayalam, Gujarati, Odia, Urdu/Arabic, and other regional scripts while keeping pure Latin lines on native `egui` text.
+- **Downloading toast & titlebar polish (`app.rs`):** `beats_dl_toast` now matches `beats_toast` identically (`1.0 px` green border, bounded width, wrapping label), and the top-left active download indicator was enlarged from `14 px` to `20 px` with a `13 pt` bold count.
+- **Silent batch lyrics embed (`app.rs`):** Combined `tag_editor.busy || batch_progress.is_some()` into `was_scanner_paused` (and paused immediately on clicking *Fetch All Lyrics for Library*) so the live file watcher never flashes `"Scanning library…"` during batch lyrics embedding.
+- **Home `"All"` quick-play (`app.rs`):** Clicking `"All"` on Home now queues and plays `lib.all_tracks(&self.sort_order)`.

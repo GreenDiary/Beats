@@ -398,6 +398,30 @@ impl Player {
             .map(|d| d.saturating_duration_since(Instant::now()).as_secs())
     }
 
+    /// Remove a completed track from the queue (or rotate to the tail under Repeat All)
+    /// and return the index of the next track to play.
+    fn advance_completed_track(&mut self, finished_idx: usize, repeat: &str) -> Option<usize> {
+        if finished_idx >= self.queue.len() {
+            return None;
+        }
+        match repeat {
+            "one" => Some(finished_idx),
+            "all" => {
+                let tid = self.queue.remove(finished_idx);
+                self.queue.push(tid);
+                Some(finished_idx)
+            }
+            _ => {
+                self.queue.remove(finished_idx);
+                if finished_idx < self.queue.len() {
+                    Some(finished_idx)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
     /// Tick called every UI frame: polls engine events, updates play count threshold & sleep fade.
     pub fn tick(&mut self, s: &Settings) -> Vec<String> {
         let mut notices = Vec::new();
@@ -405,7 +429,20 @@ impl Player {
         for ev in events {
             match ev {
                 EngineEvent::TrackStarted(src) => {
-                    self.index = Some(src.queue_index);
+                    let spontaneous_advance = matches!(
+                        self.index,
+                        Some(old_idx) if old_idx < self.queue.len() && old_idx != src.queue_index
+                    );
+                    if spontaneous_advance {
+                        if let Some(old_idx) = self.index {
+                            let new_idx = self.advance_completed_track(old_idx, &s.repeat);
+                            self.index = new_idx.or_else(|| {
+                                self.queue.iter().position(|&id| id == src.track_id)
+                            });
+                        }
+                    } else {
+                        self.index = Some(src.queue_index);
+                    }
                     self.current = self.lib.get_track(src.track_id);
                     self.counted_play = false;
                     self.sync_next_hint(s);
@@ -417,12 +454,31 @@ impl Player {
                     {
                         continue;
                     }
+                    self.counted_play = true;
+                    let cur_idx = self.index.filter(|&i| i < self.queue.len());
                     if self.sleep_mode == SleepMode::EndOfTrack {
                         self.sleep_mode = SleepMode::Off;
+                        if let Some(ci) = cur_idx {
+                            if s.repeat != "one" {
+                                let next_idx = self.advance_completed_track(ci, &s.repeat);
+                                self.index = next_idx;
+                                self.current = next_idx
+                                    .and_then(|ni| self.queue.get(ni).copied())
+                                    .and_then(|id| self.lib.get_track(id));
+                            }
+                        }
                         self.engine.stop();
+                        self.sync_next_hint(s);
                         notices.push("Sleep timer paused playback".into());
-                    } else if let Some(ni) = self.peek_next_index(s) {
-                        self.play_index(ni, 0.0, true, s);
+                    } else if let Some(ci) = cur_idx {
+                        if let Some(ni) = self.advance_completed_track(ci, &s.repeat) {
+                            self.play_index(ni, 0.0, true, s);
+                        } else {
+                            self.index = None;
+                            self.current = None;
+                            self.engine.stop();
+                            self.sync_next_hint(s);
+                        }
                     } else {
                         self.engine.stop();
                     }

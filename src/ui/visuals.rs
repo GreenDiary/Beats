@@ -4,6 +4,7 @@ use crate::audio::analyzer::{SharedAnalyzer, SpectrumAnalyzer};
 use crate::audio::decoder::StreamFormat;
 use crate::library::db::Track;
 use crate::library::lyrics::Lyrics;
+use crate::ui::shaper::ShapedTextCache;
 use crate::ui::style::{
     chip_button,
     ACCENT_RED, ACCENT_WHITE, BG_BLACK, BORDER_HAIRLINE, SURFACE_CARD, TEXT_MUTED, TEXT_PRIMARY,
@@ -181,6 +182,7 @@ pub fn paint_vinyl_hero(
 }
 
 /// Interactive click-to-seek synced lyrics viewer. Returns `Some(seek_sec)` when a line is clicked.
+#[allow(clippy::too_many_arguments)]
 pub fn show_lyrics_view(
     ui: &mut Ui,
     lyrics: &Lyrics,
@@ -189,6 +191,7 @@ pub fn show_lyrics_view(
     offset_sec: f32,
     font_size: f32,
     align_center: bool,
+    shaper: &mut ShapedTextCache,
     on_open_search: &mut bool,
 ) -> Option<f64> {
     let mut seek_to = None;
@@ -234,17 +237,7 @@ pub fn show_lyrics_view(
                     let col = if is_act { ACCENT_WHITE } else { TEXT_MUTED };
                     let sz = if is_act { font_size } else { (font_size * 0.82).max(14.0) };
                     let txt = if line.text.is_empty() { "· · ·" } else { &line.text };
-                    let rt = egui::RichText::new(txt).size(sz).color(col);
-                    let rt = if is_act { rt.strong() } else { rt };
-
-                    let resp = if align_center {
-                        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(rt).sense(Sense::click()).wrap())
-                        })
-                        .inner
-                    } else {
-                        ui.add(egui::Label::new(rt).sense(Sense::click()).wrap())
-                    };
+                    let resp = shaper.draw_line(ui, txt, sz, is_act, col, align_center, true);
                     if resp.clicked() {
                         seek_to = Some((line.time - offset_sec as f64).max(0.0));
                     }
@@ -254,16 +247,12 @@ pub fn show_lyrics_view(
                     ui.add_space(8.0);
                 }
             } else {
+                let plain_sz = (font_size * 0.85).max(15.0);
                 for line in lyrics.plain.lines() {
-                    let rt = egui::RichText::new(line)
-                        .size((font_size * 0.85).max(15.0))
-                        .color(TEXT_PRIMARY);
-                    if align_center {
-                        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-                            ui.label(rt);
-                        });
+                    if line.trim().is_empty() {
+                        ui.add_space(plain_sz * 0.55);
                     } else {
-                        ui.label(rt);
+                        shaper.draw_line(ui, line, plain_sz, false, TEXT_PRIMARY, align_center, false);
                     }
                     ui.add_space(4.0);
                 }

@@ -1,6 +1,7 @@
 //! SQLite-backed music library with WAL mode, smart lists, and custom playlists.
 use crate::config::data_dir;
 use rusqlite::{params, Connection, OptionalExtension, Row};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -878,8 +879,22 @@ impl Library {
         )
     }
 
-    pub fn add_to_playlist(&self, pid: i64, track_ids: &[i64]) {
+    /// Add tracks to a playlist, skipping any track already present.
+    /// Returns `(added_count, skipped_count)`.
+    pub fn add_to_playlist(&self, pid: i64, track_ids: &[i64]) -> (usize, usize) {
+        let mut added = 0usize;
+        let mut skipped = 0usize;
         if let Ok(conn) = self.write_conn.lock() {
+            let mut existing: HashSet<i64> = HashSet::new();
+            if let Ok(mut stmt) =
+                conn.prepare("SELECT track_id FROM playlist_items WHERE playlist_id = ?1")
+            {
+                if let Ok(rows) = stmt.query_map(params![pid], |r| r.get::<_, i64>(0)) {
+                    for id in rows.flatten() {
+                        existing.insert(id);
+                    }
+                }
+            }
             let mut pos: i64 = conn
                 .query_row(
                     "SELECT COALESCE(MAX(pos), -1) + 1 FROM playlist_items WHERE playlist_id = ?1",
@@ -888,23 +903,76 @@ impl Library {
                 )
                 .unwrap_or(0);
             for &tid in track_ids {
-                let _ = conn.execute(
-                    "INSERT INTO playlist_items(playlist_id, track_id, pos) VALUES (?1, ?2, ?3)",
-                    params![pid, tid, pos],
-                );
-                pos += 1;
+                if !existing.insert(tid) {
+                    skipped += 1;
+                    continue;
+                }
+                if conn
+                    .execute(
+                        "INSERT INTO playlist_items(playlist_id, track_id, pos) VALUES (?1, ?2, ?3)",
+                        params![pid, tid, pos],
+                    )
+                    .is_ok()
+                {
+                    pos += 1;
+                    added += 1;
+                }
             }
         }
+        (added, skipped)
+    }
+
+    /// Remove a track from a specific playlist and compact item positions.
+    pub fn remove_from_playlist(&self, pid: i64, track_id: i64) -> bool {
+        if let Ok(conn) = self.write_conn.lock() {
+            let removed = conn
+                .execute(
+                    "DELETE FROM playlist_items WHERE playlist_id = ?1 AND track_id = ?2",
+                    params![pid, track_id],
+                )
+                .unwrap_or(0);
+            if removed > 0 {
+                let remaining: Vec<i64> = conn
+                    .prepare(
+                        "SELECT track_id FROM playlist_items WHERE playlist_id = ?1 ORDER BY pos",
+                    )
+                    .ok()
+                    .and_then(|mut s| {
+                        s.query_map(params![pid], |r| r.get::<_, i64>(0))
+                            .ok()
+                            .map(|rows| rows.flatten().collect())
+                    })
+                    .unwrap_or_default();
+                let _ = conn.execute(
+                    "DELETE FROM playlist_items WHERE playlist_id = ?1",
+                    params![pid],
+                );
+                for (pos, tid) in remaining.into_iter().enumerate() {
+                    let _ = conn.execute(
+                        "INSERT INTO playlist_items(playlist_id, track_id, pos) VALUES (?1, ?2, ?3)",
+                        params![pid, tid, pos as i64],
+                    );
+                }
+                return true;
+            }
+        }
+        false
     }
 
     pub fn replace_playlist_items(&self, pid: i64, track_ids: &[i64]) {
         if let Ok(conn) = self.write_conn.lock() {
             let _ = conn.execute("DELETE FROM playlist_items WHERE playlist_id = ?1", params![pid]);
-            for (pos, &tid) in track_ids.iter().enumerate() {
+            let mut seen: HashSet<i64> = HashSet::new();
+            let mut pos = 0_i64;
+            for &tid in track_ids {
+                if !seen.insert(tid) {
+                    continue;
+                }
                 let _ = conn.execute(
                     "INSERT INTO playlist_items(playlist_id, track_id, pos) VALUES (?1, ?2, ?3)",
-                    params![pid, tid, pos as i64],
+                    params![pid, tid, pos],
                 );
+                pos += 1;
             }
             let _ = conn.execute(
                 "UPDATE playlists SET synced = ?2 WHERE id = ?1",
@@ -914,7 +982,7 @@ impl Library {
     }
 
     /// Replace a streamed track ID with its newly downloaded local track ID across all playlists,
-    /// preserving play counts and favorite state.
+    /// preserving play counts and favorite state without introducing duplicate playlist entries.
     pub fn replace_stream_with_local(&self, stream_track_id: i64, local_track_id: i64) {
         if let Ok(conn) = self.write_conn.lock() {
             if let Ok((plays, fav)) = conn.query_row(
@@ -927,6 +995,11 @@ impl Library {
                     params![local_track_id, plays, fav],
                 );
             }
+            // If a playlist already contains the local track, drop the redundant stream row first
+            let _ = conn.execute(
+                "DELETE FROM playlist_items WHERE track_id = ?1 AND playlist_id IN (SELECT playlist_id FROM playlist_items WHERE track_id = ?2)",
+                params![stream_track_id, local_track_id],
+            );
             let _ = conn.execute(
                 "UPDATE playlist_items SET track_id = ?2 WHERE track_id = ?1",
                 params![stream_track_id, local_track_id],
@@ -1039,5 +1112,29 @@ mod tests {
             lib.album_track_count_and_max(root, Path::new(root), "Greatest Hits", "ABBA", 1),
             (4, 4)
         );
+    }
+
+    #[test]
+    fn playlist_dedup_and_remove() {
+        let lib = Library::open(Path::new(":memory:")).expect("in-memory db");
+        let mut ids = Vec::new();
+        for i in 1..=3 {
+            let t = Track {
+                path: format!("/music/song_{i}.flac"),
+                source: "local".into(),
+                title: format!("Song {i}"),
+                artist: "Artist".into(),
+                ..Default::default()
+            };
+            ids.push(lib.upsert_track(&t).unwrap());
+        }
+        let pid = lib.create_playlist("Road Trip", None, None, None).unwrap();
+        assert_eq!(lib.add_to_playlist(pid, &[ids[0], ids[1], ids[0]]), (2, 1));
+        assert_eq!(lib.add_to_playlist(pid, &[ids[1], ids[2]]), (1, 1));
+        assert_eq!(lib.playlist_tracks(pid).len(), 3);
+        assert!(lib.remove_from_playlist(pid, ids[1]));
+        let remaining: Vec<i64> = lib.playlist_tracks(pid).into_iter().map(|t| t.id).collect();
+        assert_eq!(remaining, vec![ids[0], ids[2]]);
+        assert!(!lib.remove_from_playlist(pid, ids[1]));
     }
 }

@@ -325,6 +325,14 @@ fn check_and_apply_update(manual: bool) -> Result<(), String> {
         let old_path = sibling_path(&exe, ".old");
         download_verified_pe(download_url, expected_size, &new_path)?;
 
+        // Guard against an infinite update loop if a release asset accidentally matches the running binary.
+        if let (Ok(cur_bytes), Ok(new_bytes)) = (fs::read(&exe), fs::read(&new_path)) {
+            if cur_bytes == new_bytes {
+                let _ = fs::remove_file(&new_path);
+                return Err("Downloaded binary is identical to the running version".into());
+            }
+        }
+
         // Atomic Windows swap while running: rename active exe -> .old, then .new -> active exe.
         let _ = fs::remove_file(&old_path);
         if let Err(e) = fs::rename(&exe, &old_path) {
