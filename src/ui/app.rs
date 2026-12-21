@@ -205,7 +205,7 @@ pub struct BeatsApp {
     pub output_devices: Vec<String>,
     pub scan_status: Option<String>,
     pub active_download_title: Option<String>,
-    pub toast: Option<(String, Instant)>,
+    pub toasts: Vec<(String, Instant)>,
 
     // Visual helpers & viewports
     pub art: ArtCache,
@@ -215,10 +215,8 @@ pub struct BeatsApp {
     pub selected_tracks: HashSet<i64>,
     last_selected_idx: Option<usize>,
     was_scanner_paused: bool,
-    last_queue_active: Option<(Option<usize>, Option<i64>)>,
     last_queue_removed_gen: u64,
     queue_slide_px: f32,
-    queue_scroll_anim: Option<(f32, f32)>,
     last_row_play: Option<(i64, Instant)>,
     pub shaped_text: ShapedTextCache,
     pub tag_editor: TagEditorState,
@@ -342,7 +340,7 @@ impl BeatsApp {
             output_devices: list_output_devices(),
             scan_status: None,
             active_download_title: None,
-            toast: None,
+            toasts: Vec::new(),
             art: ArtCache::new(),
             fft: SpectrumAnalyzer::new(),
             logo_tex: Some(logo_tex),
@@ -350,10 +348,8 @@ impl BeatsApp {
             selected_tracks: HashSet::new(),
             last_selected_idx: None,
             was_scanner_paused: false,
-            last_queue_active: None,
             last_queue_removed_gen: 0,
             queue_slide_px: 0.0,
-            queue_scroll_anim: None,
             last_row_play: None,
             shaped_text: ShapedTextCache::new(),
             tag_editor: TagEditorState::new(),
@@ -395,7 +391,16 @@ impl BeatsApp {
         } else {
             raw
         };
-        self.toast = Some((clean, Instant::now() + Duration::from_secs(4)));
+        let exp = Instant::now() + Duration::from_secs(4);
+        if let Some(existing) = self.toasts.iter_mut().find(|(m, _)| m == &clean) {
+            existing.1 = exp;
+            return;
+        }
+        self.toasts.push((clean, exp));
+        if self.toasts.len() > 3 {
+            let excess = self.toasts.len() - 3;
+            self.toasts.drain(0..excess);
+        }
     }
 
     fn open_tag_editor(&mut self, tracks: Vec<Track>, ctx: &Context) {
@@ -1751,43 +1756,15 @@ impl BeatsApp {
                             ctx.request_repaint();
                         }
                     }
-                    let cur_key = (cur_idx, cur_id);
-                    let row_stride = 52.0 + ui.spacing().item_spacing.y;
-                    if let Some(ci) = cur_idx {
-                        if self.last_queue_active != Some(cur_key) {
-                            let target = (ci as f32 * row_stride).max(0.0);
-                            if ci > 0 {
-                                let start = self.queue_scroll_anim.map(|(c, _)| c).unwrap_or(0.0);
-                                self.queue_scroll_anim = Some((start, target));
-                            } else {
-                                self.queue_scroll_anim = None;
-                            }
-                        }
-                    }
-                    self.last_queue_active = Some(cur_key);
-
-                    let user_scrolled = ui.input(|i| i.raw_scroll_delta.y.abs() > 0.5);
-                    if user_scrolled {
-                        self.queue_scroll_anim = None;
-                    }
-                    let mut q_scroll = ScrollArea::vertical()
+                    let q_scroll = ScrollArea::vertical()
                         .id_salt("queue_drawer_scroll")
                         .auto_shrink([false, false]);
-                    if let Some((cur_off, target_off)) = self.queue_scroll_anim {
-                        let next_off = cur_off + (target_off - cur_off) * (1.0 - (-dt * 12.0).exp());
-                        if (target_off - next_off).abs() <= 0.6 {
-                            q_scroll = q_scroll.vertical_scroll_offset(target_off);
-                            self.queue_scroll_anim = None;
-                        } else {
-                            q_scroll = q_scroll.vertical_scroll_offset(next_off);
-                            self.queue_scroll_anim = Some((next_off, target_off));
-                            ctx.request_repaint();
+                    ui.scope(|ui| {
+                        ui.set_clip_rect(ui.available_rect_before_wrap());
+                        if self.queue_slide_px > 0.25 {
+                            ui.add_space(self.queue_slide_px);
                         }
-                    }
-                    if self.queue_slide_px > 0.25 {
-                        ui.add_space(self.queue_slide_px);
-                    }
-                    q_scroll.show_rows(ui, 52.0, tracks.len(), |ui, range| {
+                        q_scroll.show_rows(ui, 52.0, tracks.len(), |ui, range| {
                         for i in range {
                             let t = &tracks[i];
                             let is_cur = cur_idx == Some(i) || (cur_idx.is_none() && cur_id == Some(t.id));
@@ -1852,7 +1829,7 @@ impl BeatsApp {
                                     });
                                 },
                             );
-                            if (row_resp.clicked() || row_resp.double_clicked()) && !close_clicked {
+                            if row_resp.double_clicked() && !close_clicked {
                                 play_i = Some(i);
                             }
                             row_resp.context_menu(|ui| {
@@ -1861,6 +1838,7 @@ impl BeatsApp {
                                 }
                             });
                         }
+                    });
                     });
                     self.queue_tracks_cache = tracks;
                     if let Some((i, act)) = menu_action {
@@ -2297,7 +2275,6 @@ impl BeatsApp {
                             self.selected_tracks.clear();
                             self.selected_tracks.insert(t.id);
                             self.last_selected_idx = Some(row_i);
-                            play_idx = Some(row_i);
                         }
                     }
                     resp.context_menu(|ui| {
@@ -2643,7 +2620,7 @@ impl BeatsApp {
                                     })
                                     .response
                                     .interact(Sense::click());
-                                if resp.clicked() || resp.double_clicked() {
+                                if resp.double_clicked() {
                                     want_play = true;
                                 }
                                 if want_play && self.should_play_row(t.id) {
@@ -2946,7 +2923,7 @@ impl BeatsApp {
                         });
                     },
                 );
-                if !dl_clicked && (row_resp.clicked() || row_resp.double_clicked()) {
+                if !dl_clicked && row_resp.double_clicked() {
                     stream_play_idx = Some(idx);
                 }
             }
@@ -4079,17 +4056,15 @@ impl eframe::App for BeatsApp {
             });
 
         // Unified non-overlapping AMOLED notification stack (identical borders, wrapping & vertical spacing)
+        let now = Instant::now();
+        self.toasts.retain(|(_, until)| *until > now);
         let active_dl = self.downloader.active_count();
-        let active_toast = match self.toast {
-            Some((ref msg, until)) if Instant::now() < until => Some(msg.clone()),
-            Some(_) => {
-                self.toast = None;
-                None
-            }
-            None => None,
-        };
-        if active_dl > 0 || active_toast.is_some() {
-            let max_toast_w = (ctx.screen_rect().width() - 48.0).clamp(220.0, 480.0);
+        if !self.toasts.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        if active_dl > 0 || !self.toasts.is_empty() {
+            let max_toast_w = (ctx.screen_rect().width() - 48.0).clamp(240.0, 480.0);
+            let active_toasts: Vec<String> = self.toasts.iter().map(|(m, _)| m.clone()).collect();
             let toast_frame = |border_col: Color32| {
                 egui::Frame::none()
                     .fill(BG_BLACK)
@@ -4098,28 +4073,62 @@ impl eframe::App for BeatsApp {
                     .inner_margin(egui::Margin::symmetric(14.0, 8.0))
             };
             egui::Area::new(egui::Id::new("beats_notifications"))
+                .order(egui::Order::Foreground)
                 .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-18.0, -108.0))
                 .show(ctx, |ui| {
                     ui.set_max_width(max_toast_w);
-                    ui.with_layout(Layout::bottom_up(Align::Max), |ui| {
+                    ui.with_layout(Layout::top_down(Align::Max), |ui| {
                         ui.spacing_mut().item_spacing.y = 8.0;
+                        for msg in active_toasts {
+                            let is_offline = msg == OFFLINE_MSG;
+                            let is_err = is_offline
+                                || msg.starts_with("Download failed")
+                                || msg.starts_with("Playback error")
+                                || msg.starts_with("Sync failed")
+                                || msg.contains("failed:");
+                            let border_col = if is_err { ACCENT_RED } else { ACCENT_GREEN };
+                            let text_w = (max_toast_w - 64.0).max(140.0);
+                            toast_frame(border_col).show(ui, |ui| {
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if is_offline {
+                                        paint_offline_icon(ui, 16.0, ACCENT_RED);
+                                    } else {
+                                        paint_status_dot(ui, 3.8, border_col);
+                                    }
+                                    ui.vertical(|ui| {
+                                        ui.set_max_width(text_w);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(msg).small().strong().color(ACCENT_WHITE),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                                });
+                            });
+                        }
                         if active_dl > 0 {
                             let label = match self.active_download_title {
                                 Some(ref t) if active_dl > 1 => format!("{t}  (+{} queued)", active_dl - 1),
                                 Some(ref t) => t.clone(),
                                 None => format!("{active_dl} track(s) in queue"),
                             };
+                            let text_w = (max_toast_w - 168.0).max(120.0);
                             toast_frame(ACCENT_GREEN).show(ui, |ui| {
-                                ui.set_max_width(max_toast_w - 28.0);
-                                ui.horizontal(|ui| {
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
                                     paint_status_dot(ui, 3.8, ACCENT_GREEN);
                                     ui.label(RichText::new("DOWNLOADING").monospace().small().strong().color(ACCENT_GREEN));
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(label).small().strong().color(ACCENT_WHITE),
-                                        )
-                                        .wrap(),
-                                    );
+                                    ui.vertical(|ui| {
+                                        ui.set_max_width(text_w);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(label).small().strong().color(ACCENT_WHITE),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
                                     if close_button(ui, 16.0)
                                         .on_hover_text("Cancel downloads")
                                         .clicked()
@@ -4128,31 +4137,6 @@ impl eframe::App for BeatsApp {
                                         self.active_download_title = None;
                                         self.toast("Cancelled downloads");
                                     }
-                                });
-                            });
-                        }
-                        if let Some(msg) = active_toast {
-                            let is_offline = msg == OFFLINE_MSG;
-                            let is_err = is_offline
-                                || msg.starts_with("Download failed")
-                                || msg.starts_with("Playback error")
-                                || msg.starts_with("Sync failed")
-                                || msg.contains("failed:");
-                            let border_col = if is_err { ACCENT_RED } else { ACCENT_GREEN };
-                            toast_frame(border_col).show(ui, |ui| {
-                                ui.set_max_width(max_toast_w - 28.0);
-                                ui.horizontal(|ui| {
-                                    if is_offline {
-                                        paint_offline_icon(ui, 16.0, ACCENT_RED);
-                                    } else {
-                                        paint_status_dot(ui, 3.8, border_col);
-                                    }
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(msg).small().strong().color(ACCENT_WHITE),
-                                        )
-                                        .wrap(),
-                                    );
                                 });
                             });
                         }

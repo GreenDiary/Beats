@@ -1,9 +1,9 @@
-# Beats — Engineering Architecture & Developer Reference (`v1.5.7`)
+# Beats — Engineering Architecture & Developer Reference (`v1.5.8`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~19,700 LOC · **Stable Release:** `v1.5.7`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~19,700 LOC · **Stable Release:** `v1.5.8`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
-This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.7`.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.8`.
 
 ---
 
@@ -28,7 +28,7 @@ This document is the canonical engineering blueprint for **Beats**. It documents
 
 Beats is engineered around four strict invariants that separate it from Electron/Chromium desktop players:
 
-| Engineering Pillar | Concrete Target / Implementation in `v1.5.7` |
+| Engineering Pillar | Concrete Target / Implementation in `v1.5.8` |
 | :--- | :--- |
 | **Ultra-Low Memory Footprint** | **15–20 MB idle RAM** / **55–60 MB active RAM**, **~20 MB** stripped LTO binary (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`). |
 | **Glitch-Free Real-Time Audio** | Wait-free, lock-free **SPSC ring buffer** (`SpscAudioRing`, 262,144 stereo frames = 2.0 MB fixed allocation), elevated OS thread priorities, and Windows 11 EcoQoS (`ProcessPowerThrottling`) opt-out so minimized playback never stutters. |
@@ -475,3 +475,9 @@ Every item below was encountered and solved during Beats development. Future mai
 - **Accent-bordered right-click action menus (`style.rs`):** Elevated `visuals.window_fill` (`#181818`) and added a subtle green accent `window_stroke` (`rgba(30, 215, 96, 95)`) so context menus and submenus stand out crisply against `#121212`.
 - **About & Sidebar polish (`app.rs`):** Removed the duplicate leading `"MIT License"` line inside the About license body, and made sidebar saved-playlist `×` buttons hover-only while reserving the `20 px` slot so labels never shift.
 - **Unified non-overlapping notification stack (`app.rs`):** Merged `beats_dl_toast` and `beats_toast` into a single `Layout::bottom_up` `beats_notifications` area with identical frames, borders, wrapping, and an explicit `8 px` vertical gap.
+
+### 13.11 v1.5.8 — Select-Only Single Click, Pure-Black Context Menu, Lightweight Queue Slide & Non-Colliding Notification Stack (`style.rs`, `app.rs`)
+- **Single-click select-only rollback (`app.rs`):** Track tables restore single-click selection (`Ctrl`/`Shift` multi-select preserved) while double-click and cover-art / `▶` clicks trigger playback across track tables, Queue, Home Recently Played, and Streaming results.
+- **Borderless pure-black context menus (`style.rs`):** `visuals.window_fill = BG_BLACK` (`#000000`, matching the bottom player strip) with `visuals.window_stroke = Stroke::NONE` removes the green border while giving clean contrast over `#121212` panels.
+- **Lightweight 1-row queue slide (`app.rs`):** Removed `queue_scroll_anim` and `last_queue_active` so large queues never animate across hundreds of rows; retained only the clipped 1-row `queue_slide_px` ease when a completed track leaves the queue.
+- **Non-colliding, button-independent notifications (`app.rs`):** Upgraded `toast: Option<_>` to a bounded `toasts: Vec<(String, Instant)>` queue rendered in a foreground `Area` (`Order::Foreground`, `Layout::top_down(Align::Max)` with explicit inner `Layout::left_to_right(Align::Center)` and bounded wrapped text containers) so `● DOWNLOADING` stays left, `×` stays right, wrapped notifications never overlap, and unrelated button presses never overwrite or disturb active toasts.

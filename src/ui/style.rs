@@ -1,4 +1,4 @@
-//! Beats v1.5.7 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
+//! Beats v1.5.8 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
 //! zero lines/borders, ambient cross-fade header glow, and vibrant #1ED760 green + #FFFFFF accents).
 use egui::{
     epaint::{Mesh, Vertex, WHITE_UV},
@@ -97,14 +97,14 @@ pub fn apply_amoled_style(ctx: &Context) {
 
     // Pure #000000 outer shell with #121212 floating panels and #242424 borderless inputs
     visuals.panel_fill = BG_BLACK;
-    visuals.window_fill = Color32::from_rgb(24, 24, 24);
+    visuals.window_fill = BG_BLACK;
     visuals.extreme_bg_color = SURFACE_PILL;
     visuals.faint_bg_color = SURFACE_CARD;
     visuals.code_bg_color = SURFACE_CARD;
     visuals.override_text_color = None;
 
     visuals.window_rounding = Rounding::same(10.0);
-    visuals.window_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(30, 215, 96, 95));
+    visuals.window_stroke = Stroke::NONE;
     visuals.popup_shadow = egui::epaint::Shadow::NONE;
     visuals.window_shadow = egui::epaint::Shadow::NONE;
 
