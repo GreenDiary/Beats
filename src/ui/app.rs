@@ -216,6 +216,10 @@ pub struct BeatsApp {
     last_selected_idx: Option<usize>,
     was_scanner_paused: bool,
     last_queue_active: Option<(Option<usize>, Option<i64>)>,
+    last_queue_removed_gen: u64,
+    queue_slide_px: f32,
+    queue_scroll_anim: Option<(f32, f32)>,
+    last_row_play: Option<(i64, Instant)>,
     pub shaped_text: ShapedTextCache,
     pub tag_editor: TagEditorState,
     pub lyrics_search: LyricsSearchState,
@@ -347,6 +351,10 @@ impl BeatsApp {
             last_selected_idx: None,
             was_scanner_paused: false,
             last_queue_active: None,
+            last_queue_removed_gen: 0,
+            queue_slide_px: 0.0,
+            queue_scroll_anim: None,
+            last_row_play: None,
             shaped_text: ShapedTextCache::new(),
             tag_editor: TagEditorState::new(),
             lyrics_search: LyricsSearchState::new(),
@@ -366,6 +374,18 @@ impl BeatsApp {
         };
         app.refresh_caches();
         app
+    }
+
+    /// Debounces rapid duplicate click+double-click triggers on the same song row.
+    fn should_play_row(&mut self, track_id: i64) -> bool {
+        let now = Instant::now();
+        if let Some((prev_id, when)) = self.last_row_play {
+            if prev_id == track_id && now.duration_since(when) < Duration::from_millis(450) {
+                return false;
+            }
+        }
+        self.last_row_play = Some((track_id, now));
+        true
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {
@@ -1353,6 +1373,12 @@ impl BeatsApp {
                                     next_page = Some(p);
                                 }
                             } else {
+                                let pl_row_rect = ui.available_rect_before_wrap();
+                                let pl_row_rect = Rect::from_min_size(
+                                    pl_row_rect.min,
+                                    vec2(pl_row_rect.width(), 34.0),
+                                );
+                                let row_hovered = ui.rect_contains_pointer(pl_row_rect);
                                 ui.horizontal(|ui| {
                                     let row_w = (ui.available_width() - 24.0).max(80.0);
                                     ui.allocate_ui(vec2(row_w, 34.0), |ui| {
@@ -1360,17 +1386,21 @@ impl BeatsApp {
                                             next_page = Some(p);
                                         }
                                     });
-                                    let (x_rect, x_resp) = ui.allocate_exact_size(vec2(20.0, 34.0), Sense::click());
-                                    let x_resp = x_resp
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .on_hover_text("Remove playlist");
-                                    let c = x_rect.center();
-                                    let d = 3.8;
-                                    let col = if x_resp.hovered() { ACCENT_RED } else { TEXT_MUTED };
-                                    ui.painter().line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], Stroke::new(1.4_f32, col));
-                                    ui.painter().line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], Stroke::new(1.4_f32, col));
-                                    if x_resp.clicked() {
-                                        del_pl_id = Some(pl.id);
+                                    if row_hovered {
+                                        let (x_rect, x_resp) = ui.allocate_exact_size(vec2(20.0, 34.0), Sense::click());
+                                        let x_resp = x_resp
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .on_hover_text("Remove playlist");
+                                        let c = x_rect.center();
+                                        let d = 3.8;
+                                        let col = if x_resp.hovered() { ACCENT_RED } else { TEXT_MUTED };
+                                        ui.painter().line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], Stroke::new(1.4_f32, col));
+                                        ui.painter().line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], Stroke::new(1.4_f32, col));
+                                        if x_resp.clicked() {
+                                            del_pl_id = Some(pl.id);
+                                        }
+                                    } else {
+                                        ui.allocate_space(vec2(20.0, 34.0));
                                     }
                                 });
                             }
@@ -1708,17 +1738,55 @@ impl BeatsApp {
                     let mut menu_action: Option<(usize, TrackMenuAction)> = None;
                     let playlists = self.playlists_cache.clone();
 
+                    let dt = ctx.input(|i| i.unstable_dt).clamp(0.001, 0.05);
+                    if self.player.queue_removed_gen != self.last_queue_removed_gen {
+                        self.last_queue_removed_gen = self.player.queue_removed_gen;
+                        self.queue_slide_px = 52.0;
+                    }
+                    if self.queue_slide_px > 0.25 {
+                        self.queue_slide_px *= (-dt * 12.0).exp();
+                        if self.queue_slide_px <= 0.25 {
+                            self.queue_slide_px = 0.0;
+                        } else {
+                            ctx.request_repaint();
+                        }
+                    }
                     let cur_key = (cur_idx, cur_id);
-                    let mut q_scroll = ScrollArea::vertical()
-                        .id_salt("queue_drawer_scroll")
-                        .auto_shrink([false, false]);
+                    let row_stride = 52.0 + ui.spacing().item_spacing.y;
                     if let Some(ci) = cur_idx {
                         if self.last_queue_active != Some(cur_key) {
-                            let row_stride = 52.0 + ui.spacing().item_spacing.y;
-                            q_scroll = q_scroll.vertical_scroll_offset((ci as f32 * row_stride).max(0.0));
+                            let target = (ci as f32 * row_stride).max(0.0);
+                            if ci > 0 {
+                                let start = self.queue_scroll_anim.map(|(c, _)| c).unwrap_or(0.0);
+                                self.queue_scroll_anim = Some((start, target));
+                            } else {
+                                self.queue_scroll_anim = None;
+                            }
                         }
                     }
                     self.last_queue_active = Some(cur_key);
+
+                    let user_scrolled = ui.input(|i| i.raw_scroll_delta.y.abs() > 0.5);
+                    if user_scrolled {
+                        self.queue_scroll_anim = None;
+                    }
+                    let mut q_scroll = ScrollArea::vertical()
+                        .id_salt("queue_drawer_scroll")
+                        .auto_shrink([false, false]);
+                    if let Some((cur_off, target_off)) = self.queue_scroll_anim {
+                        let next_off = cur_off + (target_off - cur_off) * (1.0 - (-dt * 12.0).exp());
+                        if (target_off - next_off).abs() <= 0.6 {
+                            q_scroll = q_scroll.vertical_scroll_offset(target_off);
+                            self.queue_scroll_anim = None;
+                        } else {
+                            q_scroll = q_scroll.vertical_scroll_offset(next_off);
+                            self.queue_scroll_anim = Some((next_off, target_off));
+                            ctx.request_repaint();
+                        }
+                    }
+                    if self.queue_slide_px > 0.25 {
+                        ui.add_space(self.queue_slide_px);
+                    }
                     q_scroll.show_rows(ui, 52.0, tracks.len(), |ui, range| {
                         for i in range {
                             let t = &tracks[i];
@@ -1744,7 +1812,8 @@ impl BeatsApp {
                                     .layout(Layout::left_to_right(Align::Center)),
                                 |ui| {
                                     let tex = self.art.get(t, &self.settings.folder_art_names);
-                                    if paint_cover_thumb(ui, 36.0, tex, 7.0).clicked() {
+                                    let thumb_r = paint_cover_thumb(ui, 36.0, tex, 7.0);
+                                    if thumb_r.clicked() || thumb_r.double_clicked() {
                                         play_i = Some(i);
                                     }
                                     if is_cur {
@@ -1783,7 +1852,7 @@ impl BeatsApp {
                                     });
                                 },
                             );
-                            if row_resp.clicked() && !close_clicked {
+                            if (row_resp.clicked() || row_resp.double_clicked()) && !close_clicked {
                                 play_i = Some(i);
                             }
                             row_resp.context_menu(|ui| {
@@ -1804,7 +1873,11 @@ impl BeatsApp {
                     if let Some(i) = rem_i {
                         self.player.remove_from_queue(i, &self.settings);
                     } else if let Some(i) = play_i {
-                        self.player.play_index(i, 0.0, true, &self.settings);
+                        if let Some(&tid) = self.player.queue.get(i) {
+                            if self.should_play_row(tid) {
+                                self.player.play_index(i, 0.0, true, &self.settings);
+                            }
+                        }
                     }
                 });
             });
@@ -2139,7 +2212,8 @@ impl BeatsApp {
                             }
                             // Cover art thumbnail for EVERY track row
                             let tex = self.art.get(t, &self.settings.folder_art_names);
-                            if paint_cover_thumb(ui, 38.0, tex, 8.0).clicked() {
+                            let thumb_r = paint_cover_thumb(ui, 38.0, tex, 8.0);
+                            if thumb_r.clicked() || thumb_r.double_clicked() {
                                 play_idx = Some(row_i);
                             }
                             ui.add_space(6.0);
@@ -2223,6 +2297,7 @@ impl BeatsApp {
                             self.selected_tracks.clear();
                             self.selected_tracks.insert(t.id);
                             self.last_selected_idx = Some(row_i);
+                            play_idx = Some(row_i);
                         }
                     }
                     resp.context_menu(|ui| {
@@ -2303,8 +2378,12 @@ impl BeatsApp {
             }
         }
         if let Some(i) = play_idx {
-            let ids: Vec<i64> = filtered.iter().map(|t| t.id).collect();
-            self.player.play_tracks(ids, i, &self.settings);
+            if let Some(tr) = filtered.get(i) {
+                if self.should_play_row(tr.id) {
+                    let ids: Vec<i64> = filtered.iter().map(|t| t.id).collect();
+                    self.player.play_tracks(ids, i, &self.settings);
+                }
+            }
         }
     }
 
@@ -2554,18 +2633,20 @@ impl BeatsApp {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 let tex = self.art.get(t, &self.settings.folder_art_names);
-                                if paint_cover_thumb(ui, 38.0, tex, 8.0).clicked() {
-                                    let ids: Vec<i64> = recent.iter().map(|x| x.id).collect();
-                                    self.player.play_tracks(ids, i, &self.settings);
-                                }
+                                let thumb_r = paint_cover_thumb(ui, 38.0, tex, 8.0);
+                                let mut want_play = thumb_r.clicked() || thumb_r.double_clicked();
                                 ui.add_space(6.0);
                                 let resp = ui
                                     .vertical(|ui| {
                                         ui.label(RichText::new(&t.title).strong().color(TEXT_PRIMARY));
                                         ui.label(RichText::new(&t.artist).small().color(TEXT_SECONDARY));
                                     })
-                                    .response;
-                                if resp.interact(Sense::click()).clicked() {
+                                    .response
+                                    .interact(Sense::click());
+                                if resp.clicked() || resp.double_clicked() {
+                                    want_play = true;
+                                }
+                                if want_play && self.should_play_row(t.id) {
                                     let ids: Vec<i64> = recent.iter().map(|x| x.id).collect();
                                     self.player.play_tracks(ids, i, &self.settings);
                                 }
@@ -2825,41 +2906,68 @@ impl BeatsApp {
         }
 
         let results = self.stream_results.clone();
+        let mut stream_play_idx: Option<usize> = None;
         ScrollArea::vertical().show(ui, |ui| {
             for (idx, item) in results.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    if chip_button(ui, "▶", false).clicked() {
-                        let mut ids = Vec::with_capacity(results.len());
-                        let mut start_idx = 0usize;
-                        for (j, r) in results.iter().enumerate() {
-                            if let Some(&id) = self.upsert_stream_items(std::slice::from_ref(r)).first() {
-                                if j == idx {
-                                    start_idx = ids.len();
+                let row_w = ui.available_width();
+                let (row_rect, row_resp) = ui.allocate_exact_size(vec2(row_w, 34.0), Sense::click());
+                if ui.rect_contains_pointer(row_rect) {
+                    ui.painter().rect_filled(row_rect, Rounding::same(6.0), SURFACE_HOVER);
+                }
+                let inner_rect = row_rect.shrink2(vec2(6.0, 2.0));
+                let mut dl_clicked = false;
+                ui.allocate_new_ui(
+                    egui::UiBuilder::new()
+                        .max_rect(inner_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                    |ui| {
+                        let play_r = chip_button(ui, "▶", false);
+                        if play_r.clicked() || play_r.double_clicked() {
+                            stream_play_idx = Some(idx);
+                        }
+                        if download_icon_button(ui, 24.0).on_hover_text("Download offline").clicked() {
+                            dl_clicked = true;
+                            let ids = self.upsert_stream_items(std::slice::from_ref(item));
+                            if let Some(&id) = ids.first() {
+                                if let Some(t) = self.lib.get_track(id) {
+                                    self.downloader.enqueue(t, &self.settings);
+                                    self.toast(format!("Queued download: {}", item.title));
                                 }
-                                ids.push(id);
                             }
                         }
-                        if !ids.is_empty() {
-                            self.player.play_tracks(ids, start_idx, &self.settings);
-                        }
-                    }
-                    if download_icon_button(ui, 24.0).on_hover_text("Download offline").clicked() {
-                        let ids = self.upsert_stream_items(std::slice::from_ref(item));
-                        if let Some(&id) = ids.first() {
-                            if let Some(t) = self.lib.get_track(id) {
-                                self.downloader.enqueue(t, &self.settings);
-                                self.toast(format!("Queued download: {}", item.title));
-                            }
-                        }
-                    }
-                    ui.label(RichText::new(&item.title).strong().color(TEXT_PRIMARY));
-                    ui.label(RichText::new(&item.artist).small().color(TEXT_SECONDARY));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(fmt_time(item.duration)).monospace().small().color(TEXT_MUTED));
-                    });
-                });
+                        let max_text_w = (ui.available_width() - 62.0).max(120.0);
+                        ui.horizontal(|ui| {
+                            ui.set_max_width(max_text_w);
+                            ui.add(egui::Label::new(RichText::new(&item.title).strong().color(TEXT_PRIMARY)).truncate());
+                            ui.add(egui::Label::new(RichText::new(&item.artist).small().color(TEXT_SECONDARY)).truncate());
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(RichText::new(fmt_time(item.duration)).monospace().small().color(TEXT_MUTED));
+                        });
+                    },
+                );
+                if !dl_clicked && (row_resp.clicked() || row_resp.double_clicked()) {
+                    stream_play_idx = Some(idx);
+                }
             }
         });
+        if let Some(idx) = stream_play_idx {
+            let mut ids = Vec::with_capacity(results.len());
+            let mut start_idx = 0usize;
+            for (j, r) in results.iter().enumerate() {
+                if let Some(&id) = self.upsert_stream_items(std::slice::from_ref(r)).first() {
+                    if j == idx {
+                        start_idx = ids.len();
+                    }
+                    ids.push(id);
+                }
+            }
+            if let Some(&start_id) = ids.get(start_idx) {
+                if self.should_play_row(start_id) {
+                    self.player.play_tracks(ids, start_idx, &self.settings);
+                }
+            }
+        }
     }
 
     fn show_settings(&mut self, ui: &mut Ui, tab: SettingsTab) {
@@ -3397,9 +3505,14 @@ impl BeatsApp {
                 ui.set_width(ui.available_width());
                 paint_nothing_text(ui, "MIT LICENSE", 12.0, ACCENT_WHITE);
                 ui.add_space(8.0);
+                let license_body = LICENSE_TEXT
+                    .trim()
+                    .strip_prefix("MIT License")
+                    .map(str::trim_start)
+                    .unwrap_or_else(|| LICENSE_TEXT.trim());
                 ui.add(
                     egui::Label::new(
-                        RichText::new(LICENSE_TEXT.trim())
+                        RichText::new(license_body)
                             .monospace()
                             .size(11.0)
                             .color(TEXT_SECONDARY),
@@ -3965,76 +4078,74 @@ impl eframe::App for BeatsApp {
                 });
             });
 
-        // Polished, lightweight AMOLED notifications (live downloading pill + auto-dismissing status toast)
+        // Unified non-overlapping AMOLED notification stack (identical borders, wrapping & vertical spacing)
         let active_dl = self.downloader.active_count();
-        if active_dl > 0 {
-            let label = match self.active_download_title {
-                Some(ref t) if active_dl > 1 => format!("{t}  (+{} queued)", active_dl - 1),
-                Some(ref t) => t.clone(),
-                None => format!("{active_dl} track(s) in queue"),
+        let active_toast = match self.toast {
+            Some((ref msg, until)) if Instant::now() < until => Some(msg.clone()),
+            Some(_) => {
+                self.toast = None;
+                None
+            }
+            None => None,
+        };
+        if active_dl > 0 || active_toast.is_some() {
+            let max_toast_w = (ctx.screen_rect().width() - 48.0).clamp(220.0, 480.0);
+            let toast_frame = |border_col: Color32| {
+                egui::Frame::none()
+                    .fill(BG_BLACK)
+                    .stroke(Stroke::new(1.0_f32, border_col))
+                    .rounding(Rounding::same(14.0))
+                    .inner_margin(egui::Margin::symmetric(14.0, 8.0))
             };
-            let max_dl_toast_w = (ctx.screen_rect().width() - 48.0).clamp(220.0, 480.0);
-            egui::Area::new(egui::Id::new("beats_dl_toast"))
+            egui::Area::new(egui::Id::new("beats_notifications"))
                 .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-18.0, -108.0))
                 .show(ctx, |ui| {
-                    ui.set_max_width(max_dl_toast_w);
-                    egui::Frame::none()
-                        .fill(BG_BLACK)
-                        .stroke(Stroke::new(1.0_f32, ACCENT_GREEN))
-                        .rounding(Rounding::same(14.0))
-                        .inner_margin(egui::Margin::symmetric(14.0, 8.0))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                paint_status_dot(ui, 3.8, ACCENT_GREEN);
-                                ui.label(RichText::new("DOWNLOADING").monospace().small().strong().color(ACCENT_GREEN));
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(label).small().strong().color(ACCENT_WHITE),
-                                    )
-                                    .wrap(),
-                                );
-                                if close_button(ui, 16.0)
-                                    .on_hover_text("Cancel downloads")
-                                    .clicked()
-                                {
-                                    self.downloader.cancel_all();
-                                    self.active_download_title = None;
-                                    self.toast("Cancelled downloads");
-                                }
+                    ui.set_max_width(max_toast_w);
+                    ui.with_layout(Layout::bottom_up(Align::Max), |ui| {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        if active_dl > 0 {
+                            let label = match self.active_download_title {
+                                Some(ref t) if active_dl > 1 => format!("{t}  (+{} queued)", active_dl - 1),
+                                Some(ref t) => t.clone(),
+                                None => format!("{active_dl} track(s) in queue"),
+                            };
+                            toast_frame(ACCENT_GREEN).show(ui, |ui| {
+                                ui.set_max_width(max_toast_w - 28.0);
+                                ui.horizontal(|ui| {
+                                    paint_status_dot(ui, 3.8, ACCENT_GREEN);
+                                    ui.label(RichText::new("DOWNLOADING").monospace().small().strong().color(ACCENT_GREEN));
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(label).small().strong().color(ACCENT_WHITE),
+                                        )
+                                        .wrap(),
+                                    );
+                                    if close_button(ui, 16.0)
+                                        .on_hover_text("Cancel downloads")
+                                        .clicked()
+                                    {
+                                        self.downloader.cancel_all();
+                                        self.active_download_title = None;
+                                        self.toast("Cancelled downloads");
+                                    }
+                                });
                             });
-                        });
-                });
-        }
-
-        if let Some((ref msg, until)) = self.toast {
-            if Instant::now() < until {
-                let is_offline = msg == OFFLINE_MSG;
-                let is_err = is_offline
-                    || msg.starts_with("Download failed")
-                    || msg.starts_with("Playback error")
-                    || msg.starts_with("Sync failed")
-                    || msg.contains("failed:");
-                let is_done = msg.starts_with("Downloaded");
-                let border_col = if is_err { ACCENT_RED } else { ACCENT_GREEN };
-                let y_off = if active_dl > 0 { -148.0 } else { -108.0 };
-                let max_toast_w = (ctx.screen_rect().width() - 48.0).clamp(220.0, 480.0);
-                egui::Area::new(egui::Id::new("beats_toast"))
-                    .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-18.0, y_off))
-                    .show(ctx, |ui| {
-                        ui.set_max_width(max_toast_w);
-                        egui::Frame::none()
-                            .fill(BG_BLACK)
-                            .stroke(Stroke::new(1.0_f32, border_col))
-                            .rounding(Rounding::same(14.0))
-                            .inner_margin(egui::Margin::symmetric(14.0, 8.0))
-                            .show(ui, |ui| {
+                        }
+                        if let Some(msg) = active_toast {
+                            let is_offline = msg == OFFLINE_MSG;
+                            let is_err = is_offline
+                                || msg.starts_with("Download failed")
+                                || msg.starts_with("Playback error")
+                                || msg.starts_with("Sync failed")
+                                || msg.contains("failed:");
+                            let border_col = if is_err { ACCENT_RED } else { ACCENT_GREEN };
+                            toast_frame(border_col).show(ui, |ui| {
+                                ui.set_max_width(max_toast_w - 28.0);
                                 ui.horizontal(|ui| {
                                     if is_offline {
                                         paint_offline_icon(ui, 16.0, ACCENT_RED);
-                                    } else if is_err {
-                                        paint_status_dot(ui, 3.8, ACCENT_RED);
-                                    } else if is_done {
-                                        paint_status_dot(ui, 3.5, ACCENT_GREEN);
+                                    } else {
+                                        paint_status_dot(ui, 3.8, border_col);
                                     }
                                     ui.add(
                                         egui::Label::new(
@@ -4044,10 +4155,9 @@ impl eframe::App for BeatsApp {
                                     );
                                 });
                             });
+                        }
                     });
-            } else {
-                self.toast = None;
-            }
+                });
         }
     }
 

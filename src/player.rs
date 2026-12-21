@@ -26,6 +26,7 @@ pub struct Player {
     pub index: Option<usize>,
     pub current: Option<Track>,
     pub counted_play: bool,
+    pub queue_removed_gen: u64,
     pub sleep_mode: SleepMode,
     sleep_deadline: Option<Instant>,
     sleep_orig_vol: Option<f32>,
@@ -84,6 +85,7 @@ impl Player {
             index: None,
             current: None,
             counted_play: false,
+            queue_removed_gen: 0,
             sleep_mode: SleepMode::Off,
             sleep_deadline: None,
             sleep_orig_vol: None,
@@ -409,10 +411,12 @@ impl Player {
             "all" => {
                 let tid = self.queue.remove(finished_idx);
                 self.queue.push(tid);
+                self.queue_removed_gen = self.queue_removed_gen.wrapping_add(1);
                 Some(finished_idx)
             }
             _ => {
                 self.queue.remove(finished_idx);
+                self.queue_removed_gen = self.queue_removed_gen.wrapping_add(1);
                 if finished_idx < self.queue.len() {
                     Some(finished_idx)
                 } else {

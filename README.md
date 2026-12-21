@@ -11,11 +11,11 @@
 [![Built with Rust](https://img.shields.io/badge/Rust-Native-DEA584?style=for-the-badge&logo=rust&logoColor=white&labelColor=121212)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-FFFFFF?style=for-the-badge&labelColor=121212)](LICENSE)
 
-[Official Website](https://greendiary.github.io/Beats/) · [Download v1.5.6](https://github.com/GreenDiary/Beats/releases/latest) · [Features](#-feature-highlights) · [Interface Tour](#-interface-tour) · [Shortcuts](#%EF%B8%8F-keyboard-shortcuts) · [Full Architecture Docs](ARCHITECTURE.md) · [Build from Source](#-building-from-source)
+[Official Website](https://greendiary.github.io/Beats/) · [Download v1.5.7](https://github.com/GreenDiary/Beats/releases/latest) · [Features](#-feature-highlights) · [Interface Tour](#-interface-tour) · [Shortcuts](#%EF%B8%8F-keyboard-shortcuts) · [Full Architecture Docs](ARCHITECTURE.md) · [Build from Source](#-building-from-source)
 
 <br />
 
-<img src="docs/screenshots/home.png" alt="Beats v1.5.6 Home Dashboard" width="100%" />
+<img src="docs/screenshots/home.png" alt="Beats v1.5.7 Home Dashboard" width="100%" />
 
 </div>
 
@@ -45,7 +45,7 @@ Beats combines a **modern, borderless tonal interface** with a **lock-free nativ
 
 ---
 
-## 📸 Interface Tour (`v1.5.6`)
+## 📸 Interface Tour (`v1.5.7`)
 
 <table>
   <tr>
@@ -93,9 +93,9 @@ Grab the latest Windows 11 (`x64`) release from the [**GitHub Releases**](https:
 
 | Package | File | Best For |
 | :--- | :--- | :--- |
-| **Windows Installer** | `Beats-1.5.6-setup-x64.exe` | Standard Windows installation with Start Menu / Desktop shortcuts and clean uninstaller. |
-| **Single-File Portable** | `Beats-1.5.6-portable-x64.exe` | Zero-install — drop anywhere and run immediately. |
-| **Portable Bundle** | `Beats-1.5.6-portable-x64.zip` | Portable executable bundled with documentation and MIT license. |
+| **Windows Installer** | `Beats-1.5.7-setup-x64.exe` | Standard Windows installation with Start Menu / Desktop shortcuts and clean uninstaller. |
+| **Single-File Portable** | `Beats-1.5.7-portable-x64.exe` | Zero-install — drop anywhere and run immediately. |
+| **Portable Bundle** | `Beats-1.5.7-portable-x64.zip` | Portable executable bundled with documentation and MIT license. |
 
 > **Optional Streaming Tools**: YouTube Music streaming, Spotify playlist import, and offline downloads automatically detect `yt-dlp.exe` and `ffmpeg.exe` on `PATH` or in `%APPDATA%\Beats\bin\`. You can download `yt-dlp.exe` in one click from **Settings → Streaming**, and install FFmpeg via `winget install Gyan.FFmpeg`.
 
