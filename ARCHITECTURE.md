@@ -1,9 +1,9 @@
-# Beats — Engineering Architecture & Developer Reference (`v1.5.8`)
+# Beats — Engineering Architecture & Developer Reference (`v1.5.9`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~19,700 LOC · **Stable Release:** `v1.5.8`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~19,700 LOC · **Stable Release:** `v1.5.9`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
-This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.8`.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.9`.
 
 ---
 
@@ -28,7 +28,7 @@ This document is the canonical engineering blueprint for **Beats**. It documents
 
 Beats is engineered around four strict invariants that separate it from Electron/Chromium desktop players:
 
-| Engineering Pillar | Concrete Target / Implementation in `v1.5.8` |
+| Engineering Pillar | Concrete Target / Implementation in `v1.5.9` |
 | :--- | :--- |
 | **Ultra-Low Memory Footprint** | **15–20 MB idle RAM** / **55–60 MB active RAM**, **~20 MB** stripped LTO binary (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`). |
 | **Glitch-Free Real-Time Audio** | Wait-free, lock-free **SPSC ring buffer** (`SpscAudioRing`, 262,144 stereo frames = 2.0 MB fixed allocation), elevated OS thread priorities, and Windows 11 EcoQoS (`ProcessPowerThrottling`) opt-out so minimized playback never stutters. |
@@ -481,3 +481,8 @@ Every item below was encountered and solved during Beats development. Future mai
 - **Borderless pure-black context menus (`style.rs`):** `visuals.window_fill = BG_BLACK` (`#000000`, matching the bottom player strip) with `visuals.window_stroke = Stroke::NONE` removes the green border while giving clean contrast over `#121212` panels.
 - **Lightweight 1-row queue slide (`app.rs`):** Removed `queue_scroll_anim` and `last_queue_active` so large queues never animate across hundreds of rows; retained only the clipped 1-row `queue_slide_px` ease when a completed track leaves the queue.
 - **Non-colliding, button-independent notifications (`app.rs`):** Upgraded `toast: Option<_>` to a bounded `toasts: Vec<(String, Instant)>` queue rendered in a foreground `Area` (`Order::Foreground`, `Layout::top_down(Align::Max)` with explicit inner `Layout::left_to_right(Align::Center)` and bounded wrapped text containers) so `● DOWNLOADING` stays left, `×` stays right, wrapped notifications never overlap, and unrelated button presses never overwrite or disturb active toasts.
+
+### 13.12 v1.5.9 — Persistent Queue Progression, Centered Smooth Queue Tracking & Playing-Only Green Row Border (`player.rs`, `app.rs`)
+- **Persistent queue on natural song end (`player.rs`):** Removed destructive auto-removal (`advance_completed_track` / `queue_removed_gen`); natural `TrackEnded` and gapless `TrackStarted` now advance via `peek_next_index` while keeping every played track persistent in `self.queue`.
+- **Smart centered smooth queue scrolling (`app.rs`):** Tracks real `ScrollAreaOutput::state.offset.y` (`queue_scroll_offset`) and smoothly glides the active playing track into the vertical center of the Queue drawer on every track change (natural end, gapless, next/prev, manual click, or reopening the drawer), pre-clamping far jumps to a 3-row glide so large queues never race across hundreds of rows, and yielding immediately to manual wheel or scrollbar scrolling.
+- **Playing-only green row border (`app.rs`):** Moved the green row border in `show_track_table` from `is_sel` to `is_cur` (and matched Home Recently Played) so single-click selection uses subtle tonal highlight only, while the green border + green title + 3-bar visualizer belong exclusively to the currently playing track.

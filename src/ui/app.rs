@@ -215,8 +215,9 @@ pub struct BeatsApp {
     pub selected_tracks: HashSet<i64>,
     last_selected_idx: Option<usize>,
     was_scanner_paused: bool,
-    last_queue_removed_gen: u64,
-    queue_slide_px: f32,
+    last_queue_active: Option<(Option<usize>, Option<i64>)>,
+    queue_scroll_offset: f32,
+    queue_scroll_anim: Option<(f32, f32)>,
     last_row_play: Option<(i64, Instant)>,
     pub shaped_text: ShapedTextCache,
     pub tag_editor: TagEditorState,
@@ -348,8 +349,9 @@ impl BeatsApp {
             selected_tracks: HashSet::new(),
             last_selected_idx: None,
             was_scanner_paused: false,
-            last_queue_removed_gen: 0,
-            queue_slide_px: 0.0,
+            last_queue_active: None,
+            queue_scroll_offset: 0.0,
+            queue_scroll_anim: None,
             last_row_play: None,
             shaped_text: ShapedTextCache::new(),
             tag_editor: TagEditorState::new(),
@@ -1680,6 +1682,8 @@ impl BeatsApp {
 
     fn show_queue_drawer(&mut self, ctx: &Context) {
         if !self.show_queue {
+            self.last_queue_active = None;
+            self.queue_scroll_anim = None;
             return;
         }
         egui::SidePanel::right("beats_queue_panel")
@@ -1744,27 +1748,66 @@ impl BeatsApp {
                     let playlists = self.playlists_cache.clone();
 
                     let dt = ctx.input(|i| i.unstable_dt).clamp(0.001, 0.05);
-                    if self.player.queue_removed_gen != self.last_queue_removed_gen {
-                        self.last_queue_removed_gen = self.player.queue_removed_gen;
-                        self.queue_slide_px = 52.0;
+                    let view_h = ui.available_height().max(1.0);
+                    let row_stride = 52.0 + ui.spacing().item_spacing.y;
+                    let max_scroll = (tracks.len() as f32 * row_stride - view_h).max(0.0);
+                    let active_row = cur_idx.or_else(|| {
+                        cur_id.and_then(|cid| tracks.iter().position(|t| t.id == cid))
+                    });
+                    let cur_key = (active_row, cur_id);
+
+                    let pointer_in_queue = ui.rect_contains_pointer(ui.max_rect());
+                    let user_scrolled = pointer_in_queue
+                        && ui.input(|i| {
+                            i.raw_scroll_delta.y.abs() > 0.5
+                                || i.smooth_scroll_delta.y.abs() > 0.5
+                                || (i.pointer.primary_down() && i.pointer.delta().y.abs() > 1.0)
+                        });
+                    if user_scrolled {
+                        self.queue_scroll_anim = None;
                     }
-                    if self.queue_slide_px > 0.25 {
-                        self.queue_slide_px *= (-dt * 12.0).exp();
-                        if self.queue_slide_px <= 0.25 {
-                            self.queue_slide_px = 0.0;
+
+                    if self.last_queue_active != Some(cur_key) {
+                        self.last_queue_active = Some(cur_key);
+                        if let Some(ci) = active_row {
+                            let target = (ci as f32 * row_stride - (view_h - row_stride) * 0.5)
+                                .clamp(0.0, max_scroll);
+                            let cur_y = self
+                                .queue_scroll_anim
+                                .map(|(c, _)| c)
+                                .unwrap_or(self.queue_scroll_offset)
+                                .clamp(0.0, max_scroll);
+                            let dist = (target - cur_y).abs();
+                            if dist <= 1.0 {
+                                self.queue_scroll_anim = None;
+                            } else if dist <= view_h * 1.25 {
+                                self.queue_scroll_anim = Some((cur_y, target));
+                            } else {
+                                let dir = (target - cur_y).signum();
+                                let start = (target - dir * (row_stride * 3.0)).clamp(0.0, max_scroll);
+                                self.queue_scroll_anim = Some((start, target));
+                            }
                         } else {
+                            self.queue_scroll_anim = None;
+                        }
+                    }
+
+                    let mut q_scroll = ScrollArea::vertical()
+                        .id_salt("queue_drawer_scroll")
+                        .auto_shrink([false, false]);
+                    if let Some((cur_off, target_off)) = self.queue_scroll_anim {
+                        let clamped_target = target_off.clamp(0.0, max_scroll);
+                        let next_off = cur_off + (clamped_target - cur_off) * (1.0 - (-dt * 10.0).exp());
+                        if (clamped_target - next_off).abs() <= 0.6 {
+                            q_scroll = q_scroll.vertical_scroll_offset(clamped_target);
+                            self.queue_scroll_anim = None;
+                        } else {
+                            q_scroll = q_scroll.vertical_scroll_offset(next_off);
+                            self.queue_scroll_anim = Some((next_off, clamped_target));
                             ctx.request_repaint();
                         }
                     }
-                    let q_scroll = ScrollArea::vertical()
-                        .id_salt("queue_drawer_scroll")
-                        .auto_shrink([false, false]);
-                    ui.scope(|ui| {
-                        ui.set_clip_rect(ui.available_rect_before_wrap());
-                        if self.queue_slide_px > 0.25 {
-                            ui.add_space(self.queue_slide_px);
-                        }
-                        q_scroll.show_rows(ui, 52.0, tracks.len(), |ui, range| {
+                    let scroll_out = q_scroll.show_rows(ui, 52.0, tracks.len(), |ui, range| {
                         for i in range {
                             let t = &tracks[i];
                             let is_cur = cur_idx == Some(i) || (cur_idx.is_none() && cur_id == Some(t.id));
@@ -1839,7 +1882,7 @@ impl BeatsApp {
                             });
                         }
                     });
-                    });
+                    self.queue_scroll_offset = scroll_out.state.offset.y;
                     self.queue_tracks_cache = tracks;
                     if let Some((i, act)) = menu_action {
                         match act {
@@ -2163,7 +2206,7 @@ impl BeatsApp {
                     if row_bg != Color32::TRANSPARENT {
                         ui.painter().rect_filled(row_rect, Rounding::same(8.0), row_bg);
                     }
-                    if is_sel {
+                    if is_cur {
                         ui.painter().rect_stroke(
                             row_rect,
                             Rounding::same(8.0),
@@ -2605,6 +2648,11 @@ impl BeatsApp {
                     let bg = if is_cur { SURFACE_ACTIVE } else { Color32::TRANSPARENT };
                     egui::Frame::none()
                         .fill(bg)
+                        .stroke(if is_cur {
+                            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(30, 215, 96, 140))
+                        } else {
+                            Stroke::NONE
+                        })
                         .rounding(Rounding::same(10.0))
                         .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                         .show(ui, |ui| {
@@ -2615,7 +2663,7 @@ impl BeatsApp {
                                 ui.add_space(6.0);
                                 let resp = ui
                                     .vertical(|ui| {
-                                        ui.label(RichText::new(&t.title).strong().color(TEXT_PRIMARY));
+                                        ui.label(RichText::new(&t.title).strong().color(if is_cur { ACCENT_GREEN } else { TEXT_PRIMARY }));
                                         ui.label(RichText::new(&t.artist).small().color(TEXT_SECONDARY));
                                     })
                                     .response
