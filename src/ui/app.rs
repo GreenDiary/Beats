@@ -996,7 +996,9 @@ impl BeatsApp {
                     }
                 }
                 "esc" => {
-                    if self.queue_drag_from.is_some() {
+                    if self.lyrics_search.open {
+                        self.lyrics_search.open = false;
+                    } else if self.queue_drag_from.is_some() {
                         self.queue_drag_from = None;
                         self.queue_drag_origin = None;
                         self.queue_drag_active = false;
@@ -3893,11 +3895,6 @@ impl eframe::App for BeatsApp {
             }
             self.refresh_caches();
         }
-        if let Some(saved_lyr) = self.lyrics_search.show(ctx, &self.settings.lyrics_batch_mode) {
-            self.current_lyrics = Lyrics::from_text(&saved_lyr, "LRCLIB");
-            self.toast("Lyrics saved to track");
-        }
-
         // Low-RAM idle / minimized handling: release unused cover textures & trim Windows working set
         if playing && self.last_session_save.elapsed() >= Duration::from_secs(15) {
             self.player.save_session(&mut self.settings);
@@ -4359,6 +4356,11 @@ impl eframe::App for BeatsApp {
                     }
                 });
             });
+
+        if let Some(saved_lyr) = self.lyrics_search.show(ctx, &self.settings.lyrics_batch_mode) {
+            self.current_lyrics = Lyrics::from_text(&saved_lyr, "LRCLIB");
+            self.toast("Lyrics saved to track");
+        }
 
         // Unified non-overlapping AMOLED notification stack (identical borders, wrapping & vertical spacing)
         let now = Instant::now();

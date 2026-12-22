@@ -1,9 +1,9 @@
-# Beats — Engineering Architecture & Developer Reference (`v1.5.13`)
+# Beats — Engineering Architecture & Developer Reference (`v1.5.14`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~19,700 LOC · **Stable Release:** `v1.5.13`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~20,700 LOC · **Stable Release:** `v1.5.14`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
-This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.13`.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.14`.
 
 ---
 
@@ -28,7 +28,7 @@ This document is the canonical engineering blueprint for **Beats**. It documents
 
 Beats is engineered around four strict invariants that separate it from Electron/Chromium desktop players:
 
-| Engineering Pillar | Concrete Target / Implementation in `v1.5.13` |
+| Engineering Pillar | Concrete Target / Implementation in `v1.5.14` |
 | :--- | :--- |
 | **Ultra-Low Memory Footprint** | **15–20 MB idle RAM** / **55–60 MB active RAM**, **~20 MB** stripped LTO binary (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`). |
 | **Glitch-Free Real-Time Audio** | Wait-free, lock-free **SPSC ring buffer** (`SpscAudioRing`, 262,144 stereo frames = 2.0 MB fixed allocation), elevated OS thread priorities, and Windows 11 EcoQoS (`ProcessPowerThrottling`) opt-out so minimized playback never stutters. |
@@ -511,3 +511,8 @@ Every item below was encountered and solved during Beats development. Future mai
 - **Win32 full-occlusion render pause (`windows.rs`, `app.rs`):** Added `is_window_occluded()` using `GetForegroundWindow`, `IsIconic`, `DwmGetWindowAttribute` (`DWMWA_EXTENDED_FRAME_BOUNDS` + `DWMWA_CLOAKED`), and bounded Z-order traversal (`GetWindow(..., GW_HWNDPREV)`). When Beats is minimized or completely covered by another opaque window, UI rendering is skipped (500 ms background tick) while lock-free audio playback, gapless track transitions, SMTC, and downloads continue stutter-free.
 - **Rock-solid right-click green selection border (`app.rs`):** Pinned row widget IDs via `ui.push_id(t.id, ...)` in `show_track_table` and `ui.push_id(i, ...)` in `show_queue_drawer` so dynamic hover `×` buttons never shift `egui`'s auto-IDs, and tracked open action cards directly inside the `context_menu` closure (`any_menu_open` / `any_q_menu_open`). The green selection border now stays visible for the entire time the action card is open and clears cleanly the instant it closes.
 - **Strict RAM & CPU budget (`art.rs`, `shaper.rs`, `app.rs`):** Tightened `ArtCache` (`96 → 64` textures) and `ShapedTextCache` (`192 → 64` textures), added `ShapedTextCache::clear()` called on track switch and when minimized/occluded, and tuned visible repaint intervals (`33 ms` streaming-only buffering, `50 ms` Now Playing Analyzer, `100 ms` standard playback, `500 ms` paused/hidden) to keep peak RAM around 50–60 MB and active CPU around 1–3%.
+
+### 13.17 v1.5.14 — Zero-Flash In-Window Lyrics Search Modal & Final Deep-Audit Release (`lyrics_search.rs`, `app.rs`)
+- **Zero-flash in-window `Search Lyrics Online` modal (`lyrics_search.rs`, `app.rs`):** Replaced the secondary OS `winit` viewport (`ctx.show_viewport_immediate`) with a pure in-window AMOLED modal (`egui::Area` dimmed scrim + centered `#000000` rounded `egui::Window` with `BORDER_HAIRLINE`, custom header, and vector `close_button`). Opening or closing Search Lyrics Online in borderless fullscreen no longer creates/destroys a Win32 HWND, eliminating Windows DWM titlebar and taskbar flashing completely.
+- **Occlusion-aware modal rendering & `Esc` priority (`app.rs`):** Moved `lyrics_search.show` below the `hidden` (minimized/occluded) early-return gate so hidden windows skip modal drawing as well, and prioritized closing the modal on `Esc` before exiting fullscreen.
+- **Full repository deep-audit verified:** All 27 `.rs` files (~20,700 LOC) delimiter-balanced, zero `TODO`/`FIXME`/`HACK`/`XXX` markers, zero unguarded `unwrap()` panics on user paths, zero unused imports or dead non-trait functions, and all 9 versioned files (`Cargo.toml`, `src/config.rs`, `.github/workflows/build.yml`, `installer/Beats.iss`, `src/ui/style.rs`, `README.md`, `ARCHITECTURE.md`, `docs/index.html`, `docs/app.js`) synchronized to `1.5.14`.
