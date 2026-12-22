@@ -1,4 +1,4 @@
-//! Beats v1.5.10 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
+//! Beats v1.5.11 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
 //! zero lines/borders, ambient cross-fade header glow, and vibrant #1ED760 green + #FFFFFF accents).
 use egui::{
     epaint::{Mesh, Vertex, WHITE_UV},
@@ -395,6 +395,186 @@ pub enum SidebarIcon {
     SpotifyImport = 15,
     Settings = 16,
     About = 17,
+}
+
+/// Number of 64×64 Now Playing icons in `assets/action_icons.png`.
+pub const ACTION_ICON_COUNT: usize = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ActionIcon {
+    Lyrics = 0,
+    SearchLyrics = 1,
+    Analyzer = 2,
+}
+
+/// Paint a crisp tinted icon from the embedded `assets/action_icons.png` sprite sheet.
+pub fn paint_action_icon(
+    painter: &egui::Painter,
+    center: Pos2,
+    size: f32,
+    sheet: &egui::TextureHandle,
+    icon: ActionIcon,
+    tint: Color32,
+) {
+    let idx = icon as usize;
+    let u0 = idx as f32 / ACTION_ICON_COUNT as f32;
+    let u1 = (idx + 1) as f32 / ACTION_ICON_COUNT as f32;
+    let rect = Rect::from_center_size(center, vec2(size, size));
+    painter.image(
+        sheet.id(),
+        rect,
+        Rect::from_min_max(pos2(u0, 0.0), pos2(u1, 1.0)),
+        tint,
+    );
+}
+
+/// Borderless circular icon button powered by `assets/action_icons.png` (Now Playing controls).
+pub fn action_icon_button(
+    ui: &mut Ui,
+    sheet: Option<&egui::TextureHandle>,
+    icon: ActionIcon,
+    active: bool,
+    btn_size: f32,
+    icon_size: f32,
+    pill_bg: bool,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(btn_size, btn_size), Sense::click());
+    let (fill, fg) = if active {
+        (ACCENT_WHITE, BG_BLACK)
+    } else if resp.hovered() {
+        (SURFACE_HOVER, ACCENT_WHITE)
+    } else if pill_bg {
+        (SURFACE_PILL, TEXT_SECONDARY)
+    } else {
+        (Color32::TRANSPARENT, TEXT_SECONDARY)
+    };
+    if fill != Color32::TRANSPARENT {
+        ui.painter().circle_filled(rect.center(), btn_size * 0.5, fill);
+    }
+    if let Some(tex) = sheet {
+        paint_action_icon(ui.painter(), rect.center(), icon_size, tex, icon, fg);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Pure-vector top-bar Queue icon button (matches Queue.svg geometry, razor-sharp at any DPI).
+pub fn queue_icon_button(ui: &mut Ui, active: bool, btn_size: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(btn_size, btn_size), Sense::click());
+    let (fill, fg) = if active {
+        (ACCENT_WHITE, BG_BLACK)
+    } else if resp.hovered() {
+        (SURFACE_HOVER, ACCENT_WHITE)
+    } else {
+        (SURFACE_PILL, TEXT_SECONDARY)
+    };
+    let p = ui.painter();
+    p.circle_filled(rect.center(), btn_size * 0.5, fill);
+    let icon_sz = 17.0_f32;
+    let ox = rect.center().x - icon_sz * 0.5;
+    let oy = rect.center().y - icon_sz * 0.5;
+    let s = icon_sz / 24.0;
+    let pt = |x: f32, y: f32| pos2(ox + x * s, oy + y * s);
+    let st = Stroke::new((2.0 * s).max(1.35), fg);
+    // M16 5H3 m8 7H3 m8 7H3 m18-3V5 + circle(18, 16, r=3)
+    p.line_segment([pt(3.0, 5.0), pt(16.0, 5.0)], st);
+    p.line_segment([pt(3.0, 12.0), pt(11.0, 12.0)], st);
+    p.line_segment([pt(3.0, 19.0), pt(11.0, 19.0)], st);
+    p.line_segment([pt(21.0, 5.0), pt(21.0, 16.0)], st);
+    p.circle_stroke(pt(18.0, 16.0), 3.0 * s, st);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Pure-vector player-strip Sleep Timer icon button (matches Sleep timer.svg `zZ` geometry).
+pub fn sleep_timer_icon_button(ui: &mut Ui, active: bool, btn_size: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(btn_size, btn_size), Sense::click());
+    let (fill, fg) = if active {
+        (ACCENT_WHITE, BG_BLACK)
+    } else if resp.hovered() {
+        (SURFACE_HOVER, ACCENT_WHITE)
+    } else {
+        (Color32::TRANSPARENT, TEXT_SECONDARY)
+    };
+    let p = ui.painter();
+    if fill != Color32::TRANSPARENT {
+        p.circle_filled(rect.center(), btn_size * 0.5, fill);
+    }
+    let icon_sz = 17.0_f32;
+    let ox = rect.center().x - icon_sz * 0.5;
+    let oy = rect.center().y - icon_sz * 0.5;
+    let s = icon_sz / 24.0;
+    let pt = |x: f32, y: f32| pos2(ox + x * s, oy + y * s);
+    let st = Stroke::new((2.0 * s).max(1.35), fg);
+    // Lower z: (4,12)->(10,12)->(4,20)->(10,20)
+    p.add(egui::Shape::line(
+        vec![pt(4.0, 12.0), pt(10.0, 12.0), pt(4.0, 20.0), pt(10.0, 20.0)],
+        st,
+    ));
+    // Upper Z: (14,4)->(20,4)->(14,12)->(20,12)
+    p.add(egui::Shape::line(
+        vec![pt(14.0, 4.0), pt(20.0, 4.0), pt(14.0, 12.0), pt(20.0, 12.0)],
+        st,
+    ));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Pure-vector player-strip Volume icon button (dynamic Mute / Min / Max matching user SVGs).
+pub fn volume_icon_button(ui: &mut Ui, muted: bool, volume: f32, btn_size: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(btn_size, btn_size), Sense::click());
+    let (fill, fg) = if muted {
+        (ACCENT_WHITE, BG_BLACK)
+    } else if resp.hovered() {
+        (SURFACE_HOVER, ACCENT_WHITE)
+    } else {
+        (Color32::TRANSPARENT, TEXT_SECONDARY)
+    };
+    let p = ui.painter();
+    if fill != Color32::TRANSPARENT {
+        p.circle_filled(rect.center(), btn_size * 0.5, fill);
+    }
+    let icon_sz = 18.0_f32;
+    let ox = rect.center().x - icon_sz * 0.5;
+    let oy = rect.center().y - icon_sz * 0.5;
+    let s = icon_sz / 24.0;
+    let pt = |x: f32, y: f32| pos2(ox + x * s, oy + y * s);
+    let st = Stroke::new((1.65 * s).max(1.3), fg);
+    // Speaker body outline (matches speaker cone in mute / volume min / volume max SVGs)
+    p.add(egui::Shape::closed_line(
+        vec![
+            pt(3.0, 9.0),
+            pt(7.8, 9.0),
+            pt(13.8, 4.2),
+            pt(13.8, 19.8),
+            pt(7.8, 15.0),
+            pt(3.0, 15.0),
+        ],
+        st,
+    ));
+    let draw_arc = |radius: f32| {
+        let segs = 10usize;
+        let a0 = -0.66_f32;
+        let a1 = 0.66_f32;
+        let c = pt(13.0, 12.0);
+        let pts: Vec<Pos2> = (0..=segs)
+            .map(|k| {
+                let a = a0 + (a1 - a0) * (k as f32 / segs as f32);
+                pos2(c.x + radius * s * a.cos(), c.y + radius * s * a.sin())
+            })
+            .collect();
+        p.add(egui::Shape::line(pts, st));
+    };
+    let is_muted = muted || volume <= 0.001;
+    if is_muted {
+        draw_arc(5.2);
+        draw_arc(8.2);
+        // Diagonal slash matching mute.svg
+        p.line_segment([pt(2.8, 2.8), pt(21.2, 21.2)], Stroke::new((1.85 * s).max(1.45), fg));
+    } else if volume <= 0.5 {
+        draw_arc(5.2);
+    } else {
+        draw_arc(5.2);
+        draw_arc(8.2);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Borderless circular Home icon button for the upper-middle header beside the pill search bar.

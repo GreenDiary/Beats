@@ -6,7 +6,6 @@ use crate::library::db::Track;
 use crate::library::lyrics::Lyrics;
 use crate::ui::shaper::ShapedTextCache;
 use crate::ui::style::{
-    chip_button,
     ACCENT_RED, ACCENT_WHITE, BG_BLACK, BORDER_HAIRLINE, SURFACE_CARD, TEXT_MUTED, TEXT_PRIMARY,
     TEXT_SECONDARY,
 };
@@ -192,26 +191,18 @@ pub fn show_lyrics_view(
     font_size: f32,
     align_center: bool,
     shaper: &mut ShapedTextCache,
-    on_open_search: &mut bool,
 ) -> Option<f64> {
     let mut seek_to = None;
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(if lyrics.source.is_empty() {
-                "LYRICS".to_string()
-            } else {
-                format!("LYRICS · {}", lyrics.source.to_uppercase())
-            })
-            .monospace()
-            .small()
-            .color(TEXT_SECONDARY),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if chip_button(ui, "Search online", false).clicked() {
-                *on_open_search = true;
-            }
-        });
-    });
+    ui.label(
+        egui::RichText::new(if lyrics.source.is_empty() {
+            "LYRICS".to_string()
+        } else {
+            format!("LYRICS · {}", lyrics.source.to_uppercase())
+        })
+        .monospace()
+        .small()
+        .color(TEXT_SECONDARY),
+    );
     ui.add_space(8.0);
 
     if loading {

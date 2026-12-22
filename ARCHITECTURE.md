@@ -1,9 +1,9 @@
-# Beats — Engineering Architecture & Developer Reference (`v1.5.10`)
+# Beats — Engineering Architecture & Developer Reference (`v1.5.11`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~19,700 LOC · **Stable Release:** `v1.5.10`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~19,700 LOC · **Stable Release:** `v1.5.11`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
-This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.10`.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.11`.
 
 ---
 
@@ -28,7 +28,7 @@ This document is the canonical engineering blueprint for **Beats**. It documents
 
 Beats is engineered around four strict invariants that separate it from Electron/Chromium desktop players:
 
-| Engineering Pillar | Concrete Target / Implementation in `v1.5.10` |
+| Engineering Pillar | Concrete Target / Implementation in `v1.5.11` |
 | :--- | :--- |
 | **Ultra-Low Memory Footprint** | **15–20 MB idle RAM** / **55–60 MB active RAM**, **~20 MB** stripped LTO binary (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`). |
 | **Glitch-Free Real-Time Audio** | Wait-free, lock-free **SPSC ring buffer** (`SpscAudioRing`, 262,144 stereo frames = 2.0 MB fixed allocation), elevated OS thread priorities, and Windows 11 EcoQoS (`ProcessPowerThrottling`) opt-out so minimized playback never stutters. |
@@ -491,3 +491,9 @@ Every item below was encountered and solved during Beats development. Future mai
 - **Tight content-fit notification pills (`app.rs`):** Replaced expanding vertical `Label::wrap()` wrappers inside `beats_notifications` with exact `painter().layout(..., wrap_width)` + `allocate_exact_size(galley.size())` + `painter().galley(...)`, eliminating empty horizontal negative space while preserving clean multi-line wrapping and zero collision.
 - **No scanning flash after downloads (`app.rs`):** Included `downloader.active_count() > 0` in scanner pause state and added a 6-second post-download `suppress_fs_scan_until` window that drains our own download's watcher dirty flag (since `DownloadEvent::Completed` already updates SQLite and refreshes UI caches directly).
 - **Selected-row green border + right-click auto-select (`app.rs`):** Reverted green row borders to selected tracks (`is_sel`, keeping playing tracks with tonal fill + green title + 3-bar visualizer), and wired `secondary_clicked()` in both `show_track_table` and `show_queue_drawer` to select the target row (highlight + green border) on the same frame before opening the right-click context menu.
+
+### 13.14 v1.5.11 — Pixel-Exact Notification Pills, Streaming-Only Buffering Ring, Vector Shell Icons & Single-Row Now Playing Header (`assets/action_icons.png`, `style.rs`, `visuals.rs`, `app.rs`)
+- **Pixel-exact notification pills (`app.rs`):** Eliminated `ui.with_layout` full-width expansion inside `Frame::show` by allocating each toast pill directly to exact `galley.size()` + padding/icon geometry and painting rounded pills directly via `ui.painter().rect(...)` — zero wasted horizontal space on short toasts and zero collision on wrapped multi-line toasts.
+- **Streaming-only buffering ring (`app.rs`):** Gated the green spinning buffering ring around Play/Pause strictly on `is_stream_cur` (`source != "local"`) and treated transient local `PlaybackState::Buffering` as seamless playing so offline tracks never flash the buffering ring or flicker the pause icon.
+- **Pure-vector shell & player controls (`style.rs`, `app.rs`):** Implemented `queue_icon_button`, `sleep_timer_icon_button` (with upward `popup_above_or_below_widget`), and dynamic `volume_icon_button` (`Mute` / `Min` / `Max`) as resolution-independent `egui::Painter` vectors matching the user's exact SVG geometry.
+- **Now Playing single-row icon controls (`assets/action_icons.png`, `style.rs`, `visuals.rs`, `app.rs`):** Embedded a 3-icon 64×64 pure-white RGBA sprite sheet (`Lyrics`, `SearchLyrics`, `Analyzer`) and moved `Search Lyrics Online` out of `show_lyrics_view` into a single-row Lyrics subgroup capsule (`[Lyrics] [Search Lyrics Online]`) alongside `[Analyzer]` in the Now Playing top bar.

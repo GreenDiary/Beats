@@ -22,10 +22,10 @@ use crate::ui::style::{
     download_icon_button, paint_download_indicator,
     fmt_time, fullscreen_icon_button, header_action_button, home_circle_button, install_system_fallback_fonts,
     nav_arrow_button, nothing_nav_button, paint_nothing_text, paint_panel_crossfade,
-    is_offline_error, paint_offline_icon, paint_playing_bars, paint_search_icon, paint_status_dot,
+    action_icon_button, is_offline_error, paint_offline_icon, paint_playing_bars, paint_search_icon,
     panel_frame, pill_button, play_pause_icon_button, OFFLINE_MSG,
     repeat_icon_button, shuffle_icon_button, sidebar_collapse_button, transport_icon_button,
-    window_ctrl_button, SidebarIcon, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE, AMBIENT_GLOW_TOP,
+    queue_icon_button, sleep_timer_icon_button, volume_icon_button, window_ctrl_button, ActionIcon, SidebarIcon, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE, AMBIENT_GLOW_TOP,
     BG_BLACK, BORDER_HAIRLINE, SURFACE_ACTIVE, SURFACE_CARD, SURFACE_HOVER, SURFACE_PANEL, SURFACE_PILL,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
@@ -212,6 +212,7 @@ pub struct BeatsApp {
     pub fft: SpectrumAnalyzer,
     pub logo_tex: Option<TextureHandle>,
     sidebar_icons_tex: Option<TextureHandle>,
+    action_icons_tex: Option<TextureHandle>,
     pub selected_tracks: HashSet<i64>,
     last_selected_idx: Option<usize>,
     was_scanner_paused: bool,
@@ -261,6 +262,14 @@ impl BeatsApp {
             let cimg = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
             cc.egui_ctx
                 .load_texture("beats_sidebar_icons", cimg, TextureOptions::LINEAR)
+        });
+        const ACTION_ICONS_PNG: &[u8] = include_bytes!("../../assets/action_icons.png");
+        let action_icons_tex = image::load_from_memory(ACTION_ICONS_PNG).ok().map(|im| {
+            let rgba = im.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            let cimg = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
+            cc.egui_ctx
+                .load_texture("beats_action_icons", cimg, TextureOptions::LINEAR)
         });
 
         let settings = Settings::load();
@@ -348,6 +357,7 @@ impl BeatsApp {
             fft: SpectrumAnalyzer::new(),
             logo_tex: Some(logo_tex),
             sidebar_icons_tex,
+            action_icons_tex,
             selected_tracks: HashSet::new(),
             last_selected_idx: None,
             was_scanner_paused: false,
@@ -1236,7 +1246,7 @@ impl BeatsApp {
                             minimize_window();
                         }
                         ui.add_space(8.0);
-                        if chip_button(ui, "Queue", self.show_queue)
+                        if queue_icon_button(ui, self.show_queue, 30.0)
                             .on_hover_text("Queue (Ctrl+Q)")
                             .clicked()
                         {
@@ -1457,8 +1467,11 @@ impl BeatsApp {
             .frame(egui::Frame::none().fill(BG_BLACK).inner_margin(egui::Margin::symmetric(16.0, 8.0)))
             .show(ctx, |ui| {
                     let cur = self.player.current.clone();
-                    let playing = self.player.engine.state == PlaybackState::Playing;
-                    let buffering = self.player.engine.state == PlaybackState::Buffering;
+                    let is_stream_cur = cur.as_ref().is_some_and(|t| t.source != "local");
+                    let raw_buffering = self.player.engine.state == PlaybackState::Buffering;
+                    let buffering = raw_buffering && is_stream_cur;
+                    let playing = self.player.engine.state == PlaybackState::Playing
+                        || (raw_buffering && !is_stream_cur);
                     let pos = self.player.engine.position();
                     let dur = cur
                         .as_ref()
@@ -1608,69 +1621,68 @@ impl BeatsApp {
                                 self.player.engine.set_muted(false);
                                 self.settings_dirty_at = Some(Instant::now());
                             }
-                            let mute_lbl = if self.settings.muted { "MUTE" } else { "VOL" };
-                            if chip_button(ui, mute_lbl, self.settings.muted).clicked() {
+                            if volume_icon_button(ui, self.settings.muted, self.settings.volume, 30.0)
+                                .on_hover_text(if self.settings.muted { "Unmute (M)" } else { "Mute (M)" })
+                                .clicked()
+                            {
                                 self.settings.muted = !self.settings.muted;
                                 self.player.engine.set_muted(self.settings.muted);
                                 self.settings.save();
                             }
 
-                            let sleep_lbl = match self.player.sleep_mode {
-                                SleepMode::Off => "Sleep".to_string(),
-                                SleepMode::EndOfTrack => "Sleep: End".to_string(),
+                            let sleep_tooltip = match self.player.sleep_mode {
+                                SleepMode::Off => "Sleep timer".to_string(),
+                                SleepMode::EndOfTrack => "Sleep timer: End of track".to_string(),
                                 SleepMode::Minutes(_) => {
                                     let rem = self.player.sleep_remaining_secs().unwrap_or(0);
-                                    format!("Sleep: {}m", (rem + 59) / 60)
+                                    format!("Sleep timer: {}m left", (rem + 59) / 60)
                                 }
                             };
                             let sleep_active = self.player.sleep_mode != SleepMode::Off;
-                            let (sleep_fill, sleep_fg) = if sleep_active {
-                                (ACCENT_WHITE, BG_BLACK)
-                            } else {
-                                (SURFACE_PILL, TEXT_SECONDARY)
-                            };
-                            ui.scope(|ui| {
-                                let w = &mut ui.visuals_mut().widgets;
-                                for st in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-                                    st.weak_bg_fill = sleep_fill;
-                                    st.bg_fill = sleep_fill;
-                                    st.bg_stroke = Stroke::NONE;
-                                    st.rounding = Rounding::same(999.0);
-                                }
-                                ui.menu_button(
-                                    RichText::new(&sleep_lbl).small().color(sleep_fg).strong(),
-                                    |ui| {
-                                        let mw = &mut ui.visuals_mut().widgets;
-                                        mw.inactive.weak_bg_fill = Color32::TRANSPARENT;
-                                        mw.inactive.bg_fill = Color32::TRANSPARENT;
-                                        mw.inactive.rounding = Rounding::same(6.0);
-                                        mw.hovered.weak_bg_fill = SURFACE_HOVER;
-                                        mw.hovered.bg_fill = SURFACE_HOVER;
-                                        mw.hovered.rounding = Rounding::same(6.0);
-                                        mw.active.weak_bg_fill = SURFACE_ACTIVE;
-                                        mw.active.bg_fill = SURFACE_ACTIVE;
-                                        mw.active.rounding = Rounding::same(6.0);
-                                        for m in [15u32, 30, 45, 60, 90] {
-                                            if ui.button(format!("{m} minutes")).clicked() {
-                                                self.player.set_sleep(SleepMode::Minutes(m), &self.settings);
-                                                self.toast(format!("Sleep timer set for {m} min"));
-                                                ui.close_menu();
-                                            }
+                            let sleep_popup_id = ui.make_persistent_id("beats_sleep_timer_popup");
+                            let sleep_resp = sleep_timer_icon_button(ui, sleep_active, 30.0)
+                                .on_hover_text(&sleep_tooltip);
+                            if sleep_resp.clicked() {
+                                ui.memory_mut(|m| m.toggle_popup(sleep_popup_id));
+                            }
+                            egui::popup_above_or_below_widget(
+                                ui,
+                                sleep_popup_id,
+                                &sleep_resp,
+                                egui::AboveOrBelow::Above,
+                                egui::PopupCloseBehavior::CloseOnClick,
+                                |ui| {
+                                    ui.set_min_width(148.0);
+                                    let mw = &mut ui.visuals_mut().widgets;
+                                    mw.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                                    mw.inactive.bg_fill = Color32::TRANSPARENT;
+                                    mw.inactive.rounding = Rounding::same(6.0);
+                                    mw.hovered.weak_bg_fill = SURFACE_HOVER;
+                                    mw.hovered.bg_fill = SURFACE_HOVER;
+                                    mw.hovered.rounding = Rounding::same(6.0);
+                                    mw.active.weak_bg_fill = SURFACE_ACTIVE;
+                                    mw.active.bg_fill = SURFACE_ACTIVE;
+                                    mw.active.rounding = Rounding::same(6.0);
+                                    for m in [15u32, 30, 45, 60, 90] {
+                                        if ui.button(format!("{m} minutes")).clicked() {
+                                            self.player.set_sleep(SleepMode::Minutes(m), &self.settings);
+                                            self.toast(format!("Sleep timer set for {m} min"));
+                                            ui.memory_mut(|mem| mem.close_popup());
                                         }
-                                        if ui.button("End of track").clicked() {
-                                            self.player.set_sleep(SleepMode::EndOfTrack, &self.settings);
-                                            self.toast("Sleep timer: end of current track");
-                                            ui.close_menu();
-                                        }
-                                        if self.player.sleep_mode != SleepMode::Off
-                                            && ui.button("Cancel sleep timer").clicked()
-                                        {
-                                            self.player.set_sleep(SleepMode::Off, &self.settings);
-                                            ui.close_menu();
-                                        }
-                                    },
-                                );
-                            });
+                                    }
+                                    if ui.button("End of track").clicked() {
+                                        self.player.set_sleep(SleepMode::EndOfTrack, &self.settings);
+                                        self.toast("Sleep timer: end of current track");
+                                        ui.memory_mut(|mem| mem.close_popup());
+                                    }
+                                    if self.player.sleep_mode != SleepMode::Off
+                                        && ui.button("Cancel sleep timer").clicked()
+                                    {
+                                        self.player.set_sleep(SleepMode::Off, &self.settings);
+                                        ui.memory_mut(|mem| mem.close_popup());
+                                    }
+                                },
+                            );
 
                             let fav = cur.as_ref().map(|t| t.favorite).unwrap_or(false);
                             if ui
@@ -2739,14 +2751,62 @@ impl BeatsApp {
         let playing = self.player.engine.state == PlaybackState::Playing;
         let pos = self.player.engine.position();
 
+        let mut open_lyr_search = false;
         ui.horizontal(|ui| {
             paint_nothing_text(ui, "NOW PLAYING", 13.0, ACCENT_WHITE);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if chip_button(ui, "Lyrics", self.settings.np_lyrics).clicked() {
-                    self.settings.np_lyrics = !self.settings.np_lyrics;
-                    self.settings.save();
-                }
-                if chip_button(ui, "Analyzer", self.settings.np_analyzer).clicked() {
+                // Lyrics subgroup capsule: Lyrics toggle + Search Lyrics Online in one row
+                egui::Frame::none()
+                    .fill(SURFACE_PILL)
+                    .rounding(Rounding::same(999.0))
+                    .inner_margin(egui::Margin::symmetric(4.0, 3.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if action_icon_button(
+                                ui,
+                                self.action_icons_tex.as_ref(),
+                                ActionIcon::Lyrics,
+                                self.settings.np_lyrics,
+                                28.0,
+                                16.0,
+                                false,
+                            )
+                            .on_hover_text("Lyrics (Ctrl+L)")
+                            .clicked()
+                            {
+                                self.settings.np_lyrics = !self.settings.np_lyrics;
+                                self.settings.save();
+                            }
+                            if action_icon_button(
+                                ui,
+                                self.action_icons_tex.as_ref(),
+                                ActionIcon::SearchLyrics,
+                                false,
+                                28.0,
+                                16.0,
+                                false,
+                            )
+                            .on_hover_text("Search lyrics online")
+                            .clicked()
+                            {
+                                open_lyr_search = true;
+                            }
+                        });
+                    });
+                ui.add_space(4.0);
+                if action_icon_button(
+                    ui,
+                    self.action_icons_tex.as_ref(),
+                    ActionIcon::Analyzer,
+                    self.settings.np_analyzer,
+                    34.0,
+                    17.0,
+                    true,
+                )
+                .on_hover_text("Signal Analyzer")
+                .clicked()
+                {
                     self.settings.np_analyzer = !self.settings.np_analyzer;
                     self.settings.save();
                 }
@@ -2756,7 +2816,6 @@ impl BeatsApp {
 
         let content_h = ui.available_height().max(220.0);
         let cols_n = if self.settings.np_lyrics { 2 } else { 1 };
-        let mut open_lyr_search = false;
         let mut seek_from_lyr = None;
 
         ui.allocate_ui_with_layout(
@@ -2804,7 +2863,6 @@ impl BeatsApp {
                                 self.settings.lyrics_size,
                                 self.settings.lyrics_align == "center",
                                 &mut self.shaped_text,
-                                &mut open_lyr_search,
                             );
                         });
                     }
@@ -4159,21 +4217,18 @@ impl eframe::App for BeatsApp {
         if active_dl > 0 || !self.toasts.is_empty() {
             let max_toast_w = (ctx.screen_rect().width() - 48.0).clamp(240.0, 480.0);
             let active_toasts: Vec<String> = self.toasts.iter().map(|(m, _)| m.clone()).collect();
-            let toast_frame = |border_col: Color32| {
-                egui::Frame::none()
-                    .fill(BG_BLACK)
-                    .stroke(Stroke::new(1.0_f32, border_col))
-                    .rounding(Rounding::same(14.0))
-                    .inner_margin(egui::Margin::symmetric(14.0, 8.0))
-            };
             egui::Area::new(egui::Id::new("beats_notifications"))
                 .order(egui::Order::Foreground)
                 .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-18.0, -108.0))
                 .show(ctx, |ui| {
-                    ui.set_max_width(max_toast_w);
                     ui.with_layout(Layout::top_down(Align::Max), |ui| {
                         ui.spacing_mut().item_spacing.y = 8.0;
                         let toast_font = egui::TextStyle::Small.resolve(ui.style());
+                        let dl_font = egui::FontId::monospace(toast_font.size);
+                        let pad_x = 14.0_f32;
+                        let pad_y = 8.0_f32;
+                        let gap = 8.0_f32;
+
                         for msg in active_toasts {
                             let is_offline = msg == OFFLINE_MSG;
                             let is_err = is_offline
@@ -4182,48 +4237,83 @@ impl eframe::App for BeatsApp {
                                 || msg.starts_with("Sync failed")
                                 || msg.contains("failed:");
                             let border_col = if is_err { ACCENT_RED } else { ACCENT_GREEN };
-                            let text_w = (max_toast_w - 64.0).max(140.0);
-                            let galley = ui.painter().layout(msg, toast_font.clone(), ACCENT_WHITE, text_w);
+                            let icon_w = if is_offline { 16.0_f32 } else { 8.0_f32 };
+                            let text_max_w = (max_toast_w - pad_x * 2.0 - icon_w - gap).max(120.0);
+                            let galley = ui.painter().layout(msg, toast_font.clone(), ACCENT_WHITE, text_max_w);
                             let g_size = galley.size();
-                            toast_frame(border_col).show(ui, |ui| {
-                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    if is_offline {
-                                        paint_offline_icon(ui, 16.0, ACCENT_RED);
-                                    } else {
-                                        paint_status_dot(ui, 3.8, border_col);
-                                    }
-                                    let (rect, _) = ui.allocate_exact_size(g_size, Sense::hover());
-                                    ui.painter().galley(rect.min, galley, ACCENT_WHITE);
+                            let pill_w = (pad_x * 2.0 + icon_w + gap + g_size.x).ceil();
+                            let pill_h = (g_size.y.max(16.0) + pad_y * 2.0).ceil();
+                            let (pill_rect, _) = ui.allocate_exact_size(vec2(pill_w, pill_h), Sense::hover());
+                            ui.painter().rect(
+                                pill_rect,
+                                Rounding::same(14.0),
+                                BG_BLACK,
+                                Stroke::new(1.0_f32, border_col),
+                            );
+                            let cy = pill_rect.center().y;
+                            let icon_left = pill_rect.left() + pad_x;
+                            if is_offline {
+                                let ic_rect = Rect::from_center_size(pos2(icon_left + 8.0, cy), vec2(16.0, 16.0));
+                                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(ic_rect), |ui| {
+                                    paint_offline_icon(ui, 16.0, ACCENT_RED);
                                 });
-                            });
+                            } else {
+                                ui.painter().circle_filled(pos2(icon_left + 4.0, cy), 3.8, border_col);
+                            }
+                            let text_pos = pos2(icon_left + icon_w + gap, cy - g_size.y * 0.5);
+                            ui.painter().galley(text_pos, galley, ACCENT_WHITE);
                         }
+
                         if active_dl > 0 {
                             let label = match self.active_download_title {
                                 Some(ref t) if active_dl > 1 => format!("{t}  (+{} queued)", active_dl - 1),
                                 Some(ref t) => t.clone(),
                                 None => format!("{active_dl} track(s) in queue"),
                             };
-                            let text_w = (max_toast_w - 168.0).max(120.0);
-                            let galley = ui.painter().layout(label, toast_font, ACCENT_WHITE, text_w);
+                            let dl_galley = ui.painter().layout_no_wrap(
+                                "DOWNLOADING".to_string(),
+                                dl_font,
+                                ACCENT_GREEN,
+                            );
+                            let dl_size = dl_galley.size();
+                            let dot_w = 8.0_f32;
+                            let close_w = 16.0_f32;
+                            let fixed_w = pad_x * 2.0 + dot_w + gap + dl_size.x + gap + gap + close_w;
+                            let text_max_w = (max_toast_w - fixed_w).max(120.0);
+                            let galley = ui.painter().layout(label, toast_font, ACCENT_WHITE, text_max_w);
                             let g_size = galley.size();
-                            toast_frame(ACCENT_GREEN).show(ui, |ui| {
-                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    paint_status_dot(ui, 3.8, ACCENT_GREEN);
-                                    ui.label(RichText::new("DOWNLOADING").monospace().small().strong().color(ACCENT_GREEN));
-                                    let (rect, _) = ui.allocate_exact_size(g_size, Sense::hover());
-                                    ui.painter().galley(rect.min, galley, ACCENT_WHITE);
-                                    if close_button(ui, 16.0)
-                                        .on_hover_text("Cancel downloads")
-                                        .clicked()
-                                    {
-                                        self.downloader.cancel_all();
-                                        self.active_download_title = None;
-                                        self.toast("Cancelled downloads");
-                                    }
-                                });
+                            let pill_w = (fixed_w + g_size.x).ceil();
+                            let pill_h = (g_size.y.max(18.0) + pad_y * 2.0).ceil();
+                            let (pill_rect, _) = ui.allocate_exact_size(vec2(pill_w, pill_h), Sense::hover());
+                            ui.painter().rect(
+                                pill_rect,
+                                Rounding::same(14.0),
+                                BG_BLACK,
+                                Stroke::new(1.0_f32, ACCENT_GREEN),
+                            );
+                            let cy = pill_rect.center().y;
+                            let mut x = pill_rect.left() + pad_x;
+                            ui.painter().circle_filled(pos2(x + 4.0, cy), 3.8, ACCENT_GREEN);
+                            x += dot_w + gap;
+                            ui.painter().galley(pos2(x, cy - dl_size.y * 0.5), dl_galley, ACCENT_GREEN);
+                            x += dl_size.x + gap;
+                            ui.painter().galley(pos2(x, cy - g_size.y * 0.5), galley, ACCENT_WHITE);
+                            x += g_size.x + gap;
+                            let close_rect = Rect::from_center_size(pos2(x + close_w * 0.5, cy), vec2(close_w, close_w));
+                            let mut cancel_clicked = false;
+                            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(close_rect), |ui| {
+                                if close_button(ui, close_w)
+                                    .on_hover_text("Cancel downloads")
+                                    .clicked()
+                                {
+                                    cancel_clicked = true;
+                                }
                             });
+                            if cancel_clicked {
+                                self.downloader.cancel_all();
+                                self.active_download_title = None;
+                                self.toast("Cancelled downloads");
+                            }
                         }
                     });
                 });
