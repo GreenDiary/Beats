@@ -1,9 +1,9 @@
-# Beats — Engineering Architecture & Developer Reference (`v1.5.9`)
+# Beats — Engineering Architecture & Developer Reference (`v1.5.10`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~19,700 LOC · **Stable Release:** `v1.5.9`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~19,700 LOC · **Stable Release:** `v1.5.10`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
-This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.9`.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.10`.
 
 ---
 
@@ -28,7 +28,7 @@ This document is the canonical engineering blueprint for **Beats**. It documents
 
 Beats is engineered around four strict invariants that separate it from Electron/Chromium desktop players:
 
-| Engineering Pillar | Concrete Target / Implementation in `v1.5.9` |
+| Engineering Pillar | Concrete Target / Implementation in `v1.5.10` |
 | :--- | :--- |
 | **Ultra-Low Memory Footprint** | **15–20 MB idle RAM** / **55–60 MB active RAM**, **~20 MB** stripped LTO binary (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`). |
 | **Glitch-Free Real-Time Audio** | Wait-free, lock-free **SPSC ring buffer** (`SpscAudioRing`, 262,144 stereo frames = 2.0 MB fixed allocation), elevated OS thread priorities, and Windows 11 EcoQoS (`ProcessPowerThrottling`) opt-out so minimized playback never stutters. |
@@ -486,3 +486,8 @@ Every item below was encountered and solved during Beats development. Future mai
 - **Persistent queue on natural song end (`player.rs`):** Removed destructive auto-removal (`advance_completed_track` / `queue_removed_gen`); natural `TrackEnded` and gapless `TrackStarted` now advance via `peek_next_index` while keeping every played track persistent in `self.queue`.
 - **Smart centered smooth queue scrolling (`app.rs`):** Tracks real `ScrollAreaOutput::state.offset.y` (`queue_scroll_offset`) and smoothly glides the active playing track into the vertical center of the Queue drawer on every track change (natural end, gapless, next/prev, manual click, or reopening the drawer), pre-clamping far jumps to a 3-row glide so large queues never race across hundreds of rows, and yielding immediately to manual wheel or scrollbar scrolling.
 - **Playing-only green row border (`app.rs`):** Moved the green row border in `show_track_table` from `is_sel` to `is_cur` (and matched Home Recently Played) so single-click selection uses subtle tonal highlight only, while the green border + green title + 3-bar visualizer belong exclusively to the currently playing track.
+
+### 13.13 v1.5.10 — Tight Content-Fit Notification Pills, Download Scan-Flash Suppression & Select-on-Right-Click (`app.rs`)
+- **Tight content-fit notification pills (`app.rs`):** Replaced expanding vertical `Label::wrap()` wrappers inside `beats_notifications` with exact `painter().layout(..., wrap_width)` + `allocate_exact_size(galley.size())` + `painter().galley(...)`, eliminating empty horizontal negative space while preserving clean multi-line wrapping and zero collision.
+- **No scanning flash after downloads (`app.rs`):** Included `downloader.active_count() > 0` in scanner pause state and added a 6-second post-download `suppress_fs_scan_until` window that drains our own download's watcher dirty flag (since `DownloadEvent::Completed` already updates SQLite and refreshes UI caches directly).
+- **Selected-row green border + right-click auto-select (`app.rs`):** Reverted green row borders to selected tracks (`is_sel`, keeping playing tracks with tonal fill + green title + 3-bar visualizer), and wired `secondary_clicked()` in both `show_track_table` and `show_queue_drawer` to select the target row (highlight + green border) on the same frame before opening the right-click context menu.
