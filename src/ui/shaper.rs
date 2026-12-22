@@ -12,7 +12,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-const MAX_CACHE_ENTRIES: usize = 192;
+const MAX_CACHE_ENTRIES: usize = 64;
 
 /// Returns true if `text` contains any Unicode character from a complex-shaping script
 /// (Indic, Arabic/Hebrew/Urdu, Southeast Asian, or ZWJ/ZWNJ joiners).
@@ -51,6 +51,13 @@ pub struct ShapedTextCache {
 impl ShapedTextCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        #[cfg(windows)]
+        {
+            self.entries.clear();
+        }
     }
 
     /// Render a lyric line with full native complex-script shaping when needed,

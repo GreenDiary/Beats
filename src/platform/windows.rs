@@ -33,7 +33,7 @@ mod imp {
     use tray_icon::{Icon as TrayIconImage, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
     use windows_sys::core::{GUID, HRESULT};
     use windows_sys::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute};
     use windows_sys::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
@@ -45,17 +45,17 @@ mod imp {
     use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, ChangeWindowMessageFilterEx, CreateIcon, DestroyIcon, EnumWindows,
-        GetSystemMetrics, GetWindowLongW, GetWindowPlacement, GetWindowRect,
-        GetWindowThreadProcessId, IsWindow, IsWindowVisible, IsZoomed, LoadImageW, PostMessageW,
-        RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
-        SetWindowLongW, SetWindowPos, ShowWindow, GWLP_WNDPROC, GWL_STYLE, HICON, HTBOTTOM,
-        HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP,
-        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, MSGFLT_ALLOW, NCCALCSIZE_PARAMS,
-        SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE,
-        SW_RESTORE, WINDOWPLACEMENT, WM_CLOSE, WM_COMMAND, WM_NCCALCSIZE, WM_NCHITTEST,
-        WM_SETICON, WNDPROC, WS_CAPTION, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
-        WS_THICKFRAME,
+        GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongW, GetWindowPlacement,
+        GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+        LoadImageW, PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow,
+        SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, GWLP_WNDPROC, GWL_EXSTYLE,
+        GWL_STYLE, GW_HWNDPREV, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT,
+        HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED,
+        MSGFLT_ALLOW, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+        SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WINDOWPLACEMENT, WM_CLOSE, WM_COMMAND, WM_NCCALCSIZE,
+        WM_NCHITTEST, WM_SETICON, WNDPROC, WS_CAPTION, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+        WS_EX_TRANSPARENT, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
     };
 
     #[link(name = "kernel32")]
@@ -678,6 +678,81 @@ mod imp {
         unsafe { IsZoomed(hwnd) != 0 }
     }
 
+    /// Returns true when the main window is minimized, invisible, or completely covered
+    /// by another opaque top-level window above it in Z-order.
+    pub fn is_window_occluded() -> bool {
+        let hwnd = find_main_hwnd();
+        if hwnd.is_null() {
+            return false;
+        }
+        unsafe {
+            if IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 {
+                return true;
+            }
+            if GetForegroundWindow() == hwnd {
+                return false;
+            }
+            let mut my_rc: RECT = std::mem::zeroed();
+            if DwmGetWindowAttribute(
+                hwnd,
+                9, // DWMWA_EXTENDED_FRAME_BOUNDS
+                &mut my_rc as *mut RECT as *mut c_void,
+                std::mem::size_of::<RECT>() as u32,
+            ) != 0
+            {
+                if GetWindowRect(hwnd, &mut my_rc) == 0 {
+                    return false;
+                }
+            }
+            if my_rc.right <= my_rc.left || my_rc.bottom <= my_rc.top {
+                return true;
+            }
+            let my_pid = GetCurrentProcessId();
+            let mut cur = GetWindow(hwnd, GW_HWNDPREV);
+            let mut steps = 0usize;
+            while !cur.is_null() && steps < 64 {
+                steps += 1;
+                if IsWindowVisible(cur) != 0 && IsIconic(cur) == 0 {
+                    let mut pid: u32 = 0;
+                    GetWindowThreadProcessId(cur, &mut pid);
+                    if pid != my_pid {
+                        let ex = GetWindowLongW(cur, GWL_EXSTYLE) as u32;
+                        let skip_ex = (ex & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_LAYERED)) != 0;
+                        if !skip_ex {
+                            let mut cloaked: u32 = 0;
+                            let _ = DwmGetWindowAttribute(
+                                cur,
+                                14, // DWMWA_CLOAKED
+                                &mut cloaked as *mut u32 as *mut c_void,
+                                std::mem::size_of::<u32>() as u32,
+                            );
+                            if cloaked == 0 {
+                                let mut other: RECT = std::mem::zeroed();
+                                let got = DwmGetWindowAttribute(
+                                    cur,
+                                    9, // DWMWA_EXTENDED_FRAME_BOUNDS
+                                    &mut other as *mut RECT as *mut c_void,
+                                    std::mem::size_of::<RECT>() as u32,
+                                ) == 0
+                                    || GetWindowRect(cur, &mut other) != 0;
+                                if got
+                                    && other.left <= my_rc.left
+                                    && other.top <= my_rc.top
+                                    && other.right >= my_rc.right
+                                    && other.bottom >= my_rc.bottom
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+                cur = GetWindow(cur, GW_HWNDPREV);
+            }
+            false
+        }
+    }
+
     unsafe fn sync_hwnd_icon(hwnd: HWND) {
         let hmod = GetModuleHandleW(std::ptr::null());
         let icon_res = 1usize as *const u16;
@@ -1172,6 +1247,7 @@ mod imp {
     pub fn minimize_window() {}
     pub fn toggle_maximize_window() {}
     pub fn is_window_maximized() -> bool { false }
+    pub fn is_window_occluded() -> bool { false }
     pub struct PlatformBridge;
     impl PlatformBridge {
         pub fn new(_ctx: &egui::Context, _icon_rgba: &[u8], _w: u32, _h: u32) -> Self {
@@ -1197,7 +1273,7 @@ mod imp {
 
 pub use imp::{
     apply_dark_rounded_frame, disable_power_throttling, elevate_audio_thread_priority,
-    is_window_maximized, minimize_window, restore_and_focus_window, set_app_id,
+    is_window_maximized, is_window_occluded, minimize_window, restore_and_focus_window, set_app_id,
     set_borderless_fullscreen, toggle_maximize_window, trim_working_set, PlatformBridge,
 };
 

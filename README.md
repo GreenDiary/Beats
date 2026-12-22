@@ -11,11 +11,11 @@
 [![Built with Rust](https://img.shields.io/badge/Rust-Native-DEA584?style=for-the-badge&logo=rust&logoColor=white&labelColor=121212)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-FFFFFF?style=for-the-badge&labelColor=121212)](LICENSE)
 
-[Official Website](https://greendiary.github.io/Beats/) · [Download v1.5.12](https://github.com/GreenDiary/Beats/releases/latest) · [Features](#-feature-highlights) · [Interface Tour](#-interface-tour) · [Shortcuts](#%EF%B8%8F-keyboard-shortcuts) · [Full Architecture Docs](ARCHITECTURE.md) · [Build from Source](#-building-from-source)
+[Official Website](https://greendiary.github.io/Beats/) · [Download v1.5.13](https://github.com/GreenDiary/Beats/releases/latest) · [Features](#-feature-highlights) · [Interface Tour](#-interface-tour) · [Shortcuts](#%EF%B8%8F-keyboard-shortcuts) · [Full Architecture Docs](ARCHITECTURE.md) · [Build from Source](#-building-from-source)
 
 <br />
 
-<img src="docs/screenshots/home.png" alt="Beats v1.5.12 Home Dashboard" width="100%" />
+<img src="docs/screenshots/home.png" alt="Beats v1.5.13 Home Dashboard" width="100%" />
 
 </div>
 
@@ -25,7 +25,7 @@
 
 Beats combines a **modern, borderless tonal interface** with a **lock-free native Rust audio engine** — delivering bit-perfect WASAPI Exclusive playback, real-time EBU R128 loudness metering, synced lyrics, a 10-band parametric EQ, YouTube Music streaming, and batch tag editing at a fraction of the RAM and disk footprint of Electron-based players.
 
-- **Featherweight Native Performance** — **15–20 MB idle RAM** (**55–60 MB active**), **~20 MB** packaged binary, virtualized song/album/artist/queue views, and a bounded 96-slot LIFO LRU artwork cache.
+- **Featherweight Native Performance** — **15–20 MB idle RAM** (**55–60 MB active**), **~20 MB** packaged binary, virtualized song/album/artist/queue views, and a bounded 64-slot LIFO LRU artwork cache.
 - **Glitch-Free Lock-Free Audio** — Wait-free 2.0 MB `SpscAudioRing` buffer, elevated OS audio thread priorities, Windows 11 EcoQoS (`ProcessPowerThrottling`) opt-out, true bit-perfect WASAPI Exclusive Mode, and constant volume across all codecs & surround channels (ITU-R BS.775 downmix).
 - **Dynamic Cover-Art Ambient UI** — Floating `#121212` panels on a pure `#000000` canvas with a live top cross-fade gradient that smoothly adapts to the active track's artwork, collapsible icon sidebar, and crisp 24×24 procedural vector transport controls.
 - **Native Windows 11 Integration** — DWM rounded corners, native Aero Snap, taskbar hover playback controls (`ITaskbarList3`), Windows SMTC media overlay with automatic temp-art cleanup, global media keys, system tray, zero-jitter `F11` fullscreen, and silent atomic GitHub auto-updates.
@@ -45,7 +45,7 @@ Beats combines a **modern, borderless tonal interface** with a **lock-free nativ
 
 ---
 
-## 📸 Interface Tour (`v1.5.12`)
+## 📸 Interface Tour (`v1.5.13`)
 
 <table>
   <tr>
@@ -93,9 +93,9 @@ Grab the latest Windows 11 (`x64`) release from the [**GitHub Releases**](https:
 
 | Package | File | Best For |
 | :--- | :--- | :--- |
-| **Windows Installer** | `Beats-1.5.12-setup-x64.exe` | Standard Windows installation with Start Menu / Desktop shortcuts and clean uninstaller. |
-| **Single-File Portable** | `Beats-1.5.12-portable-x64.exe` | Zero-install — drop anywhere and run immediately. |
-| **Portable Bundle** | `Beats-1.5.12-portable-x64.zip` | Portable executable bundled with documentation and MIT license. |
+| **Windows Installer** | `Beats-1.5.13-setup-x64.exe` | Standard Windows installation with Start Menu / Desktop shortcuts and clean uninstaller. |
+| **Single-File Portable** | `Beats-1.5.13-portable-x64.exe` | Zero-install — drop anywhere and run immediately. |
+| **Portable Bundle** | `Beats-1.5.13-portable-x64.zip` | Portable executable bundled with documentation and MIT license. |
 
 > **Optional Streaming Tools**: YouTube Music streaming, Spotify playlist import, and offline downloads automatically detect `yt-dlp.exe` and `ffmpeg.exe` on `PATH` or in `%APPDATA%\Beats\bin\`. You can download `yt-dlp.exe` in one click from **Settings → Streaming**, and install FFmpeg via `winget install Gyan.FFmpeg`.
 
@@ -129,7 +129,7 @@ src/ (26 files · 14,479 LOC)
 ├── audio/                            # Lock-free SpscAudioRing, WASAPI Exclusive & Shared, Symphonia + FFmpeg, 10-band RBJ DSP, EBU R128 analyzer
 ├── library/                          # Dual-conn SQLite WAL DB, watcher/scanner, self-healing Lofty tagger, LRCLIB lyrics, yt-dlp streaming & 3-worker downloader
 ├── platform/                         # Win32 DWM dark/rounded frame, Aero Snap, EcoQoS opt-out, ITaskbarList3, SMTC, hotkeys, tray, dual-mode updater
-└── ui/                               # egui/eframe borderless shell, bounded 96-slot LIFO LRU art worker, tag editor, lyrics search, signal visuals
+└── ui/                               # egui/eframe borderless shell, bounded 64-slot LIFO LRU art worker, tag editor, lyrics search, signal visuals
 ```
 
 - **UI Framework**: `egui` / `eframe` (`glow` OpenGL backend)

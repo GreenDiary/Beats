@@ -1,9 +1,9 @@
-# Beats — Engineering Architecture & Developer Reference (`v1.5.12`)
+# Beats — Engineering Architecture & Developer Reference (`v1.5.13`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~19,700 LOC · **Stable Release:** `v1.5.12`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~19,700 LOC · **Stable Release:** `v1.5.13`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
-This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.12`.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.13`.
 
 ---
 
@@ -28,7 +28,7 @@ This document is the canonical engineering blueprint for **Beats**. It documents
 
 Beats is engineered around four strict invariants that separate it from Electron/Chromium desktop players:
 
-| Engineering Pillar | Concrete Target / Implementation in `v1.5.12` |
+| Engineering Pillar | Concrete Target / Implementation in `v1.5.13` |
 | :--- | :--- |
 | **Ultra-Low Memory Footprint** | **15–20 MB idle RAM** / **55–60 MB active RAM**, **~20 MB** stripped LTO binary (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`). |
 | **Glitch-Free Real-Time Audio** | Wait-free, lock-free **SPSC ring buffer** (`SpscAudioRing`, 262,144 stereo frames = 2.0 MB fixed allocation), elevated OS thread priorities, and Windows 11 EcoQoS (`ProcessPowerThrottling`) opt-out so minimized playback never stutters. |
@@ -504,3 +504,10 @@ Every item below was encountered and solved during Beats development. Future mai
 - **Sidebar `+` button & geometrically aligned playlist creator (`style.rs`, `app.rs`):** Replaced the right-aligned `"+"` chip beside `PLAYLISTS` with pure-vector `new_playlist_plus_button` directly underneath `PLAYLISTS` aligned to the 20 px sidebar icon axis, opening a pixel-aligned 28 px `Name…` input and matching 28 px `Add` button row (`Enter` to submit, `Esc` to dismiss).
 - **Right-click-only track selection (`app.rs`):** Removed `Ctrl`/`Shift` multi-select, `Ctrl+A`, and plain single-click selection (`selected_track: Option<i64>`). Hover highlights, double-click and cover-art click play, and right-clicking selects the target track (highlight + green border) while its action card is open, clearing automatically when the menu closes.
 - **Drag-and-drop Queue reordering (`player.rs`, `app.rs`):** Added `Player::move_queue_item(from, to, s)` with exact `self.index` remapping, `orig_queue` mirroring when unshuffled, and immediate `sync_next_hint` updates. In `show_queue_drawer`, set `drag_to_scroll(false)` and matched `show_rows` stride (`48.0 + item_gap`) to row height, adding a 6 px deadzone (excluding cover art and hover `×`), 40 px edge auto-scroll, `#1ED760` drop-slot line with end-caps, floating `#000000` green-bordered title ghost, `Esc`/outside-drop cancel, and `last_queue_active` sync so reordering never triggers unwanted auto-scroll jumps.
+
+### 13.16 v1.5.13 — Live-Shifting Queue Parking Slot, Zero-Overlap Playlist Input, Occlusion Render-Pause & Strict RAM/CPU Optimization (`windows.rs`, `art.rs`, `shaper.rs`, `app.rs`)
+- **Non-overlapping sidebar playlist input (`app.rs`):** Replaced nested horizontal layout allocations for the `Name…` + `Add` row with mathematically split non-overlapping rects (`in_rect` + `8 px` gap + `add_rect`) and explicit text clipping (`clip_text(true)` + `set_clip_rect`), preventing input/button collision at any sidebar width.
+- **Live-shifting blank parking space for Queue drag-and-drop (`app.rs`):** Removed the horizontal green drop line. While dragging a queue item, surrounding rows shift in O(1) inside `show_rows` (zero `Vec` allocations) to open a clean `48 px` rounded blank parking slot under the cursor; dropping commits `Player::move_queue_item`, while dragging outside or pressing `Esc` snaps every track back to its original slot.
+- **Win32 full-occlusion render pause (`windows.rs`, `app.rs`):** Added `is_window_occluded()` using `GetForegroundWindow`, `IsIconic`, `DwmGetWindowAttribute` (`DWMWA_EXTENDED_FRAME_BOUNDS` + `DWMWA_CLOAKED`), and bounded Z-order traversal (`GetWindow(..., GW_HWNDPREV)`). When Beats is minimized or completely covered by another opaque window, UI rendering is skipped (500 ms background tick) while lock-free audio playback, gapless track transitions, SMTC, and downloads continue stutter-free.
+- **Rock-solid right-click green selection border (`app.rs`):** Pinned row widget IDs via `ui.push_id(t.id, ...)` in `show_track_table` and `ui.push_id(i, ...)` in `show_queue_drawer` so dynamic hover `×` buttons never shift `egui`'s auto-IDs, and tracked open action cards directly inside the `context_menu` closure (`any_menu_open` / `any_q_menu_open`). The green selection border now stays visible for the entire time the action card is open and clears cleanly the instant it closes.
+- **Strict RAM & CPU budget (`art.rs`, `shaper.rs`, `app.rs`):** Tightened `ArtCache` (`96 → 64` textures) and `ShapedTextCache` (`192 → 64` textures), added `ShapedTextCache::clear()` called on track switch and when minimized/occluded, and tuned visible repaint intervals (`33 ms` streaming-only buffering, `50 ms` Now Playing Analyzer, `100 ms` standard playback, `500 ms` paused/hidden) to keep peak RAM around 50–60 MB and active CPU around 1–3%.

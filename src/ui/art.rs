@@ -1,5 +1,5 @@
 //! Bounded single-worker async cover artwork loader & true-LRU texture cache
-//! (max 96 thumbnails @ 128px ≈ 6 MB total RAM; zero thread storms or cache thrashing).
+//! (max 64 thumbnails @ 128px ≈ 4 MB total RAM; zero thread storms or cache thrashing).
 use crate::library::db::Track;
 use crate::library::tags::{find_folder_art, get_embedded_art};
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const MAX_CACHED_TEXTURES: usize = 96;
+const MAX_CACHED_TEXTURES: usize = 64;
 const MAX_PENDING_JOBS: usize = 16;
 const MAX_MISSING_ENTRIES: usize = 2048;
 const REMOTE_RETRY_COOLDOWN: Duration = Duration::from_secs(30);

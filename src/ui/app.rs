@@ -12,7 +12,7 @@ use crate::library::streaming::{
     is_supported_link, js_runtime_path, search_youtube, ytdlp_path, ImportedCollection, StreamItem,
     DENO_OFFICIAL_URL, FFMPEG_OFFICIAL_URL, YTDLP_OFFICIAL_URL,
 };
-use crate::platform::windows::{apply_dark_rounded_frame, is_window_maximized, local_hour, minimize_window, restore_and_focus_window, set_borderless_fullscreen, toggle_maximize_window, trim_working_set, PlatformBridge, PlatformEvent};
+use crate::platform::windows::{apply_dark_rounded_frame, is_window_maximized, is_window_occluded, local_hour, minimize_window, restore_and_focus_window, set_borderless_fullscreen, toggle_maximize_window, trim_working_set, PlatformBridge, PlatformEvent};
 use crate::player::{Player, SleepMode};
 use crate::ui::art::{cleanup_smtc_covers, export_smtc_cover, ArtCache};
 use crate::ui::lyrics_search::LyricsSearchState;
@@ -234,6 +234,8 @@ pub struct BeatsApp {
     bg_rx: Receiver<BgResult>,
     dwm_applied: bool,
     was_minimized: bool,
+    window_occluded: bool,
+    last_occlusion_check: Instant,
     last_session_save: Instant,
     last_saved_track_id: Option<i64>,
     smtc_cover_track_id: Option<i64>,
@@ -382,6 +384,8 @@ impl BeatsApp {
             bg_rx,
             dwm_applied: false,
             was_minimized: false,
+            window_occluded: false,
+            last_occlusion_check: Instant::now(),
             last_session_save: Instant::now(),
             last_saved_track_id: initial_track_id,
             smtc_cover_track_id: None,
@@ -589,6 +593,9 @@ impl BeatsApp {
 
     fn ensure_lyrics_loaded(&mut self) {
         let Some(ref cur) = self.player.current else {
+            if self.lyrics_track_id.is_some() {
+                self.shaped_text.clear();
+            }
             self.lyrics_track_id = None;
             self.lyrics_network_failed = false;
             self.lyrics_retry_after = None;
@@ -603,6 +610,9 @@ impl BeatsApp {
                 .map_or(true, |until| Instant::now() >= until);
         if self.lyrics_track_id == Some(cur.id) && !retry_ready {
             return;
+        }
+        if self.lyrics_track_id != Some(cur.id) {
+            self.shaped_text.clear();
         }
         self.lyrics_track_id = Some(cur.id);
         self.lyrics_loading = true;
@@ -1333,77 +1343,76 @@ impl BeatsApp {
                                 ui.add_space(6.0);
                                 let row_h = 28.0_f32;
                                 let add_w = 46.0_f32;
-                                let gap = 6.0_f32;
-                                let total_w = ui.available_width();
-                                let input_w = (total_w - add_w - gap).max(96.0);
-                                let mut submit = false;
-                                ui.allocate_ui_with_layout(
-                                    vec2(total_w, row_h),
-                                    Layout::left_to_right(Align::Center),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = gap;
-                                        let (in_rect, _) = ui.allocate_exact_size(vec2(input_w, row_h), Sense::hover());
-                                        ui.painter().rect(
-                                            in_rect,
-                                            Rounding::same(8.0),
-                                            SURFACE_CARD,
-                                            Stroke::new(1.0_f32, BORDER_HAIRLINE),
-                                        );
-                                        let inner_in = in_rect.shrink2(vec2(8.0, 0.0));
-                                        let r = ui.allocate_new_ui(
-                                            egui::UiBuilder::new()
-                                                .max_rect(inner_in)
-                                                .layout(Layout::left_to_right(Align::Center)),
-                                            |ui| {
-                                                ui.add_sized(
-                                                    vec2(inner_in.width(), 18.0),
-                                                    egui::TextEdit::singleline(&mut self.new_playlist_name)
-                                                        .frame(false)
-                                                        .hint_text(RichText::new("Name…").color(TEXT_SECONDARY)),
-                                                )
-                                            },
-                                        ).inner;
-                                        if r.has_focus() {
-                                            ui.painter().rect_stroke(
-                                                in_rect,
-                                                Rounding::same(8.0),
-                                                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(30, 215, 96, 160)),
-                                            );
-                                        }
-                                        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                                            submit = true;
-                                        }
-                                        if r.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-                                            self.new_playlist_open = false;
-                                            self.new_playlist_name.clear();
-                                        }
-                                        let has_name = !self.new_playlist_name.trim().is_empty();
-                                        let (add_rect, add_resp) = ui.allocate_exact_size(vec2(add_w, row_h), Sense::click());
-                                        let add_resp = add_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                                        let (add_fill, add_fg) = if has_name {
-                                            if add_resp.hovered() {
-                                                (Color32::from_rgb(235, 235, 235), BG_BLACK)
-                                            } else {
-                                                (ACCENT_WHITE, BG_BLACK)
-                                            }
-                                        } else if add_resp.hovered() {
-                                            (SURFACE_HOVER, ACCENT_WHITE)
-                                        } else {
-                                            (SURFACE_PILL, TEXT_SECONDARY)
-                                        };
-                                        ui.painter().rect_filled(add_rect, Rounding::same(8.0), add_fill);
-                                        ui.painter().text(
-                                            add_rect.center(),
-                                            egui::Align2::CENTER_CENTER,
-                                            "Add",
-                                            egui::FontId::proportional(12.0),
-                                            add_fg,
-                                        );
-                                        if add_resp.clicked() {
-                                            submit = true;
-                                        }
-                                    },
+                                let gap = 8.0_f32;
+                                let total_w = ui.available_width().max(130.0);
+                                let (row_rect, _) = ui.allocate_exact_size(vec2(total_w, row_h), Sense::hover());
+                                let in_right = (row_rect.right() - add_w - gap).max(row_rect.left() + 64.0);
+                                let in_rect = Rect::from_min_max(row_rect.min, pos2(in_right, row_rect.bottom()));
+                                let add_rect = Rect::from_min_max(pos2(row_rect.right() - add_w, row_rect.top()), row_rect.max);
+
+                                ui.painter().rect(
+                                    in_rect,
+                                    Rounding::same(8.0),
+                                    SURFACE_CARD,
+                                    Stroke::new(1.0_f32, BORDER_HAIRLINE),
                                 );
+                                let inner_in = in_rect.shrink2(vec2(8.0, 2.0));
+                                let r = ui
+                                    .allocate_new_ui(
+                                        egui::UiBuilder::new()
+                                            .max_rect(inner_in)
+                                            .layout(Layout::left_to_right(Align::Center)),
+                                        |ui| {
+                                            ui.set_clip_rect(inner_in);
+                                            ui.add_sized(
+                                                vec2(inner_in.width(), 18.0),
+                                                egui::TextEdit::singleline(&mut self.new_playlist_name)
+                                                    .frame(false)
+                                                    .clip_text(true)
+                                                    .hint_text(RichText::new("Name…").color(TEXT_SECONDARY)),
+                                            )
+                                        },
+                                    )
+                                    .inner;
+                                if r.has_focus() {
+                                    ui.painter().rect_stroke(
+                                        in_rect,
+                                        Rounding::same(8.0),
+                                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(30, 215, 96, 160)),
+                                    );
+                                }
+                                let mut submit = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                                if r.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                                    self.new_playlist_open = false;
+                                    self.new_playlist_name.clear();
+                                }
+
+                                let has_name = !self.new_playlist_name.trim().is_empty();
+                                let add_resp = ui
+                                    .interact(add_rect, ui.id().with("sidebar_add_pl_btn"), Sense::click())
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                let (add_fill, add_fg) = if has_name {
+                                    if add_resp.hovered() {
+                                        (Color32::from_rgb(235, 235, 235), BG_BLACK)
+                                    } else {
+                                        (ACCENT_WHITE, BG_BLACK)
+                                    }
+                                } else if add_resp.hovered() {
+                                    (SURFACE_HOVER, ACCENT_WHITE)
+                                } else {
+                                    (SURFACE_PILL, TEXT_SECONDARY)
+                                };
+                                ui.painter().rect_filled(add_rect, Rounding::same(8.0), add_fill);
+                                ui.painter().text(
+                                    add_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    "Add",
+                                    egui::FontId::proportional(12.0),
+                                    add_fg,
+                                );
+                                if add_resp.clicked() {
+                                    submit = true;
+                                }
                                 if submit {
                                     let n = self.new_playlist_name.trim().to_string();
                                     if !n.is_empty() {
@@ -1928,22 +1937,63 @@ impl BeatsApp {
 
                     let drag_active_now = self.queue_drag_active;
                     let drag_from_now = self.queue_drag_from;
+                    let drop_zone_pre = viewport_rect.expand2(vec2(24.0, 24.0));
+                    let (hover_slot, pointer_in_drop_zone) = if drag_active_now && !tracks.is_empty() {
+                        if let (Some(from), Some(pos)) = (drag_from_now, pointer_pos) {
+                            if drop_zone_pre.contains(pos) {
+                                let rel_y = (pos.y - viewport_rect.top()) + self.queue_scroll_offset;
+                                let slot = ((rel_y / row_stride).floor() as isize)
+                                    .clamp(0, (tracks.len() - 1) as isize)
+                                    as usize;
+                                (Some(slot), true)
+                            } else {
+                                (Some(from), false)
+                            }
+                        } else {
+                            (drag_from_now, false)
+                        }
+                    } else {
+                        (None, false)
+                    };
+
                     let scroll_out = q_scroll.show_rows(ui, 48.0, tracks.len(), |ui, range| {
-                        for i in range {
-                            let t = &tracks[i];
-                            let is_cur = cur_idx == Some(i) || (cur_idx.is_none() && cur_id == Some(t.id));
+                        for vis_i in range {
                             let row_w = ui.available_width();
-                            let (row_rect, row_resp) = ui.allocate_exact_size(vec2(row_w, 48.0), Sense::click());
-                            if row_resp.secondary_clicked() {
+                            if drag_active_now && hover_slot == Some(vis_i) {
+                                let (slot_rect, _) = ui.allocate_exact_size(vec2(row_w, 48.0), Sense::hover());
+                                ui.painter().rect(
+                                    slot_rect,
+                                    Rounding::same(8.0),
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, 6),
+                                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(30, 215, 96, 95)),
+                                );
+                                continue;
+                            }
+                            let i = if let (true, Some(from), Some(hov)) = (drag_active_now, drag_from_now, hover_slot) {
+                                if hov > from && vis_i >= from && vis_i < hov {
+                                    vis_i + 1
+                                } else if hov < from && vis_i > hov && vis_i <= from {
+                                    vis_i - 1
+                                } else {
+                                    vis_i
+                                }
+                            } else {
+                                vis_i
+                            };
+                            let Some(t) = tracks.get(i) else {
+                                continue;
+                            };
+                            let is_cur = cur_idx == Some(i) || (cur_idx.is_none() && cur_id == Some(t.id));
+                            let (row_rect, row_resp) = ui.push_id(i, |ui| {
+                                ui.allocate_exact_size(vec2(row_w, 48.0), Sense::click())
+                            }).inner;
+                            if !drag_active_now && row_resp.secondary_clicked() {
                                 self.queue_selected_idx = Some(i);
                                 any_q_secondary = true;
                             }
-                            let is_q_sel = self.queue_selected_idx == Some(i);
-                            let is_drag_src = drag_active_now && drag_from_now == Some(i);
+                            let is_q_sel = !drag_active_now && self.queue_selected_idx == Some(i);
                             let hovered = !drag_active_now && ui.rect_contains_pointer(row_rect);
-                            let bg = if is_drag_src {
-                                Color32::from_rgba_unmultiplied(255, 255, 255, 10)
-                            } else if hovered {
+                            let bg = if hovered {
                                 SURFACE_HOVER
                             } else if is_cur {
                                 SURFACE_ACTIVE
@@ -2026,16 +2076,12 @@ impl BeatsApp {
                             if !drag_active_now && row_resp.double_clicked() && !close_clicked {
                                 play_i = Some(i);
                             }
-                            if row_resp
-                                .context_menu(|ui| {
-                                    if let Some(act) = show_track_context_menu(ui, t, &playlists, true, None) {
-                                        menu_action = Some((i, act));
-                                    }
-                                })
-                                .is_some()
-                            {
+                            row_resp.context_menu(|ui| {
                                 any_q_menu_open = true;
-                            }
+                                if let Some(act) = show_track_context_menu(ui, t, &playlists, true, None) {
+                                    menu_action = Some((i, act));
+                                }
+                            });
                         }
                     });
                     self.queue_scroll_offset = scroll_out.state.offset.y;
@@ -2048,76 +2094,45 @@ impl BeatsApp {
                         }
                     }
 
-                    // Drag visual overlay + drop commit/cancel
+                    // Floating dragged card + drop commit/cancel into the blank parking space
                     let mut move_req: Option<(usize, usize)> = None;
                     if let Some(from) = self.queue_drag_from {
-                        let drop_zone = scroll_out.inner_rect.expand2(vec2(24.0, 24.0));
-                        let mut target_slot: Option<usize> = None;
                         if self.queue_drag_active {
                             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-                            if let Some(pos) = pointer_pos {
-                                if drop_zone.contains(pos) {
-                                    let rel_y = (pos.y - scroll_out.inner_rect.top()) + self.queue_scroll_offset;
-                                    let slot = ((rel_y / row_stride).round() as isize)
-                                        .clamp(0, tracks.len() as isize)
-                                        as usize;
-                                    target_slot = Some(slot);
-                                    if slot != from && slot != from + 1 {
-                                        let line_y = (scroll_out.inner_rect.top()
-                                            + slot as f32 * row_stride
-                                            - self.queue_scroll_offset
-                                            - item_gap * 0.5)
-                                            .clamp(scroll_out.inner_rect.top(), scroll_out.inner_rect.bottom());
-                                        let fg = ctx.layer_painter(egui::LayerId::new(
-                                            egui::Order::Foreground,
-                                            egui::Id::new("queue_drop_line"),
-                                        ));
-                                        let x0 = scroll_out.inner_rect.left() + 6.0;
-                                        let x1 = scroll_out.inner_rect.right() - 6.0;
-                                        fg.line_segment(
-                                            [pos2(x0, line_y), pos2(x1, line_y)],
-                                            Stroke::new(2.0_f32, ACCENT_GREEN),
-                                        );
-                                        fg.circle_filled(pos2(x0, line_y), 3.5, ACCENT_GREEN);
-                                        fg.circle_filled(pos2(x1, line_y), 3.5, ACCENT_GREEN);
-                                    }
-                                }
-                                if let Some(drag_tr) = tracks.get(from) {
-                                    let ghost_p = ctx.layer_painter(egui::LayerId::new(
-                                        egui::Order::Tooltip,
-                                        egui::Id::new("queue_drag_ghost"),
-                                    ));
-                                    let font = egui::FontId::proportional(12.5);
-                                    let galley = ghost_p.layout(
-                                        drag_tr.title.clone(),
-                                        font,
-                                        ACCENT_WHITE,
-                                        210.0,
-                                    );
-                                    let pill_sz = vec2(galley.size().x + 22.0, galley.size().y + 12.0);
-                                    let pill_rect = Rect::from_min_size(
-                                        pos2(pos.x + 12.0, pos.y - pill_sz.y * 0.5),
-                                        pill_sz,
-                                    );
-                                    ghost_p.rect(
-                                        pill_rect,
-                                        Rounding::same(8.0),
-                                        BG_BLACK,
-                                        Stroke::new(1.0_f32, ACCENT_GREEN),
-                                    );
-                                    ghost_p.galley(
-                                        pos2(pill_rect.left() + 11.0, pill_rect.top() + 6.0),
-                                        galley,
-                                        ACCENT_WHITE,
-                                    );
-                                }
+                            if let (Some(pos), Some(drag_tr)) = (pointer_pos, tracks.get(from)) {
+                                let ghost_p = ctx.layer_painter(egui::LayerId::new(
+                                    egui::Order::Tooltip,
+                                    egui::Id::new("queue_drag_ghost"),
+                                ));
+                                let font = egui::FontId::proportional(12.5);
+                                let galley = ghost_p.layout(
+                                    drag_tr.title.clone(),
+                                    font,
+                                    ACCENT_WHITE,
+                                    220.0,
+                                );
+                                let pill_sz = vec2(galley.size().x + 24.0, galley.size().y + 14.0);
+                                let pill_rect = Rect::from_min_size(
+                                    pos2(pos.x - pill_sz.x * 0.5, pos.y - pill_sz.y * 0.5),
+                                    pill_sz,
+                                );
+                                ghost_p.rect(
+                                    pill_rect,
+                                    Rounding::same(8.0),
+                                    BG_BLACK,
+                                    Stroke::new(1.0_f32, BORDER_HAIRLINE),
+                                );
+                                ghost_p.galley(
+                                    pos2(pill_rect.left() + 12.0, pill_rect.top() + 7.0),
+                                    galley,
+                                    ACCENT_WHITE,
+                                );
                             }
                         }
                         if !primary_down {
-                            if self.queue_drag_active {
-                                if let Some(slot) = target_slot {
-                                    if slot != from && slot != from + 1 {
-                                        let to = if slot > from { slot - 1 } else { slot };
+                            if self.queue_drag_active && pointer_in_drop_zone {
+                                if let Some(to) = hover_slot {
+                                    if to != from {
                                         move_req = Some((from, to));
                                     }
                                 }
@@ -2385,7 +2400,9 @@ impl BeatsApp {
                     let t = filtered[row_i];
                     let is_cur = cur_id == Some(t.id);
                     let row_w = ui.available_width();
-                    let (row_rect, resp) = ui.allocate_exact_size(vec2(row_w, 50.0), Sense::click());
+                    let (row_rect, resp) = ui.push_id(t.id, |ui| {
+                        ui.allocate_exact_size(vec2(row_w, 50.0), Sense::click())
+                    }).inner;
                     if resp.secondary_clicked() {
                         self.selected_track = Some(t.id);
                         any_secondary_clicked = true;
@@ -2500,16 +2517,12 @@ impl BeatsApp {
                     if !remove_clicked && resp.double_clicked() {
                         play_idx = Some(row_i);
                     }
-                    if resp
-                        .context_menu(|ui| {
-                            if let Some(act) = show_track_context_menu(ui, t, &playlists, false, playlist_id) {
-                                menu_action = Some((row_i, act));
-                            }
-                        })
-                        .is_some()
-                    {
+                    resp.context_menu(|ui| {
                         any_menu_open = true;
-                    }
+                        if let Some(act) = show_track_context_menu(ui, t, &playlists, false, playlist_id) {
+                            menu_action = Some((row_i, act));
+                        }
+                    });
                 }
             });
 
@@ -3891,11 +3904,26 @@ impl eframe::App for BeatsApp {
             self.last_session_save = Instant::now();
         }
 
-        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        if minimized {
+        let (minimized, focused) = ctx.input(|i| {
+            (
+                i.viewport().minimized.unwrap_or(false),
+                i.viewport().focused.unwrap_or(true),
+            )
+        });
+        if focused {
+            self.window_occluded = false;
+        } else if minimized {
+            self.window_occluded = true;
+        } else if self.last_occlusion_check.elapsed() >= Duration::from_millis(250) {
+            self.last_occlusion_check = Instant::now();
+            self.window_occluded = is_window_occluded();
+        }
+        let hidden = minimized || self.window_occluded;
+        if hidden {
             if !self.was_minimized {
                 self.was_minimized = true;
                 self.art.trim_to(self.player.current.as_ref().map(|t| t.id));
+                self.shaped_text.clear();
                 if !playing {
                     trim_working_set();
                 }
@@ -3929,17 +3957,22 @@ impl eframe::App for BeatsApp {
             self.playing_bars[i] += (target_bars[i] - self.playing_bars[i]) * alpha;
         }
 
-        let buffering = self.player.engine.state == PlaybackState::Buffering;
-        if buffering {
-            ctx.request_repaint();
+        let is_stream_cur = self
+            .player
+            .current
+            .as_ref()
+            .is_some_and(|t| t.source != "local");
+        let stream_buffering = self.player.engine.state == PlaybackState::Buffering && is_stream_cur;
+        if stream_buffering {
+            ctx.request_repaint_after(Duration::from_millis(33));
         } else if (playing && self.page == Page::NowPlaying && self.settings.np_analyzer)
             || self.scanner.is_running()
         {
-            ctx.request_repaint_after(Duration::from_millis(40));
+            ctx.request_repaint_after(Duration::from_millis(50));
         } else if playing {
-            ctx.request_repaint_after(Duration::from_millis(66));
+            ctx.request_repaint_after(Duration::from_millis(100));
         } else {
-            ctx.request_repaint_after(Duration::from_millis(400));
+            ctx.request_repaint_after(Duration::from_millis(500));
         }
 
         // Edge-to-edge pure AMOLED #000000 partitions separated by striking white lines.
