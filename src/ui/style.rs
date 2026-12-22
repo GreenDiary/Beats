@@ -1,4 +1,4 @@
-//! Beats v1.5.11 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
+//! Beats v1.5.12 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
 //! zero lines/borders, ambient cross-fade header glow, and vibrant #1ED760 green + #FFFFFF accents).
 use egui::{
     epaint::{Mesh, Vertex, WHITE_UV},
@@ -290,13 +290,6 @@ pub fn paint_playing_bars(ui: &mut Ui, radius: f32, levels: [f32; 3]) {
     }
 }
 
-/// Crisp circular status indicator dot for download and toast notifications.
-pub fn paint_status_dot(ui: &mut Ui, radius: f32, color: Color32) {
-    let d = (radius * 2.0).max(6.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(d + 2.0, d + 2.0), Sense::hover());
-    ui.painter().circle_filled(rect.center(), radius, color);
-}
-
 /// Paint a crisp modern sans-serif section heading.
 pub fn paint_nothing_text(ui: &mut Ui, text: &str, height_px: f32, color: Color32) {
     ui.label(
@@ -457,7 +450,7 @@ pub fn action_icon_button(
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Pure-vector top-bar Queue icon button (matches Queue.svg geometry, razor-sharp at any DPI).
+/// Pure-vector player-strip Queue icon button (matches Queue.svg geometry, razor-sharp at any DPI).
 pub fn queue_icon_button(ui: &mut Ui, active: bool, btn_size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(btn_size, btn_size), Sense::click());
     let (fill, fg) = if active {
@@ -465,10 +458,12 @@ pub fn queue_icon_button(ui: &mut Ui, active: bool, btn_size: f32) -> Response {
     } else if resp.hovered() {
         (SURFACE_HOVER, ACCENT_WHITE)
     } else {
-        (SURFACE_PILL, TEXT_SECONDARY)
+        (Color32::TRANSPARENT, TEXT_SECONDARY)
     };
     let p = ui.painter();
-    p.circle_filled(rect.center(), btn_size * 0.5, fill);
+    if fill != Color32::TRANSPARENT {
+        p.circle_filled(rect.center(), btn_size * 0.5, fill);
+    }
     let icon_sz = 17.0_f32;
     let ox = rect.center().x - icon_sz * 0.5;
     let oy = rect.center().y - icon_sz * 0.5;
@@ -574,6 +569,26 @@ pub fn volume_icon_button(ui: &mut Ui, muted: bool, volume: f32, btn_size: f32) 
         draw_arc(5.2);
         draw_arc(8.2);
     }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Pure-vector sidebar New Playlist `+` icon button aligned to the 20 px sidebar icon axis.
+pub fn new_playlist_plus_button(ui: &mut Ui, active: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 28.0), Sense::click());
+    let center = pos2(rect.left() + 20.0, rect.center().y);
+    let (fill, fg) = if active {
+        (ACCENT_WHITE, BG_BLACK)
+    } else if resp.hovered() {
+        (SURFACE_HOVER, ACCENT_WHITE)
+    } else {
+        (SURFACE_PILL, TEXT_SECONDARY)
+    };
+    let p = ui.painter();
+    p.circle_filled(center, 13.0, fill);
+    let half = 5.0_f32;
+    let st = Stroke::new(1.75_f32, fg);
+    p.line_segment([pos2(center.x - half, center.y), pos2(center.x + half, center.y)], st);
+    p.line_segment([pos2(center.x, center.y - half), pos2(center.x, center.y + half)], st);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

@@ -342,6 +342,29 @@ impl Player {
         self.sync_next_hint(s);
     }
 
+    pub fn move_queue_item(&mut self, from: usize, to: usize, s: &Settings) {
+        if from >= self.queue.len() || to >= self.queue.len() || from == to {
+            return;
+        }
+        let item = self.queue.remove(from);
+        self.queue.insert(to, item);
+        if let Some(idx) = self.index {
+            self.index = Some(if idx == from {
+                to
+            } else if from < idx && idx <= to {
+                idx - 1
+            } else if to <= idx && idx < from {
+                idx + 1
+            } else {
+                idx
+            });
+        }
+        if !s.shuffle {
+            self.orig_queue = self.queue.clone();
+        }
+        self.sync_next_hint(s);
+    }
+
     pub fn clear_upcoming(&mut self, s: &Settings) {
         if let Some(idx) = self.index {
             self.queue.truncate(idx + 1);

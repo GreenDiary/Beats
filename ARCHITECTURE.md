@@ -1,9 +1,9 @@
-# Beats — Engineering Architecture & Developer Reference (`v1.5.11`)
+# Beats — Engineering Architecture & Developer Reference (`v1.5.12`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~19,700 LOC · **Stable Release:** `v1.5.11`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~19,700 LOC · **Stable Release:** `v1.5.12`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
-This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.11`.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.12`.
 
 ---
 
@@ -28,7 +28,7 @@ This document is the canonical engineering blueprint for **Beats**. It documents
 
 Beats is engineered around four strict invariants that separate it from Electron/Chromium desktop players:
 
-| Engineering Pillar | Concrete Target / Implementation in `v1.5.11` |
+| Engineering Pillar | Concrete Target / Implementation in `v1.5.12` |
 | :--- | :--- |
 | **Ultra-Low Memory Footprint** | **15–20 MB idle RAM** / **55–60 MB active RAM**, **~20 MB** stripped LTO binary (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`). |
 | **Glitch-Free Real-Time Audio** | Wait-free, lock-free **SPSC ring buffer** (`SpscAudioRing`, 262,144 stereo frames = 2.0 MB fixed allocation), elevated OS thread priorities, and Windows 11 EcoQoS (`ProcessPowerThrottling`) opt-out so minimized playback never stutters. |
@@ -422,7 +422,7 @@ Every item below was encountered and solved during Beats development. Future mai
 - **Cover Art & Tag Accuracy**: Trims YouTube `hqdefault` letterbox bars, center-crops to 1:1 RGB8 JPEG, and distinguishes `"Downloaded (no cover art)"` from `"Downloaded (tags incomplete)"`.
 
 ### 13.3 Hardened Batch Tag Editor & 4 Entry Points (`tageditor.rs`, `tags.rs`, `db.rs`, `scanner.rs`, `app.rs`)
-- **4 Entry Points**: Track-table multi-select (`Click`, `Ctrl+Click`, `Shift+Click`, `Ctrl+A`, `Esc`, action bar, batch right-click), uniform collection header **Edit Tags** button, Album/Artist/Genre/Folder card right-click (and Folder chip), and `Ctrl+E`.
+- **4 Entry Points**: Right-click track action card (replacing legacy `Ctrl`/`Shift` multi-select in `v1.5.12`), uniform collection header **Edit Tags** button, Album/Artist/Genre/Folder card right-click (and Folder chip), and `Ctrl+E`.
 - **Atomic Writes & Safe Rename**: `write_tags` follows symlinks, copies to sibling `.beats_tag_tmp_<pid>_<seq>`, writes via Lofty, and atomically replaces via `fs::rename`. `update_track_path` runs inside a single SQLite transaction while the filesystem scanner is paused (retaining `fs_dirty` so changes flush cleanly on unpause).
 - **Per-Field Dirty Tracking & Grouped Auto-Number**: `<mixed>` hints preserve untouched fields while cleared dirty fields erase tags; Auto-Number groups by `(parent_dir, albumartist, album, disc)` with natural filename sorting, DB-backed full album totals, optional "continue after highest track #", and live preview before confirm.
 - **Non-Blocking Workers & Compact Viewport**: All batch operations run on background threads with `catch_unwind`, per-track cancellation, `> 200`-track confirmation, and in-place **Retry Failed** inside a `680 × 520` viewport matching Online Lyrics Search.
@@ -497,3 +497,10 @@ Every item below was encountered and solved during Beats development. Future mai
 - **Streaming-only buffering ring (`app.rs`):** Gated the green spinning buffering ring around Play/Pause strictly on `is_stream_cur` (`source != "local"`) and treated transient local `PlaybackState::Buffering` as seamless playing so offline tracks never flash the buffering ring or flicker the pause icon.
 - **Pure-vector shell & player controls (`style.rs`, `app.rs`):** Implemented `queue_icon_button`, `sleep_timer_icon_button` (with upward `popup_above_or_below_widget`), and dynamic `volume_icon_button` (`Mute` / `Min` / `Max`) as resolution-independent `egui::Painter` vectors matching the user's exact SVG geometry.
 - **Now Playing single-row icon controls (`assets/action_icons.png`, `style.rs`, `visuals.rs`, `app.rs`):** Embedded a 3-icon 64×64 pure-white RGBA sprite sheet (`Lyrics`, `SearchLyrics`, `Analyzer`) and moved `Search Lyrics Online` out of `show_lyrics_view` into a single-row Lyrics subgroup capsule (`[Lyrics] [Search Lyrics Online]`) alongside `[Analyzer]` in the Now Playing top bar.
+
+### 13.15 v1.5.12 — Queue Drag-and-Drop Reordering, Player-Strip Queue Toggle, Animated Lyrics Capsule, Sidebar `+` Alignment & Right-Click-Only Selection (`player.rs`, `style.rs`, `app.rs`)
+- **Queue icon repositioned to player strip (`style.rs`, `app.rs`):** Moved `queue_icon_button` out of the top-right titlebar into the player strip (`cols[2]`) between the Like (`♡`/`♥`) button and Sleep Timer (`zZ`), with transparent idle fill (`Color32::TRANSPARENT`) matching Sleep Timer and Volume.
+- **Minimal Now Playing header with sliding Lyrics capsule (`app.rs`):** Removed the `NOW PLAYING` heading completely and swapped the Lyrics subgroup capsule so `[Lyrics]` sits on the left and `[Search Lyrics Online]` slides smoothly out to its right (`lyrics_search_slide` exponential interpolation) when Lyrics is active, collapsing into a 34×34 circle matching Analyzer when Lyrics is off.
+- **Sidebar `+` button & geometrically aligned playlist creator (`style.rs`, `app.rs`):** Replaced the right-aligned `"+"` chip beside `PLAYLISTS` with pure-vector `new_playlist_plus_button` directly underneath `PLAYLISTS` aligned to the 20 px sidebar icon axis, opening a pixel-aligned 28 px `Name…` input and matching 28 px `Add` button row (`Enter` to submit, `Esc` to dismiss).
+- **Right-click-only track selection (`app.rs`):** Removed `Ctrl`/`Shift` multi-select, `Ctrl+A`, and plain single-click selection (`selected_track: Option<i64>`). Hover highlights, double-click and cover-art click play, and right-clicking selects the target track (highlight + green border) while its action card is open, clearing automatically when the menu closes.
+- **Drag-and-drop Queue reordering (`player.rs`, `app.rs`):** Added `Player::move_queue_item(from, to, s)` with exact `self.index` remapping, `orig_queue` mirroring when unshuffled, and immediate `sync_next_hint` updates. In `show_queue_drawer`, set `drag_to_scroll(false)` and matched `show_rows` stride (`48.0 + item_gap`) to row height, adding a 6 px deadzone (excluding cover art and hover `×`), 40 px edge auto-scroll, `#1ED760` drop-slot line with end-caps, floating `#000000` green-bordered title ghost, `Esc`/outside-drop cancel, and `last_queue_active` sync so reordering never triggers unwanted auto-scroll jumps.

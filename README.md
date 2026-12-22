@@ -11,11 +11,11 @@
 [![Built with Rust](https://img.shields.io/badge/Rust-Native-DEA584?style=for-the-badge&logo=rust&logoColor=white&labelColor=121212)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-FFFFFF?style=for-the-badge&labelColor=121212)](LICENSE)
 
-[Official Website](https://greendiary.github.io/Beats/) · [Download v1.5.11](https://github.com/GreenDiary/Beats/releases/latest) · [Features](#-feature-highlights) · [Interface Tour](#-interface-tour) · [Shortcuts](#%EF%B8%8F-keyboard-shortcuts) · [Full Architecture Docs](ARCHITECTURE.md) · [Build from Source](#-building-from-source)
+[Official Website](https://greendiary.github.io/Beats/) · [Download v1.5.12](https://github.com/GreenDiary/Beats/releases/latest) · [Features](#-feature-highlights) · [Interface Tour](#-interface-tour) · [Shortcuts](#%EF%B8%8F-keyboard-shortcuts) · [Full Architecture Docs](ARCHITECTURE.md) · [Build from Source](#-building-from-source)
 
 <br />
 
-<img src="docs/screenshots/home.png" alt="Beats v1.5.11 Home Dashboard" width="100%" />
+<img src="docs/screenshots/home.png" alt="Beats v1.5.12 Home Dashboard" width="100%" />
 
 </div>
 
@@ -39,13 +39,13 @@ Beats combines a **modern, borderless tonal interface** with a **lock-free nativ
 | **Bit-Perfect Audio & DSP** | Native `symphonia` decoding for **FLAC, ALAC, WAV, AIFF, MP3, AAC/M4A, OGG/Vorbis, Opus/WebM/MKV** (+ `ffmpeg` pipe fallback for APE, WavPack, DSF/DSD, WMA & streams). **WASAPI Exclusive Mode** with bit-perfect DSP bypass and Shared Mode fallback, gapless playback, crossfade, 10-band RBJ biquad parametric EQ (14 presets + custom), preamp, bass boost, stereo width, balance, mono, channel swap, soft limiter, and ReplayGain / Smart LUFS leveling. |
 | **Signal Analyzer & Visuals** | Real-time L/R RMS & peak meters, **EBU R128 / ITU-R BS.1770 LUFS** (Momentary, Short-Term, Integrated), Dynamic Range (**DR**), live `LOSSLESS` / `HI-RES LOSSLESS` signal readout, and zero-allocation audio-reactive 3-bar green playing indicators. |
 | **Synced Lyrics** | Reads embedded lyrics tags and `.lrc` sidecar files, auto-fetches synced lyrics via **LRCLIB**, interactive **Search online** modal with preview, click-to-seek lines, customizable font/alignment/offset, and one-click library-wide lyrics fetching. |
-| **Library & Smart Lists** | Dual-connection SQLite WAL database (`%APPDATA%\Beats\library.db`), watched folders with automatic background rescans, **8 Smart Lists** (*Recently Played, Most Played, Recently Added, Favorites, Never Played, Discovery Mix with instant autoplay, Lossless, Hi-Res*), M3U/M3U8 import & export, instant global search (`Ctrl+K`) with one-click exit back to your previous page, and reliable last-played track restoration after reboot/sleep. |
-| **Batch Tag Editor** | Multi-select track tables (`Click` / `Ctrl+Click` / `Shift+Click` / `Ctrl+A`), header **Edit Tags** buttons, Album/Artist/Genre/Folder right-click, and `Ctrl+E`. Atomic temp-file writes, per-field dirty tracking (`<mixed>`), grouped Auto-Number with preview, non-blocking cancellable batches with Retry Failed, Title Case, Rename from Tags, and 1000×1000 cover art normalization. |
+| **Library & Smart Lists** | Dual-connection SQLite WAL database (`%APPDATA%\Beats\library.db`), watched folders with automatic background rescans, **8 Smart Lists** (*Recently Played, Most Played, Recently Added, Favorites, Never Played, Discovery Mix with instant autoplay, Lossless, Hi-Res*), M3U/M3U8 import & export, drag-and-drop Queue reordering, instant global search (`Ctrl+K`) with one-click exit back to your previous page, and reliable last-played track restoration after reboot/sleep. |
+| **Batch Tag Editor** | Right-click track action card, header **Edit Tags** buttons, Album/Artist/Genre/Folder right-click, and `Ctrl+E`. Atomic temp-file writes, per-field dirty tracking (`<mixed>`), grouped Auto-Number with preview, non-blocking cancellable batches with Retry Failed, Title Case, Rename from Tags, and 1000×1000 cover art normalization. |
 | **Streaming & Downloads** | Built-in **YouTube Music** search/streaming (queues full search results for seamless Next/Previous and auto-advance, with animated buffering ring and cancellable loads) and **YouTube / Spotify playlist import** via `yt-dlp` (+ `ffmpeg`), with 3-worker stall-protected offline downloads, cancel-all button, square cover art, automatic tagging, and stream-to-local replacement. |
 
 ---
 
-## 📸 Interface Tour (`v1.5.11`)
+## 📸 Interface Tour (`v1.5.12`)
 
 <table>
   <tr>
@@ -93,9 +93,9 @@ Grab the latest Windows 11 (`x64`) release from the [**GitHub Releases**](https:
 
 | Package | File | Best For |
 | :--- | :--- | :--- |
-| **Windows Installer** | `Beats-1.5.11-setup-x64.exe` | Standard Windows installation with Start Menu / Desktop shortcuts and clean uninstaller. |
-| **Single-File Portable** | `Beats-1.5.11-portable-x64.exe` | Zero-install — drop anywhere and run immediately. |
-| **Portable Bundle** | `Beats-1.5.11-portable-x64.zip` | Portable executable bundled with documentation and MIT license. |
+| **Windows Installer** | `Beats-1.5.12-setup-x64.exe` | Standard Windows installation with Start Menu / Desktop shortcuts and clean uninstaller. |
+| **Single-File Portable** | `Beats-1.5.12-portable-x64.exe` | Zero-install — drop anywhere and run immediately. |
+| **Portable Bundle** | `Beats-1.5.12-portable-x64.zip` | Portable executable bundled with documentation and MIT license. |
 
 > **Optional Streaming Tools**: YouTube Music streaming, Spotify playlist import, and offline downloads automatically detect `yt-dlp.exe` and `ffmpeg.exe` on `PATH` or in `%APPDATA%\Beats\bin\`. You can download `yt-dlp.exe` in one click from **Settings → Streaming**, and install FFmpeg via `winget install Gyan.FFmpeg`.
 
