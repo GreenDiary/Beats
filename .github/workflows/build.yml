@@ -1,4 +1,4 @@
-name: Build & Release Beats v1.5.14 (Windows 11)
+name: Build & Release Beats v1.5.15 (Windows 11)
 
 on:
   push:
@@ -55,7 +55,7 @@ jobs:
         shell: pwsh
         run: |
           $isTag = $env:GITHUB_REF -like 'refs/tags/v*'
-          $version = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $Matches[1] } else { "1.5.14" }
+          $version = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $Matches[1] } else { "1.5.15" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
 
           # 1. Single-file portable executable (always built)

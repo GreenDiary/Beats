@@ -433,7 +433,9 @@ impl BeatsApp {
 
     fn open_tag_editor(&mut self, tracks: Vec<Track>, ctx: &Context) {
         match self.tag_editor.open_for(tracks, ctx) {
-            OpenOutcome::Opened => {}
+            OpenOutcome::Opened => {
+                self.lyrics_search.open = false;
+            }
             OpenOutcome::Empty => self.toast("No local tracks to edit tags"),
             OpenOutcome::Busy => {
                 self.toast("Tag Editor is busy — wait or cancel the current batch first")
@@ -899,9 +901,14 @@ impl BeatsApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &Context) {
+        let modal_open = self.tag_editor.open || self.lyrics_search.open;
         let typing = ctx.wants_keyboard_input();
         let mut actions = Vec::new();
         ctx.input(|i| {
+            if i.key_pressed(Key::Escape) { actions.push("esc"); }
+            if modal_open {
+                return;
+            }
             let ctrl = i.modifiers.ctrl;
             let shift = i.modifiers.shift;
             if ctrl && i.key_pressed(Key::K) { actions.push("search"); }
@@ -913,7 +920,6 @@ impl BeatsApp {
             if ctrl && i.key_pressed(Key::S) { actions.push("shuffle"); }
             if ctrl && i.key_pressed(Key::R) { actions.push("repeat"); }
             if i.key_pressed(Key::F11) { actions.push("f11"); }
-            if i.key_pressed(Key::Escape) { actions.push("esc"); }
             if ctrl && i.key_pressed(Key::ArrowRight) { actions.push("next"); }
             if ctrl && i.key_pressed(Key::ArrowLeft) { actions.push("prev"); }
             if ctrl && i.key_pressed(Key::ArrowUp) { actions.push("vol_up"); }
@@ -996,7 +1002,9 @@ impl BeatsApp {
                     }
                 }
                 "esc" => {
-                    if self.lyrics_search.open {
+                    if self.tag_editor.open {
+                        self.tag_editor.request_close();
+                    } else if self.lyrics_search.open {
                         self.lyrics_search.open = false;
                     } else if self.queue_drag_from.is_some() {
                         self.queue_drag_from = None;
@@ -3873,8 +3881,8 @@ impl eframe::App for BeatsApp {
             );
         }
 
-        // Secondary tool windows (Tag Editor & Lyrics Search)
-        let modified_tag_ids = self.tag_editor.show(ctx, &self.lib, &self.settings.folder_art_names);
+        // Poll Tag Editor background workers even while minimized/occluded
+        let modified_tag_ids = self.tag_editor.poll_background(ctx);
         let pause_scanner =
             self.tag_editor.busy || self.batch_progress.is_some() || self.downloader.active_count() > 0;
         if pause_scanner != self.was_scanner_paused {
@@ -4361,6 +4369,7 @@ impl eframe::App for BeatsApp {
             self.current_lyrics = Lyrics::from_text(&saved_lyr, "LRCLIB");
             self.toast("Lyrics saved to track");
         }
+        self.tag_editor.show(ctx, &self.lib, &self.settings.folder_art_names);
 
         // Unified non-overlapping AMOLED notification stack (identical borders, wrapping & vertical spacing)
         let now = Instant::now();

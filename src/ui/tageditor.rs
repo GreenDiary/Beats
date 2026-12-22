@@ -1,5 +1,8 @@
-//! Batch Tag Editor viewport: edit metadata, artwork (file/paste/iTunes), grouped auto-number,
-//! smart title case, tags <-> filename, safe DB-synced rename, cancel & retry support.
+//! Batch Tag Editor in-window AMOLED modal: edit metadata, artwork (file/paste/iTunes), grouped
+//! auto-number, smart title case, tags <-> filename, safe DB-synced rename, cancel & retry.
+//!
+//! Rendered as an in-window overlay instead of a secondary OS `winit` viewport so opening or
+//! closing it in borderless fullscreen never triggers a Windows DWM titlebar or taskbar flash.
 use crate::library::db::{Library, Track};
 use crate::library::lyrics::{lrclib_fetch_result, save_lyrics};
 use crate::library::tags::{
@@ -8,11 +11,11 @@ use crate::library::tags::{
 };
 use crate::ui::art::decode_square_thumb;
 use crate::ui::style::{
-    card_frame, is_offline_error, paint_offline_icon, pill_button, ACCENT_GREEN, ACCENT_RED,
-    ACCENT_WHITE, BG_BLACK, BORDER_HAIRLINE, OFFLINE_MSG, SURFACE_CARD, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    card_frame, close_button, is_offline_error, paint_offline_icon, pill_button, ACCENT_GREEN,
+    ACCENT_RED, ACCENT_WHITE, BG_BLACK, BORDER_HAIRLINE, OFFLINE_MSG, SURFACE_CARD, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use egui::{Context, TextureHandle, TextureOptions, ViewportBuilder, ViewportId};
+use egui::{Align2, Color32, Context, Order, Rounding, Sense, Stroke, TextureHandle, TextureOptions};
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -167,7 +170,6 @@ pub struct TagEditorState {
     pending_confirm: Option<PendingAction>,
     failed_items: Vec<(Track, String)>,
     last_op: Option<RetryableOp>,
-    needs_focus: bool,
     cancel: Arc<AtomicBool>,
     session_id: u64,
     tx: Sender<AsyncMsg>,
@@ -207,7 +209,6 @@ impl TagEditorState {
             pending_confirm: None,
             failed_items: Vec::new(),
             last_op: None,
-            needs_focus: false,
             cancel: Arc::new(AtomicBool::new(false)),
             session_id: 0,
             tx,
@@ -223,7 +224,6 @@ impl TagEditorState {
     pub fn open_for(&mut self, tracks: Vec<Track>, ctx: &Context) -> OpenOutcome {
         if self.busy {
             self.open = true;
-            self.needs_focus = true;
             self.status = "Wait for or cancel the active batch before opening another selection".into();
             self.status_is_error = true;
             return OpenOutcome::Busy;
@@ -236,12 +236,10 @@ impl TagEditorState {
             return OpenOutcome::Empty;
         }
         if self.open && self.has_unsaved_edits() {
-            self.needs_focus = true;
             self.pending_confirm = Some(PendingAction::DiscardAndOpen(local_tracks));
             return OpenOutcome::ConfirmDiscard;
         }
         self.load_tracks(local_tracks, ctx);
-        self.needs_focus = true;
         OpenOutcome::Opened
     }
 
@@ -385,11 +383,22 @@ impl TagEditorState {
         }
     }
 
-    /// Renders the Tag Editor viewport. Returns the IDs of any tracks modified this frame.
-    pub fn show(&mut self, ctx: &Context, lib: &Library, folder_art_names: &str) -> Vec<i64> {
-        if !self.open {
-            return Vec::new();
+    /// Requests closing the Tag Editor modal safely (respecting active batches and unsaved edits).
+    pub fn request_close(&mut self) {
+        if self.busy {
+            self.cancel.store(true, Ordering::SeqCst);
+            self.status = "Cancelling current batch…".into();
+            self.status_is_error = false;
+        } else if self.has_unsaved_edits() {
+            self.pending_confirm = Some(PendingAction::CloseWithUnsaved);
+        } else {
+            self.open = false;
         }
+    }
+
+    /// Drains background tag/artwork/lyrics worker messages even while the main window is hidden.
+    /// Returns the IDs of any tracks modified this frame.
+    pub fn poll_background(&mut self, ctx: &Context) -> Vec<i64> {
         let mut modified_ids: Vec<i64> = Vec::new();
 
         while let Ok(msg) = self.rx.try_recv() {
@@ -457,48 +466,65 @@ impl TagEditorState {
             }
         }
 
-        let title = if self.tracks.len() == 1 {
-            format!("Edit Tags — {}", self.tracks[0].title)
-        } else {
-            format!("Batch Edit Tags — {} tracks", self.tracks.len())
-        };
+        modified_ids
+    }
 
-        // Match Lyrics Search viewport size so it fits comfortably on 720p/768p/high-DPI displays.
-        let builder = ViewportBuilder::default()
-            .with_title(title)
-            .with_inner_size([680.0, 520.0])
-            .with_min_inner_size([560.0, 440.0]);
+    /// Renders the zero-flash in-window AMOLED Tag Editor modal.
+    pub fn show(&mut self, ctx: &Context, lib: &Library, folder_art_names: &str) {
+        if !self.open {
+            return;
+        }
+        if self.busy || self.fetching_art {
+            ctx.request_repaint_after(std::time::Duration::from_millis(66));
+        }
 
-        ctx.show_viewport_immediate(
-            ViewportId::from_hash_of("beats_tag_editor"),
-            builder,
-            |vctx, _| {
-                if self.needs_focus {
-                    self.needs_focus = false;
-                    vctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    vctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        let screen = ctx.screen_rect();
+        // Dimmed backdrop absorbing clicks behind the modal (click outside safely requests close)
+        egui::Area::new(egui::Id::new("beats_tag_editor_backdrop"))
+            .order(Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    Rounding::ZERO,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 178),
+                );
+                if resp.clicked() {
+                    self.request_close();
                 }
-                if vctx.input(|i| i.viewport().close_requested()) {
-                    if self.busy {
-                        self.cancel.store(true, Ordering::SeqCst);
-                        self.status = "Cancelling current batch…".into();
-                        vctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                    } else if self.has_unsaved_edits() {
-                        self.pending_confirm = Some(PendingAction::CloseWithUnsaved);
-                        vctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                    } else {
-                        self.open = false;
-                    }
-                }
-                if self.busy || self.fetching_art {
-                    vctx.request_repaint();
-                }
+            });
 
+        if !self.open {
+            return;
+        }
+
+        let modal_w = (screen.width() - 48.0).clamp(560.0, 740.0);
+        let modal_h = (screen.height() - 56.0).clamp(420.0, 600.0);
+        let mut close_requested = false;
+
+        egui::Window::new("Tag Editor")
+            .id(egui::Id::new("beats_tag_editor_modal"))
+            .order(Order::Tooltip)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .fixed_size(egui::vec2(modal_w, modal_h))
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_BLACK)
+                    .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
+                    .rounding(Rounding::same(16.0))
+                    .inner_margin(2.0),
+            )
+            .show(ctx, |ui| {
                 // Pinned bottom action bar so Save/Cancel/Close never get pushed off-screen
                 egui::TopBottomPanel::bottom("tag_editor_footer")
+                    .show_separator_line(false)
                     .frame(
                         egui::Frame::none()
-                            .fill(BG_BLACK)
+                            .fill(Color32::TRANSPARENT)
                             .inner_margin(egui::Margin {
                                 left: 16.0,
                                 right: 16.0,
@@ -506,7 +532,7 @@ impl TagEditorState {
                                 bottom: 12.0,
                             }),
                     )
-                    .show(vctx, |ui| {
+                    .show_inside(ui, |ui| {
                         ui.horizontal(|ui| {
                             if !self.status.is_empty() {
                                 let status_col = if self.status_is_error {
@@ -540,11 +566,7 @@ impl TagEditorState {
                                         }
                                     }
                                     if pill_button(ui, "Close", false).clicked() {
-                                        if self.has_unsaved_edits() {
-                                            self.pending_confirm = Some(PendingAction::CloseWithUnsaved);
-                                        } else {
-                                            self.open = false;
-                                        }
+                                        close_requested = true;
                                     }
                                 }
                             });
@@ -554,7 +576,7 @@ impl TagEditorState {
                 egui::CentralPanel::default()
                     .frame(
                         egui::Frame::none()
-                            .fill(BG_BLACK)
+                            .fill(Color32::TRANSPARENT)
                             .inner_margin(egui::Margin {
                                 left: 16.0,
                                 right: 16.0,
@@ -562,7 +584,7 @@ impl TagEditorState {
                                 bottom: 6.0,
                             }),
                     )
-                    .show(vctx, |ui| {
+                    .show_inside(ui, |ui| {
                         let multi = self.tracks.len() > 1;
                         let unsaved = self.has_unsaved_edits();
                         ui.horizontal(|ui| {
@@ -570,20 +592,35 @@ impl TagEditorState {
                                 egui::RichText::new("TAG EDITOR")
                                     .monospace()
                                     .strong()
+                                    .size(13.0)
                                     .color(ACCENT_WHITE),
-                            );
-                            ui.label(
-                                egui::RichText::new(format!("({} selected)", self.tracks.len()))
-                                    .small()
-                                    .color(TEXT_SECONDARY),
                             );
                             if multi {
                                 ui.label(
-                                    egui::RichText::new("· untouched fields stay unchanged; clear a field to erase")
+                                    egui::RichText::new(format!("({} selected)", self.tracks.len()))
+                                        .small()
+                                        .color(TEXT_SECONDARY),
+                                );
+                                ui.label(
+                                    egui::RichText::new("· untouched fields stay unchanged; clear to erase")
                                         .small()
                                         .color(TEXT_MUTED),
                                 );
+                            } else if let Some(tr) = self.tracks.first() {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("·  {}", tr.title))
+                                            .small()
+                                            .color(TEXT_SECONDARY),
+                                    )
+                                    .truncate(),
+                                );
                             }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if close_button(ui, 26.0).on_hover_text("Close (Esc)").clicked() {
+                                    close_requested = true;
+                                }
+                            });
                         });
                         ui.add_space(6.0);
 
@@ -788,7 +825,7 @@ impl TagEditorState {
                                         self.status_is_error = false;
                                     }
                                     PendingAction::DiscardAndOpen(new_tracks) => {
-                                        self.load_tracks(new_tracks, vctx);
+                                        self.load_tracks(new_tracks, ctx);
                                     }
                                     PendingAction::CloseWithUnsaved => {
                                         self.dirty = FieldDirty::default();
@@ -850,7 +887,7 @@ impl TagEditorState {
                                                         if let Ok(bytes) = std::fs::read(&p) {
                                                             self.set_normalized_art(
                                                                 &bytes,
-                                                                vctx,
+                                                                ctx,
                                                                 "Loaded image (normalized JPEG) — click Save Tags",
                                                             );
                                                         }
@@ -873,7 +910,7 @@ impl TagEditorState {
                                                                 if dyn_img.write_to(&mut cursor, image::ImageFormat::Png).is_ok() {
                                                                     self.set_normalized_art(
                                                                         &png_bytes,
-                                                                        vctx,
+                                                                        ctx,
                                                                         "Pasted artwork — click Save Tags",
                                                                     );
                                                                     pasted = true;
@@ -894,7 +931,7 @@ impl TagEditorState {
                                                             if let Ok(bytes) = std::fs::read(&fp) {
                                                                 self.set_normalized_art(
                                                                     &bytes,
-                                                                    vctx,
+                                                                    ctx,
                                                                     "Loaded folder artwork — click Save Tags",
                                                                 );
                                                                 found = true;
@@ -1406,10 +1443,11 @@ impl TagEditorState {
                                 }
                             });
                     });
-            },
-        );
+            });
 
-        modified_ids
+        if close_requested {
+            self.request_close();
+        }
     }
 
     fn parse_dirty_num(raw: &str, dirty: bool, label: &str) -> Result<Option<i32>, String> {

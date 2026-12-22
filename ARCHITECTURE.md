@@ -1,9 +1,9 @@
-# Beats — Engineering Architecture & Developer Reference (`v1.5.14`)
+# Beats — Engineering Architecture & Developer Reference (`v1.5.15`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~20,700 LOC · **Stable Release:** `v1.5.14`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~20,700 LOC · **Stable Release:** `v1.5.15`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
-This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.14`.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.15`.
 
 ---
 
@@ -28,7 +28,7 @@ This document is the canonical engineering blueprint for **Beats**. It documents
 
 Beats is engineered around four strict invariants that separate it from Electron/Chromium desktop players:
 
-| Engineering Pillar | Concrete Target / Implementation in `v1.5.14` |
+| Engineering Pillar | Concrete Target / Implementation in `v1.5.15` |
 | :--- | :--- |
 | **Ultra-Low Memory Footprint** | **15–20 MB idle RAM** / **55–60 MB active RAM**, **~20 MB** stripped LTO binary (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`). |
 | **Glitch-Free Real-Time Audio** | Wait-free, lock-free **SPSC ring buffer** (`SpscAudioRing`, 262,144 stereo frames = 2.0 MB fixed allocation), elevated OS thread priorities, and Windows 11 EcoQoS (`ProcessPowerThrottling`) opt-out so minimized playback never stutters. |
@@ -516,3 +516,8 @@ Every item below was encountered and solved during Beats development. Future mai
 - **Zero-flash in-window `Search Lyrics Online` modal (`lyrics_search.rs`, `app.rs`):** Replaced the secondary OS `winit` viewport (`ctx.show_viewport_immediate`) with a pure in-window AMOLED modal (`egui::Area` dimmed scrim + centered `#000000` rounded `egui::Window` with `BORDER_HAIRLINE`, custom header, and vector `close_button`). Opening or closing Search Lyrics Online in borderless fullscreen no longer creates/destroys a Win32 HWND, eliminating Windows DWM titlebar and taskbar flashing completely.
 - **Occlusion-aware modal rendering & `Esc` priority (`app.rs`):** Moved `lyrics_search.show` below the `hidden` (minimized/occluded) early-return gate so hidden windows skip modal drawing as well, and prioritized closing the modal on `Esc` before exiting fullscreen.
 - **Full repository deep-audit verified:** All 27 `.rs` files (~20,700 LOC) delimiter-balanced, zero `TODO`/`FIXME`/`HACK`/`XXX` markers, zero unguarded `unwrap()` panics on user paths, zero unused imports or dead non-trait functions, and all 9 versioned files (`Cargo.toml`, `src/config.rs`, `.github/workflows/build.yml`, `installer/Beats.iss`, `src/ui/style.rs`, `README.md`, `ARCHITECTURE.md`, `docs/index.html`, `docs/app.js`) synchronized to `1.5.14`.
+### 13.18 v1.5.15 — Zero-Flash In-Window Tag Editor Modal & Zero Secondary Viewports (`tageditor.rs`, `app.rs`)
+- **Zero-flash in-window AMOLED Tag Editor modal (`tageditor.rs`, `app.rs`):** Replaced the final remaining `ctx.show_viewport_immediate` secondary OS `winit` viewport in `src/ui/tageditor.rs` with a pure in-window AMOLED modal (`egui::Area` dimmed scrim + centered `#000000` rounded `egui::Window` with `BORDER_HAIRLINE`, inner `TopBottomPanel::bottom(...).show_inside` pinned footer + `CentralPanel::default().show_inside` scrollable body, track title in header, and vector `close_button`). Opening or closing Tag Editor in borderless fullscreen no longer creates or destroys any Win32 HWND, eliminating all DWM titlebar and taskbar flashing across the entire application.
+- **Safe close & background worker isolation (`tageditor.rs`, `app.rs`):** Split `TagEditorState::poll_background(ctx)` (called above the `hidden` occlusion gate so active batch tag saves and artwork fetches finish cleanly and release `pause_scanner` even while minimized/occluded) from `TagEditorState::show(...)` (rendered below the `hidden` gate alongside `lyrics_search.show`). Centralized `TagEditorState::request_close()` preserves batch-cancel and unsaved-edit confirmation guards across backdrop clicks, header `×`, footer `Close`, and `Esc` (prioritized ahead of fullscreen exit). Throttled busy/art-fetch repaint polling from continuous `request_repaint()` to `66 ms` (`~15 FPS`) and removed dead `needs_focus` / `ViewportBuilder` / `ViewportId` code.
+- **Modal shortcut isolation & crisp border preservation (`app.rs`, `tageditor.rs`):** Gated `handle_shortcuts` behind `modal_open = self.tag_editor.open || self.lyrics_search.open` so only `Esc` fires while a modal is open (preventing `Ctrl+S`/`Ctrl+K`/`F11`/`Space` from mutating background playback or navigation), and used `Color32::TRANSPARENT` + `show_separator_line(false)` on Tag Editor's inner panels so the outer `1.0 px` `BORDER_HAIRLINE` rounded stroke is never overdrawn.
+- **Zero secondary OS viewports remaining:** Verified zero `show_viewport_immediate` calls anywhere in `src/`, clean delimiter balance across all 27 `.rs` files, and all 9 versioned files synchronized to `1.5.15`.
