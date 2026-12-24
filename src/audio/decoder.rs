@@ -153,11 +153,13 @@ impl SymphoniaDecoder {
                         .as_ref()
                         .map(|b| b.capacity() < decoded.capacity())
                         .unwrap_or(true);
-                    if need_new {
-                        self.sample_buf =
-                            Some(SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
-                    }
-                    let sb = self.sample_buf.as_mut().unwrap();
+                    let sb = if need_new {
+                        self.sample_buf
+                            .insert(SampleBuffer::<f32>::new(decoded.capacity() as u64, spec))
+                    } else {
+                        self.sample_buf
+                            .get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec))
+                    };
                     sb.copy_interleaved_ref(decoded);
                     let samples = sb.samples();
                     self.pending.clear();

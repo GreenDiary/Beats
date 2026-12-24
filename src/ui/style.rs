@@ -1,4 +1,4 @@
-//! Beats v1.5.16 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
+//! Beats v1.5.17 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
 //! zero lines/borders, ambient cross-fade header glow, and vibrant #1ED760 green + #FFFFFF accents).
 use egui::{
     epaint::{Mesh, Vertex, WHITE_UV},
@@ -749,10 +749,29 @@ pub fn close_button(ui: &mut Ui, size: f32) -> Response {
     resp
 }
 
-/// Borderless minimal window control button (minimize / maximize).
-pub fn window_ctrl_button(ui: &mut Ui, is_maximize: bool, size: f32) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    let (fill, fg) = if resp.hovered() {
+/// Beats custom rounded titlebar window control kind (Minimize / Maximize-Restore).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WindowCtrlKind {
+    Minimize,
+    Maximize,
+}
+
+/// Custom Beats rounded 28x28 window control button (matching Beats's signature borderless
+/// rounded aesthetic while supporting external Win32 `HTMAXBUTTON` hover/press state for the
+/// native Windows 11 Snap Layouts flyout and twin-square Restore Down glyph).
+pub fn window_ctrl_button(
+    ui: &mut Ui,
+    kind: WindowCtrlKind,
+    is_maximized: bool,
+    external_hover: bool,
+    external_pressed: bool,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    let pressed = external_pressed || resp.is_pointer_button_down_on();
+    let hovered = external_hover || resp.hovered();
+    let (fill, fg) = if pressed {
+        (SURFACE_ACTIVE, ACCENT_WHITE)
+    } else if hovered {
         (SURFACE_HOVER, ACCENT_WHITE)
     } else {
         (Color32::TRANSPARENT, TEXT_SECONDARY)
@@ -763,12 +782,24 @@ pub fn window_ctrl_button(ui: &mut Ui, is_maximize: bool, size: f32) -> Response
     }
     let c = rect.center();
     let st = Stroke::new(1.5_f32, fg);
-    if is_maximize {
-        let r = Rect::from_center_size(c, vec2(size * 0.36, size * 0.36));
-        p.rect_stroke(r, Rounding::same(2.0), st);
-    } else {
-        let w = size * 0.23;
-        p.line_segment([pos2(c.x - w, c.y), pos2(c.x + w, c.y)], st);
+    match kind {
+        WindowCtrlKind::Minimize => {
+            p.line_segment([pos2(c.x - 5.0, c.y + 0.5), pos2(c.x + 5.0, c.y + 0.5)], st);
+        }
+        WindowCtrlKind::Maximize => {
+            if is_maximized {
+                // Crisp overlapping twin-square Restore Down glyph in Beats stroke weight
+                let front = Rect::from_min_max(pos2(c.x - 5.0, c.y - 2.5), pos2(c.x + 2.5, c.y + 5.0));
+                p.rect_stroke(front, Rounding::same(1.5), st);
+                p.line_segment([pos2(c.x - 2.5, c.y - 2.5), pos2(c.x - 2.5, c.y - 5.0)], st);
+                p.line_segment([pos2(c.x - 2.5, c.y - 5.0), pos2(c.x + 5.0, c.y - 5.0)], st);
+                p.line_segment([pos2(c.x + 5.0, c.y - 5.0), pos2(c.x + 5.0, c.y + 2.5)], st);
+                p.line_segment([pos2(c.x + 5.0, c.y + 2.5), pos2(c.x + 2.5, c.y + 2.5)], st);
+            } else {
+                let r = Rect::from_min_max(pos2(c.x - 4.8, c.y - 4.8), pos2(c.x + 4.8, c.y + 4.8));
+                p.rect_stroke(r, Rounding::same(1.5), st);
+            }
+        }
     }
     resp
 }

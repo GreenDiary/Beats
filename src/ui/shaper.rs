@@ -12,7 +12,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-const MAX_CACHE_ENTRIES: usize = 64;
+const MAX_CACHE_ENTRIES: usize = 24;
 
 /// Returns true if `text` contains any Unicode character from a complex-shaping script
 /// (Indic, Arabic/Hebrew/Urdu, Southeast Asian, or ZWJ/ZWNJ joiners).

@@ -163,7 +163,7 @@ pub fn download_deno_binary() -> Result<String, String> {
             return Err(format!("official server returned HTTP {}", resp.status()));
         }
 
-        let tmp_dir = std::env::temp_dir().join("beats_deno_install");
+        let tmp_dir = std::env::temp_dir().join(format!("beats_deno_install_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp_dir);
         fs::create_dir_all(&tmp_dir).map_err(|e| format!("temp dir failed: {e}"))?;
 
@@ -194,7 +194,7 @@ pub fn download_deno_binary() -> Result<String, String> {
 
             let target_bin = bin_dir();
             for entry in walkdir::WalkDir::new(&extract_dir).into_iter().flatten() {
-                if !entry.file_type().is_file() {
+                if !entry.file_type().is_file() || !entry.path().starts_with(&extract_dir) {
                     continue;
                 }
                 if entry.file_name().to_string_lossy().eq_ignore_ascii_case("deno.exe") {
@@ -238,7 +238,7 @@ pub fn download_ffmpeg_binary() -> Result<String, String> {
             return Err(format!("official server returned HTTP {}", resp.status()));
         }
 
-        let tmp_dir = std::env::temp_dir().join("beats_ffmpeg_install");
+        let tmp_dir = std::env::temp_dir().join(format!("beats_ffmpeg_install_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp_dir);
         fs::create_dir_all(&tmp_dir).map_err(|e| format!("temp dir failed: {e}"))?;
 
@@ -270,7 +270,7 @@ pub fn download_ffmpeg_binary() -> Result<String, String> {
             let target_bin = bin_dir();
             let mut installed_ffmpeg: Option<std::path::PathBuf> = None;
             for entry in walkdir::WalkDir::new(&extract_dir).into_iter().flatten() {
-                if !entry.file_type().is_file() {
+                if !entry.file_type().is_file() || !entry.path().starts_with(&extract_dir) {
                     continue;
                 }
                 let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();

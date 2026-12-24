@@ -114,8 +114,12 @@ impl LyricsSearchState {
             return None;
         }
 
-        let modal_w = (screen.width() - 48.0).clamp(420.0, 700.0);
-        let modal_h = (screen.height() - 64.0).clamp(360.0, 540.0);
+        let modal_w = (screen.width() - 48.0)
+            .clamp(340.0, 700.0)
+            .min((screen.width() - 20.0).max(320.0));
+        let modal_h = (screen.height() - 64.0)
+            .clamp(300.0, 540.0)
+            .min((screen.height() - 20.0).max(280.0));
         let mut close_now = false;
 
         egui::Window::new("Search Lyrics — LRCLIB")

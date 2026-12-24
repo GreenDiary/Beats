@@ -1603,13 +1603,15 @@ fn producer_loop(
                             dec_fail.unwrap_or_else(|| "stream connection lost".into()),
                         ));
                     }
-                } else if finished_src.source_kind == "local" && dec_fail.is_some() {
+                } else if let Some(reason) =
+                    dec_fail.filter(|_| finished_src.source_kind == "local")
+                {
                     // Local file on disconnected USB/network drive: pause cleanly instead of skipping the queue
                     paused.store(true, Ordering::Relaxed);
                     base_pos_bits.store(cur_pos.to_bits(), Ordering::Relaxed);
                     played_frames.store(0, Ordering::Relaxed);
                     let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Paused));
-                    let _ = ev_tx.send(EngineEvent::Error(dec_fail.unwrap()));
+                    let _ = ev_tx.send(EngineEvent::Error(reason));
                 } else {
                     let _ = ev_tx.send(EngineEvent::TrackEnded(finished_src));
                 }

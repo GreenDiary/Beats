@@ -89,6 +89,20 @@ mod imp {
         fn ImageList_Destroy(himl: *mut c_void) -> BOOL;
     }
 
+    #[repr(C)]
+    struct TrackMouseEventData {
+        cb_size: u32,
+        dw_flags: u32,
+        hwnd_track: HWND,
+        dw_hover_time: u32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn ScreenToClient(hwnd: HWND, lp_point: *mut WinPoint) -> BOOL;
+        fn TrackMouseEvent(lp_event_track: *mut TrackMouseEventData) -> BOOL;
+    }
+
     const ILC_MASK: u32 = 0x0001;
     const ILC_COLOR32: u32 = 0x0020;
 
@@ -179,6 +193,13 @@ mod imp {
     static SAVED_WINDOW_PLACEMENT: OnceLock<Mutex<Option<WINDOWPLACEMENT>>> = OnceLock::new();
     static SAVED_WINDOW_STYLE: AtomicI32 = AtomicI32::new(0);
     static IS_BORDERLESS_FULLSCREEN: AtomicBool = AtomicBool::new(false);
+    // Physical client-pixel rect of the custom Maximize/Restore button for Windows 11 Snap Layouts (HTMAXBUTTON)
+    static MAX_BTN_LEFT: AtomicI32 = AtomicI32::new(0);
+    static MAX_BTN_TOP: AtomicI32 = AtomicI32::new(0);
+    static MAX_BTN_RIGHT: AtomicI32 = AtomicI32::new(0);
+    static MAX_BTN_BOTTOM: AtomicI32 = AtomicI32::new(0);
+    static MAX_BTN_HOVERED: AtomicBool = AtomicBool::new(false);
+    static MAX_BTN_PRESSED: AtomicBool = AtomicBool::new(false);
 
     fn events_queue() -> &'static Mutex<Vec<PlatformEvent>> {
         SHARED_EVENTS.get_or_init(|| Mutex::new(Vec::new()))
@@ -254,9 +275,24 @@ mod imp {
         )
     }
 
+    const WM_ACTIVATE: u32 = 0x0006;
+    const WM_KILLFOCUS: u32 = 0x0008;
     const WM_ERASEBKGND: u32 = 0x0014;
     const WM_GETMINMAXINFO: u32 = 0x0024;
+    const WM_NCPAINT: u32 = 0x0085;
+    const WM_NCACTIVATE: u32 = 0x0086;
+    const WM_NCMOUSEMOVE: u32 = 0x00A0;
+    const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+    const WM_NCLBUTTONUP: u32 = 0x00A2;
+    const WM_NCLBUTTONDBLCLK: u32 = 0x00A3;
     const WM_SYSCOMMAND: u32 = 0x0112;
+    const WM_MOUSEMOVE: u32 = 0x0200;
+    const WM_LBUTTONUP: u32 = 0x0202;
+    const WM_CAPTURECHANGED: u32 = 0x0215;
+    const WM_NCMOUSELEAVE: u32 = 0x02A2;
+    const HTMAXBUTTON: LRESULT = 9;
+    const TME_LEAVE: u32 = 0x0000_0002;
+    const TME_NONCLIENT: u32 = 0x0000_0010;
     const SC_MINIMIZE: usize = 0xF020;
     const SC_MAXIMIZE: usize = 0xF030;
     const SC_RESTORE: usize = 0xF120;
@@ -292,6 +328,15 @@ mod imp {
         if msg == WM_ERASEBKGND {
             // OpenGL/DWM owns the full client surface; suppress GDI background erasure so
             // resize, maximize, restore, and minimize transitions never flash an intermediate frame.
+            return 1;
+        }
+        if msg == WM_NCPAINT {
+            // Client area fills 100% of the window via WM_NCCALCSIZE; suppress GDI non-client
+            // frame painting so touchpad Task View / Alt+Tab gestures never flash a white strip.
+            return 0;
+        }
+        if msg == WM_NCACTIVATE && IsIconic(hwnd) == 0 {
+            // Allow activation state change without letting DefWindowProcW paint a classic caption bar.
             return 1;
         }
         if msg == WM_GETMINMAXINFO
@@ -357,42 +402,137 @@ mod imp {
             }
             return 0;
         }
-        if msg == WM_NCHITTEST
-            && !IS_BORDERLESS_FULLSCREEN.load(Ordering::Relaxed)
-            && IsZoomed(hwnd) == 0
-        {
+        if msg == WM_NCHITTEST && !IS_BORDERLESS_FULLSCREEN.load(Ordering::Relaxed) {
             let x = (lparam as i32 & 0xFFFF) as i16 as i32;
             let y = ((lparam as i32 >> 16) & 0xFFFF) as i16 as i32;
-            let mut rc: RECT = std::mem::zeroed();
-            if GetWindowRect(hwnd, &mut rc) != 0 {
-                let b = 6;
-                let left = x < rc.left + b;
-                let right = x >= rc.right - b;
-                let top = y < rc.top + b;
-                let bottom = y >= rc.bottom - b;
-                if top && left {
-                    return HTTOPLEFT as LRESULT;
+            if IsZoomed(hwnd) == 0 {
+                let mut rc: RECT = std::mem::zeroed();
+                if GetWindowRect(hwnd, &mut rc) != 0 {
+                    let b = 6;
+                    let left = x < rc.left + b;
+                    let right = x >= rc.right - b;
+                    let top = y < rc.top + b;
+                    let bottom = y >= rc.bottom - b;
+                    if top && left {
+                        return HTTOPLEFT as LRESULT;
+                    }
+                    if top && right {
+                        return HTTOPRIGHT as LRESULT;
+                    }
+                    if bottom && left {
+                        return HTBOTTOMLEFT as LRESULT;
+                    }
+                    if bottom && right {
+                        return HTBOTTOMRIGHT as LRESULT;
+                    }
+                    if left {
+                        return HTLEFT as LRESULT;
+                    }
+                    if right {
+                        return HTRIGHT as LRESULT;
+                    }
+                    if top {
+                        return HTTOP as LRESULT;
+                    }
+                    if bottom {
+                        return HTBOTTOM as LRESULT;
+                    }
                 }
-                if top && right {
-                    return HTTOPRIGHT as LRESULT;
+            }
+            // Return HTMAXBUTTON over Beats's custom rounded Maximize/Restore button so Windows 11
+            // natively displays the 6-grid Snap Layouts flyout on hover while Beats draws the button.
+            let ml = MAX_BTN_LEFT.load(Ordering::Relaxed);
+            let mt = MAX_BTN_TOP.load(Ordering::Relaxed);
+            let mr = MAX_BTN_RIGHT.load(Ordering::Relaxed);
+            let mb = MAX_BTN_BOTTOM.load(Ordering::Relaxed);
+            if mr > ml && mb > mt {
+                let mut pt = WinPoint { x, y };
+                if ScreenToClient(hwnd, &mut pt) != 0
+                    && pt.x >= ml
+                    && pt.x < mr
+                    && pt.y >= mt
+                    && pt.y < mb
+                {
+                    return HTMAXBUTTON;
                 }
-                if bottom && left {
-                    return HTBOTTOMLEFT as LRESULT;
+            }
+        }
+        if msg == WM_NCMOUSEMOVE {
+            if wparam == HTMAXBUTTON as WPARAM {
+                if !MAX_BTN_HOVERED.swap(true, Ordering::Relaxed) {
+                    let mut tme = TrackMouseEventData {
+                        cb_size: std::mem::size_of::<TrackMouseEventData>() as u32,
+                        dw_flags: TME_LEAVE | TME_NONCLIENT,
+                        hwnd_track: hwnd,
+                        dw_hover_time: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut tme);
+                    if let Some(ctx) = EGUI_CTX.get() {
+                        ctx.request_repaint();
+                    }
                 }
-                if bottom && right {
-                    return HTBOTTOMRIGHT as LRESULT;
+                return 0;
+            } else if MAX_BTN_HOVERED.swap(false, Ordering::Relaxed) {
+                if let Some(ctx) = EGUI_CTX.get() {
+                    ctx.request_repaint();
                 }
-                if left {
-                    return HTLEFT as LRESULT;
+            }
+        }
+        if msg == WM_NCMOUSELEAVE {
+            let was_h = MAX_BTN_HOVERED.swap(false, Ordering::Relaxed);
+            let was_p = MAX_BTN_PRESSED.swap(false, Ordering::Relaxed);
+            if was_h || was_p {
+                if let Some(ctx) = EGUI_CTX.get() {
+                    ctx.request_repaint();
                 }
-                if right {
-                    return HTRIGHT as LRESULT;
+            }
+            return 0;
+        }
+        if msg == WM_NCLBUTTONDOWN && wparam == HTMAXBUTTON as WPARAM {
+            // Handle press ourselves so DefWindowProcW never paints a classic grey Win32 button.
+            MAX_BTN_PRESSED.store(true, Ordering::Relaxed);
+            if let Some(ctx) = EGUI_CTX.get() {
+                ctx.request_repaint();
+            }
+            return 0;
+        }
+        if msg == WM_NCLBUTTONUP && wparam == HTMAXBUTTON as WPARAM {
+            let was_pressed = MAX_BTN_PRESSED.swap(false, Ordering::Relaxed);
+            if let Some(ctx) = EGUI_CTX.get() {
+                ctx.request_repaint();
+            }
+            if was_pressed {
+                toggle_maximize_window();
+            }
+            return 0;
+        }
+        if msg == WM_NCLBUTTONDBLCLK && wparam == HTMAXBUTTON as WPARAM {
+            return 0;
+        }
+        if msg == WM_MOUSEMOVE {
+            let mut dirty = MAX_BTN_HOVERED.swap(false, Ordering::Relaxed);
+            // Clear stale pressed highlight if the user dragged off and released outside the window.
+            if (wparam & 0x0001) == 0 {
+                dirty |= MAX_BTN_PRESSED.swap(false, Ordering::Relaxed);
+            }
+            if dirty {
+                if let Some(ctx) = EGUI_CTX.get() {
+                    ctx.request_repaint();
                 }
-                if top {
-                    return HTTOP as LRESULT;
-                }
-                if bottom {
-                    return HTBOTTOM as LRESULT;
+            }
+        }
+        if msg == WM_LBUTTONUP
+            || msg == WM_CAPTURECHANGED
+            || msg == WM_KILLFOCUS
+            || (msg == WM_ACTIVATE && (wparam & 0xFFFF) == 0)
+        {
+            let mut dirty = MAX_BTN_PRESSED.swap(false, Ordering::Relaxed);
+            if msg == WM_KILLFOCUS || (msg == WM_ACTIVATE && (wparam & 0xFFFF) == 0) {
+                dirty |= MAX_BTN_HOVERED.swap(false, Ordering::Relaxed);
+            }
+            if dirty {
+                if let Some(ctx) = EGUI_CTX.get() {
+                    ctx.request_repaint();
                 }
             }
         }
@@ -709,6 +849,13 @@ mod imp {
                 &border_color as *const u32 as *const _,
                 std::mem::size_of::<u32>() as u32,
             );
+            let caption_color: u32 = 0x00000000;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                35, // DWMWA_CAPTION_COLOR (pure AMOLED black fallback during DWM transitions)
+                &caption_color as *const u32 as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
             // Install custom WndProc BEFORE enabling standard window styles so WM_NCCALCSIZE
             // suppresses the native titlebar while unlocking native Win11 minimize/maximize/Snap animations.
             ensure_wndproc_subclass(hwnd);
@@ -761,6 +908,28 @@ mod imp {
             return false;
         }
         unsafe { IsZoomed(hwnd) != 0 }
+    }
+
+    /// Update the physical client-pixel bounds of the custom Maximize/Restore button
+    /// so `WM_NCHITTEST` can return `HTMAXBUTTON` for the native Windows 11 Snap Layouts flyout.
+    pub fn set_max_button_rect(left: i32, top: i32, right: i32, bottom: i32) {
+        MAX_BTN_LEFT.store(left, Ordering::Relaxed);
+        MAX_BTN_TOP.store(top, Ordering::Relaxed);
+        MAX_BTN_RIGHT.store(right, Ordering::Relaxed);
+        MAX_BTN_BOTTOM.store(bottom, Ordering::Relaxed);
+        if right <= left || bottom <= top {
+            MAX_BTN_HOVERED.store(false, Ordering::Relaxed);
+            MAX_BTN_PRESSED.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// Returns `(hovered, pressed)` state tracked via `WM_NCMOUSEMOVE` / `WM_NCLBUTTONDOWN`
+    /// while Windows owns `HTMAXBUTTON` for Snap Layouts.
+    pub fn max_button_visual_state() -> (bool, bool) {
+        (
+            MAX_BTN_HOVERED.load(Ordering::Relaxed),
+            MAX_BTN_PRESSED.load(Ordering::Relaxed),
+        )
     }
 
     /// Returns true when the main window is minimized, invisible, or completely covered
@@ -1029,11 +1198,11 @@ mod imp {
         const PROCESS_POWER_THROTTLING_CLASS: u32 = 4;
         const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
         const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x1;
-        const PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION: u32 = 0x4;
+        // Disable execution-speed throttling only so minimized audio threads stay glitch-free,
+        // while allowing Windows 11 timer resolution coalescing to save laptop battery power.
         let state = ProcessPowerThrottlingState {
             version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-            control_mask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED
-                | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+            control_mask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
             state_mask: 0,
         };
         unsafe {
@@ -1337,6 +1506,8 @@ mod imp {
     pub fn toggle_maximize_window() {}
     pub fn is_window_maximized() -> bool { false }
     pub fn is_window_occluded() -> bool { false }
+    pub fn set_max_button_rect(_left: i32, _top: i32, _right: i32, _bottom: i32) {}
+    pub fn max_button_visual_state() -> (bool, bool) { (false, false) }
     pub struct PlatformBridge;
     impl PlatformBridge {
         pub fn new(_ctx: &egui::Context, _icon_rgba: &[u8], _w: u32, _h: u32) -> Self {
@@ -1362,8 +1533,9 @@ mod imp {
 
 pub use imp::{
     apply_dark_rounded_frame, disable_power_throttling, elevate_audio_thread_priority,
-    is_window_maximized, is_window_occluded, minimize_window, restore_and_focus_window, set_app_id,
-    set_borderless_fullscreen, toggle_maximize_window, trim_working_set, PlatformBridge,
+    is_window_maximized, is_window_occluded, max_button_visual_state, minimize_window,
+    restore_and_focus_window, set_app_id, set_borderless_fullscreen, set_max_button_rect,
+    toggle_maximize_window, trim_working_set, PlatformBridge,
 };
 
 /// Returns the current local clock hour (0..=23) for time-of-day greetings.

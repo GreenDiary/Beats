@@ -29,6 +29,7 @@ pub struct Player {
     pub sleep_mode: SleepMode,
     sleep_deadline: Option<Instant>,
     sleep_orig_vol: Option<f32>,
+    sleep_restore_at: Option<(Instant, f32)>,
     cookies: Arc<Mutex<String>>,
 }
 
@@ -87,6 +88,7 @@ impl Player {
             sleep_mode: SleepMode::Off,
             sleep_deadline: None,
             sleep_orig_vol: None,
+            sleep_restore_at: None,
             cookies,
         }
     }
@@ -186,7 +188,24 @@ impl Player {
         }
     }
 
+    pub fn set_user_volume(&mut self, vol: f32) {
+        self.sleep_restore_at = None;
+        if self.sleep_orig_vol.is_some() {
+            self.sleep_orig_vol = Some(vol);
+        }
+        self.engine.set_volume(vol);
+    }
+
+    fn flush_sleep_restore(&mut self) {
+        if let Some((_, orig)) = self.sleep_restore_at.take() {
+            self.engine.set_volume(orig);
+        }
+    }
+
     pub fn play_index(&mut self, idx: usize, start_sec: f64, autoplay: bool, s: &Settings) {
+        if autoplay {
+            self.flush_sleep_restore();
+        }
         let Some(&tid) = self.queue.get(idx) else {
             return;
         };
@@ -226,6 +245,9 @@ impl Player {
             let idx = self.index.unwrap_or(0).min(self.queue.len() - 1);
             self.play_index(idx, 0.0, true, s);
         } else {
+            if self.engine.state != PlaybackState::Playing {
+                self.flush_sleep_restore();
+            }
             self.engine.toggle();
         }
     }
@@ -401,6 +423,7 @@ impl Player {
 
     pub fn set_sleep(&mut self, mode: SleepMode, s: &Settings) {
         self.sleep_mode = mode;
+        self.flush_sleep_restore();
         if let Some(orig) = self.sleep_orig_vol.take() {
             self.engine.set_volume(orig);
         }
@@ -419,6 +442,17 @@ impl Player {
     pub fn sleep_remaining_secs(&self) -> Option<u64> {
         self.sleep_deadline
             .map(|d| d.saturating_duration_since(Instant::now()).as_secs())
+    }
+
+    /// Returns true while the sleep timer is inside its 15-second perceptual fade-out window
+    /// or waiting for the post-pause silent volume restore to settle.
+    pub fn is_sleep_fading(&self) -> bool {
+        if self.sleep_restore_at.is_some() {
+            return true;
+        }
+        self.sleep_deadline
+            .map(|d| d.saturating_duration_since(Instant::now()) <= Duration::from_secs(16))
+            .unwrap_or(false)
     }
 
     /// Tick called every UI frame: polls engine events, updates play count threshold & sleep fade.
@@ -512,22 +546,34 @@ impl Player {
             }
         }
 
-        // Sleep timer countdown with 15-second linear fade-out
+        // Restore volume silently AFTER the audio pause-fade & output ring have fully drained
+        if let Some((restore_at, orig)) = self.sleep_restore_at {
+            if Instant::now() >= restore_at && self.engine.state != PlaybackState::Playing {
+                self.sleep_restore_at = None;
+                self.engine.set_volume(orig);
+            }
+        }
+
+        // Sleep timer countdown with smooth 15-second perceptual fade-out and spike-free pause
         if let Some(deadline) = self.sleep_deadline {
             let now = Instant::now();
             if now >= deadline {
                 self.sleep_deadline = None;
                 self.sleep_mode = SleepMode::Off;
+                // Clamp gain strictly to 0.0 before pausing and defer volume restore until
+                // after fade_pause_ms + output ring drain so audio never spikes before stopping.
+                self.engine.set_volume(0.0);
                 self.engine.pause();
-                if let Some(orig) = self.sleep_orig_vol.take() {
-                    self.engine.set_volume(orig);
-                }
+                let orig = self.sleep_orig_vol.take().unwrap_or(s.volume);
+                let settle_ms = (s.fade_pause_ms as u64).saturating_add(240);
+                self.sleep_restore_at = Some((now + Duration::from_millis(settle_ms), orig));
                 notices.push("Sleep timer paused playback".into());
             } else {
                 let rem = deadline.duration_since(now).as_secs_f32();
                 if rem < 15.0 {
                     let orig = *self.sleep_orig_vol.get_or_insert(s.volume);
-                    self.engine.set_volume(orig * (rem / 15.0).clamp(0.0, 1.0));
+                    let t = (rem / 15.0).clamp(0.0, 1.0);
+                    self.engine.set_volume(orig * t * t);
                 }
             }
         }

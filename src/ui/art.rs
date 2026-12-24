@@ -1,5 +1,5 @@
 //! Bounded single-worker async cover artwork loader & true-LRU texture cache
-//! (max 64 thumbnails @ 128px ≈ 4 MB total RAM; zero thread storms or cache thrashing).
+//! (max 50 thumbnails @ 128px ≈ 3.1 MB RGBA; smooth scrolling with zero thread storms).
 use crate::library::db::Track;
 use crate::library::tags::{find_folder_art, get_embedded_art};
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
@@ -10,9 +10,9 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const MAX_CACHED_TEXTURES: usize = 64;
-const MAX_PENDING_JOBS: usize = 16;
-const MAX_MISSING_ENTRIES: usize = 2048;
+const MAX_CACHED_TEXTURES: usize = 50;
+const MAX_PENDING_JOBS: usize = 14;
+const MAX_MISSING_ENTRIES: usize = 512;
 const REMOTE_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
 const THUMB_DIM: u32 = 128;
 
@@ -88,7 +88,9 @@ impl ArtCache {
                         }
                         // Pop from the back (LIFO) so the most recently visible covers decode first
                         // when the user scrolls rapidly through large libraries.
-                        let job = q.pending.pop_back().unwrap();
+                        let Some(job) = q.pending.pop_back() else {
+                            continue;
+                        };
                         (job, q.ctx.clone())
                     };
                     let is_remote = job.source != "local";

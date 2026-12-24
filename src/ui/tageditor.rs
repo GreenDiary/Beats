@@ -499,8 +499,12 @@ impl TagEditorState {
             return;
         }
 
-        let modal_w = (screen.width() - 48.0).clamp(560.0, 740.0);
-        let modal_h = (screen.height() - 56.0).clamp(420.0, 600.0);
+        let modal_w = (screen.width() - 48.0)
+            .clamp(360.0, 740.0)
+            .min((screen.width() - 20.0).max(320.0));
+        let modal_h = (screen.height() - 56.0)
+            .clamp(320.0, 600.0)
+            .min((screen.height() - 20.0).max(280.0));
         let mut close_requested = false;
 
         egui::Window::new("Tag Editor")
