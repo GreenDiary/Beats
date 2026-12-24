@@ -1042,11 +1042,27 @@ impl BeatsApp {
                     ui.id().with("tb_drag"),
                     Sense::click_and_drag(),
                 );
-                if bg_drag.dragged() {
-                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                }
                 if bg_drag.double_clicked() {
-                    toggle_maximize_window();
+                    if self.window_fullscreen {
+                        self.window_fullscreen = false;
+                        self.fullscreen_np = false;
+                        set_borderless_fullscreen(false);
+                        ctx.request_repaint();
+                    } else {
+                        toggle_maximize_window();
+                    }
+                } else if bg_drag.dragged_by(egui::PointerButton::Primary) {
+                    // Require >= 5 px pointer travel before starting OS window drag so slight
+                    // mouse jitter during a double-click never collides with toggle_maximize_window.
+                    let moved_enough = ctx.input(|i| {
+                        match (i.pointer.press_origin(), i.pointer.interact_pos()) {
+                            (Some(origin), Some(pos)) => origin.distance(pos) >= 5.0,
+                            _ => false,
+                        }
+                    });
+                    if moved_enough {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
                 }
 
                 let total_w = bar_rect.width();
@@ -3919,7 +3935,7 @@ impl eframe::App for BeatsApp {
             self.window_occluded = false;
         } else if minimized {
             self.window_occluded = true;
-        } else if self.last_occlusion_check.elapsed() >= Duration::from_millis(250) {
+        } else if self.was_minimized || self.last_occlusion_check.elapsed() >= Duration::from_millis(250) {
             self.last_occlusion_check = Instant::now();
             self.window_occluded = is_window_occluded();
         }
@@ -3937,6 +3953,7 @@ impl eframe::App for BeatsApp {
             return;
         } else if self.was_minimized {
             self.was_minimized = false;
+            ctx.request_repaint();
         }
 
         // Flush debounced slider settings writes once movement settles (prevents per-frame C: writes).
@@ -4482,6 +4499,10 @@ impl eframe::App for BeatsApp {
                     });
                 });
         }
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 1.0]
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

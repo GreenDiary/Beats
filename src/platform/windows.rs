@@ -53,7 +53,7 @@ mod imp {
         HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED,
         MSGFLT_ALLOW, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME,
         SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-        SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WINDOWPLACEMENT, WM_CLOSE, WM_COMMAND, WM_NCCALCSIZE,
+        SW_RESTORE, WINDOWPLACEMENT, WM_CLOSE, WM_COMMAND, WM_NCCALCSIZE,
         WM_NCHITTEST, WM_SETICON, WNDPROC, WS_CAPTION, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
         WS_EX_TRANSPARENT, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
     };
@@ -254,6 +254,31 @@ mod imp {
         )
     }
 
+    const WM_ERASEBKGND: u32 = 0x0014;
+    const WM_GETMINMAXINFO: u32 = 0x0024;
+    const WM_SYSCOMMAND: u32 = 0x0112;
+    const SC_MINIMIZE: usize = 0xF020;
+    const SC_MAXIMIZE: usize = 0xF030;
+    const SC_RESTORE: usize = 0xF120;
+    const WS_POPUP_BIT: i32 = 0x8000_0000u32 as i32;
+    const SW_SHOW_WINDOW: i32 = 5;
+
+    #[repr(C)]
+    struct WinPoint {
+        x: i32,
+        y: i32,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct MinMaxInfo {
+        pt_reserved: WinPoint,
+        pt_max_size: WinPoint,
+        pt_max_position: WinPoint,
+        pt_min_track_size: WinPoint,
+        pt_max_track_size: WinPoint,
+    }
+
     unsafe extern "system" fn taskbar_wndproc(
         hwnd: HWND,
         msg: u32,
@@ -263,6 +288,40 @@ mod imp {
         let tb_msg = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
         if tb_msg != 0 && msg == tb_msg {
             NEEDS_TASKBAR_REATTACH.store(true, Ordering::Relaxed);
+        }
+        if msg == WM_ERASEBKGND {
+            // OpenGL/DWM owns the full client surface; suppress GDI background erasure so
+            // resize, maximize, restore, and minimize transitions never flash an intermediate frame.
+            return 1;
+        }
+        if msg == WM_GETMINMAXINFO
+            && lparam != 0
+            && !IS_BORDERLESS_FULLSCREEN.load(Ordering::Relaxed)
+        {
+            // Let winit populate pt_min_track_size first, then constrain maximized bounds to
+            // the monitor work area so maximized Beats never covers the taskbar or matches
+            // full rcMonitor (which causes WGL drivers to promote to exclusive fullscreen).
+            let orig = ORIG_WNDPROC.load(Ordering::Relaxed);
+            if orig != 0 {
+                let proc: WNDPROC = std::mem::transmute(orig);
+                let _ = CallWindowProcW(proc, hwnd, msg, wparam, lparam);
+            }
+            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(mon, &mut mi) != 0 {
+                let mmi = &mut *(lparam as *mut MinMaxInfo);
+                let work = mi.rcWork;
+                let mon_rc = mi.rcMonitor;
+                let pad = GetSystemMetrics(SM_CXPADDEDBORDER);
+                let fx = GetSystemMetrics(SM_CXSIZEFRAME) + pad;
+                let fy = GetSystemMetrics(SM_CYSIZEFRAME) + pad;
+                mmi.pt_max_position.x = (work.left - mon_rc.left) - fx;
+                mmi.pt_max_position.y = (work.top - mon_rc.top) - fy;
+                mmi.pt_max_size.x = (work.right - work.left) + fx * 2;
+                mmi.pt_max_size.y = (work.bottom - work.top) + fy * 2;
+            }
+            return 0;
         }
         if msg == WM_NCCALCSIZE && wparam != 0 {
             if !IS_BORDERLESS_FULLSCREEN.load(Ordering::Relaxed) && IsZoomed(hwnd) != 0 {
@@ -274,6 +333,27 @@ mod imp {
                 params.rgrc[0].top += fy;
                 params.rgrc[0].right -= fx;
                 params.rgrc[0].bottom -= fy;
+                let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(mon, &mut mi) != 0 {
+                    let w = mi.rcWork;
+                    let m = mi.rcMonitor;
+                    params.rgrc[0].left = params.rgrc[0].left.max(w.left);
+                    params.rgrc[0].top = params.rgrc[0].top.max(w.top);
+                    params.rgrc[0].right = params.rgrc[0].right.min(w.right);
+                    params.rgrc[0].bottom = params.rgrc[0].bottom.min(w.bottom);
+                    // With an auto-hide taskbar (rcWork == rcMonitor), inset 1 px from the bottom
+                    // so the taskbar can reveal on hover and OpenGL stays DWM-composited instead
+                    // of triggering exclusive-fullscreen display-mode blackouts.
+                    if params.rgrc[0].left == m.left
+                        && params.rgrc[0].top == m.top
+                        && params.rgrc[0].right == m.right
+                        && params.rgrc[0].bottom == m.bottom
+                    {
+                        params.rgrc[0].bottom -= 1;
+                    }
+                }
             }
             return 0;
         }
@@ -634,8 +714,11 @@ mod imp {
             ensure_wndproc_subclass(hwnd);
             let cur_style = GetWindowLongW(hwnd, GWL_STYLE);
             let native_bits = (WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU) as i32;
-            if (cur_style & native_bits) != native_bits {
-                let _ = SetWindowLongW(hwnd, GWL_STYLE, cur_style | native_bits);
+            // Strip WS_POPUP (set by winit for decorations=false) so Windows treats the window as
+            // a true overlapped app window and maximizes cleanly to rcWork instead of rcMonitor.
+            let desired_style = (cur_style & !WS_POPUP_BIT) | native_bits;
+            if cur_style != desired_style {
+                let _ = SetWindowLongW(hwnd, GWL_STYLE, desired_style);
                 let _ = SetWindowPos(
                     hwnd,
                     std::ptr::null_mut(),
@@ -655,7 +738,9 @@ mod imp {
         let hwnd = find_main_hwnd();
         if !hwnd.is_null() {
             unsafe {
-                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                // Post asynchronously so eframe::App::update finishes cleanly before Win32
+                // runs the minimize transition (prevents mid-frame WndProc re-entry flicker).
+                let _ = PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
             }
         }
     }
@@ -664,8 +749,8 @@ mod imp {
         let hwnd = find_main_hwnd();
         if !hwnd.is_null() {
             unsafe {
-                let cmd = if IsZoomed(hwnd) != 0 { SW_RESTORE } else { SW_MAXIMIZE };
-                let _ = ShowWindow(hwnd, cmd);
+                let cmd = if IsZoomed(hwnd) != 0 { SC_RESTORE } else { SC_MAXIMIZE };
+                let _ = PostMessageW(hwnd, WM_SYSCOMMAND, cmd, 0);
             }
         }
     }
@@ -826,7 +911,7 @@ mod imp {
                 if SAVED_WINDOW_STYLE.load(Ordering::Relaxed) == 0 {
                     SAVED_WINDOW_STYLE.store(style, Ordering::Relaxed);
                 }
-                let strip = (WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_MAXIMIZE) as i32;
+                let strip = (WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MAXIMIZE) as i32;
                 let _ = SetWindowLongW(hwnd, GWL_STYLE, style & !strip);
 
                 let corner = DWMWCP_DONOTROUND;
@@ -921,7 +1006,11 @@ mod imp {
         let hwnd = find_main_hwnd();
         if !hwnd.is_null() {
             unsafe {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
+                if IsIconic(hwnd) != 0 {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                } else {
+                    let _ = ShowWindow(hwnd, SW_SHOW_WINDOW);
+                }
                 let _ = SetForegroundWindow(hwnd);
             }
         }
