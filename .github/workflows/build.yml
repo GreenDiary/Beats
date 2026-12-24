@@ -2,9 +2,7 @@ name: Build & Release Beats v1.5.15 (Windows 11)
 
 on:
   push:
-    branches: [main]
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
