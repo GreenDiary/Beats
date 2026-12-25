@@ -1,9 +1,9 @@
-# Beats — Engineering Architecture & Developer Reference (`v1.5.17`)
+# Beats — Engineering Architecture & Developer Reference (`v1.5.18`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~20,700 LOC · **Stable Release:** `v1.5.17`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 27 source files · ~20,700 LOC · **Stable Release:** `v1.5.18`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
-This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.17`.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v1.5.18`.
 
 ---
 
@@ -540,3 +540,7 @@ Every item below was encountered and solved during Beats development. Future mai
   - Eliminated the last three non-regex production `.unwrap()` calls (`decoder.rs`, `engine.rs`, `art.rs`); hardened Deno/FFmpeg archive installers with PID-scoped temp dirs and extraction path-containment checks; verified `"--"` barriers on all `yt-dlp` calls and SQL whitelist in `db.rs`.
   - Tuned `ArtCache` to `50` thumbnails (`MAX_PENDING_JOBS = 14`, `MAX_MISSING_ENTRIES = 512`) and `ShapedTextCache` to `24` entries; allowed Windows 11 timer coalescing for laptop battery efficiency while keeping execution-speed throttling disabled for audio; trimmed cold working-set pages when hidden and relaxed idle/background repaint ticks (`200 ms` playing without analyzer, `1000 ms` hidden playing, `1500 ms` visible idle, `2000 ms` hidden idle) with zero compromise on bit-perfect audio playback.
   - Switched `.github/workflows/build.yml` to tag-only CI (`tags: ["v*"]` + `workflow_dispatch:`).
+
+### 13.21 Release v1.5.18 — ScrollArea Clip-Rect Monotonicity Hotfix (`src/ui/app.rs`)
+- **Track list & sidebar ScrollArea overflow fix (`src/ui/app.rs`)**: Replaced raw `ui.set_clip_rect(inner_rect)` (introduced in `v1.5.17` inside `show_track_list`'s `ScrollArea::show_rows`) and `ui.set_clip_rect(inner_in)` (latent since `v1.5.13` inside `show_sidebar`'s `ScrollArea`) — plus all 6 other `set_clip_rect` / `with_clip_rect` calls in `src/ui/app.rs` — with `ui.set_clip_rect(ui.clip_rect().intersect(...))` so no child `Ui` or painter can ever expand past its parent `ScrollArea` viewport clip rect when scrolling.
+- **Clipped ScrollArea hover & exact `show_rows` geometry (`src/ui/app.rs`)**: Intersected all 4 `ScrollArea` row hover checks (`pl_row_rect`, queue `row_rect`, track list `row_rect`, stream `row_rect`) with `ui.clip_rect()` so rows scrolled behind headers/filter inputs never false-highlight on hover; matched `show_track_list`'s `show_rows` height to `50.0` (matching `allocate_exact_size(..., 50.0)`) and added `.id_salt(("track_list_scroll", title))` so switching playlists or smart lists never inherits stale scroll offsets.

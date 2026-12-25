@@ -1096,7 +1096,7 @@ impl BeatsApp {
 
                 // Left: Back (<) & Forward (>) tab navigation buttons flush to top-left corner
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(left_rect), |ui| {
-                    ui.set_clip_rect(left_rect);
+                    ui.set_clip_rect(ui.clip_rect().intersect(left_rect));
                     ui.horizontal_centered(|ui| {
                         let can_back = !self.nav_back.is_empty();
                         if nav_arrow_button(ui, false, can_back)
@@ -1136,7 +1136,7 @@ impl BeatsApp {
 
                 // Upper-middle: Circular Home button + Spotify-style borderless pill Search Box
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(center_rect), |ui| {
-                    ui.set_clip_rect(center_rect);
+                    ui.set_clip_rect(ui.clip_rect().intersect(center_rect));
                     ui.horizontal_centered(|ui| {
                         let home_icon = self.sidebar_icons_tex.as_ref().map(|t| (t, SidebarIcon::Home));
                         if home_circle_button(ui, self.page == Page::Home, home_icon)
@@ -1446,7 +1446,7 @@ impl BeatsApp {
                                             .max_rect(inner_in)
                                             .layout(Layout::left_to_right(Align::Center)),
                                         |ui| {
-                                            ui.set_clip_rect(inner_in);
+                                            ui.set_clip_rect(ui.clip_rect().intersect(inner_in));
                                             ui.add_sized(
                                                 vec2(inner_in.width(), 18.0),
                                                 egui::TextEdit::singleline(&mut self.new_playlist_name)
@@ -1527,7 +1527,7 @@ impl BeatsApp {
                                     pl_row_rect.min,
                                     vec2(pl_row_rect.width(), 34.0),
                                 );
-                                let row_hovered = ui.rect_contains_pointer(pl_row_rect);
+                                let row_hovered = ui.rect_contains_pointer(pl_row_rect.intersect(ui.clip_rect()));
                                 ui.horizontal(|ui| {
                                     let row_w = (ui.available_width() - 24.0).max(80.0);
                                     ui.allocate_ui(vec2(row_w, 34.0), |ui| {
@@ -1633,7 +1633,7 @@ impl BeatsApp {
 
                     // Left: Artwork + Title/Artist
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(left_rect), |ui| {
-                        ui.set_clip_rect(left_rect);
+                        ui.set_clip_rect(ui.clip_rect().intersect(left_rect));
                         let thumb_sz = if left_rect.width() < 200.0 { 44.0 } else { 54.0 };
                         ui.horizontal_centered(|ui| {
                             let tex = cur
@@ -1685,7 +1685,7 @@ impl BeatsApp {
 
                     // Center: Isolated fixed-height Vector Transport + Seek Slider
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(center_rect), |ui| {
-                        ui.set_clip_rect(center_rect);
+                        ui.set_clip_rect(ui.clip_rect().intersect(center_rect));
                         ui.vertical_centered(|ui| {
                             let row_h = 44.0_f32;
                             let btn_gap = if compact_bar { 4.0 } else { 8.0 };
@@ -1759,7 +1759,7 @@ impl BeatsApp {
 
                     // Right: Fullscreen toggle, Volume Slider, Mute, Sleep Timer, Queue, Heart
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(right_rect), |ui| {
-                        ui.set_clip_rect(right_rect);
+                        ui.set_clip_rect(ui.clip_rect().intersect(right_rect));
                         ui.spacing_mut().item_spacing.x = right_gap;
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if fullscreen_icon_button(ui, self.window_fullscreen, 28.0)
@@ -2162,7 +2162,7 @@ impl BeatsApp {
                                 any_q_secondary = true;
                             }
                             let is_q_sel = !drag_active_now && self.queue_selected_idx == Some(i);
-                            let hovered = !drag_active_now && ui.rect_contains_pointer(row_rect);
+                            let hovered = !drag_active_now && ui.rect_contains_pointer(row_rect.intersect(ui.clip_rect()));
                             let bg = if hovered {
                                 SURFACE_HOVER
                             } else if is_cur {
@@ -2614,8 +2614,9 @@ impl BeatsApp {
         let mut any_secondary_clicked = false;
 
         ScrollArea::vertical()
+            .id_salt(("track_list_scroll", title))
             .auto_shrink([false, false])
-            .show_rows(ui, 52.0, filtered.len(), |ui, range| {
+            .show_rows(ui, 50.0, filtered.len(), |ui, range| {
                 for row_i in range {
                     let t = filtered[row_i];
                     let is_cur = cur_id == Some(t.id);
@@ -2628,7 +2629,7 @@ impl BeatsApp {
                         any_secondary_clicked = true;
                     }
                     let is_sel = self.selected_track == Some(t.id);
-                    let hovered = ui.rect_contains_pointer(row_rect);
+                    let hovered = ui.rect_contains_pointer(row_rect.intersect(ui.clip_rect()));
                     let row_bg = if hovered {
                         SURFACE_HOVER
                     } else if is_cur {
@@ -2657,7 +2658,7 @@ impl BeatsApp {
                             .max_rect(inner_rect)
                             .layout(Layout::left_to_right(Align::Center)),
                         |ui| {
-                            ui.set_clip_rect(inner_rect);
+                            ui.set_clip_rect(ui.clip_rect().intersect(inner_rect));
                             // Track index or live audio-reactive playing bars
                             if show_index {
                                 if is_cur {
@@ -3104,7 +3105,7 @@ impl BeatsApp {
                         .interact(srch_rect, ui.id().with("np_search_lyrics_btn"), srch_sense)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text("Search lyrics online");
-                    let clip_p = ui.painter().with_clip_rect(cap_rect);
+                    let clip_p = ui.painter().with_clip_rect(ui.clip_rect().intersect(cap_rect));
                     let alpha = (slide_t * 255.0).round() as u8;
                     if srch_resp.hovered() && slide_t > 0.35 {
                         clip_p.circle_filled(
@@ -3450,7 +3451,7 @@ impl BeatsApp {
             for (idx, item) in results.iter().enumerate() {
                 let row_w = ui.available_width();
                 let (row_rect, row_resp) = ui.allocate_exact_size(vec2(row_w, 34.0), Sense::click());
-                if ui.rect_contains_pointer(row_rect) {
+                if ui.rect_contains_pointer(row_rect.intersect(ui.clip_rect())) {
                     ui.painter().rect_filled(row_rect, Rounding::same(6.0), SURFACE_HOVER);
                 }
                 let inner_rect = row_rect.shrink2(vec2(6.0, 2.0));
