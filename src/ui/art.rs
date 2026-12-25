@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 const MAX_CACHED_TEXTURES: usize = 50;
 const MAX_PENDING_JOBS: usize = 14;
+const MAX_UPLOADS_PER_FRAME: usize = 3;
 const MAX_MISSING_ENTRIES: usize = 512;
 const REMOTE_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
 const THUMB_DIM: u32 = 128;
@@ -139,9 +140,14 @@ impl ArtCache {
                 q.ctx = Some(ctx.clone());
             }
         }
-        while let Ok((id, is_remote, img_opt)) = self.rx.try_recv() {
+        let mut uploaded = 0usize;
+        while uploaded < MAX_UPLOADS_PER_FRAME {
+            let Ok((id, is_remote, img_opt)) = self.rx.try_recv() else {
+                break;
+            };
             self.in_flight.remove(&id);
             if let Some((img, ambient)) = img_opt {
+                uploaded += 1;
                 self.remote_retry_after.remove(&id);
                 let tex = ctx.load_texture(format!("art_{id}"), img, TextureOptions::LINEAR);
                 while self.textures.len() >= MAX_CACHED_TEXTURES {
@@ -178,6 +184,9 @@ impl ArtCache {
                 }
                 self.missing.insert(id);
             }
+        }
+        if uploaded >= MAX_UPLOADS_PER_FRAME {
+            ctx.request_repaint();
         }
     }
 

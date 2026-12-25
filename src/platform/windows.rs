@@ -191,6 +191,7 @@ mod imp {
     static SUBCLASSED_HWND: AtomicIsize = AtomicIsize::new(0);
     static NEEDS_TASKBAR_REATTACH: AtomicBool = AtomicBool::new(false);
     static SAVED_WINDOW_PLACEMENT: OnceLock<Mutex<Option<WINDOWPLACEMENT>>> = OnceLock::new();
+    static SAVED_WINDOW_RECT: OnceLock<Mutex<Option<RECT>>> = OnceLock::new();
     static SAVED_WINDOW_STYLE: AtomicI32 = AtomicI32::new(0);
     static IS_BORDERLESS_FULLSCREEN: AtomicBool = AtomicBool::new(false);
     // Physical client-pixel rect of the custom Maximize/Restore button for Windows 11 Snap Layouts (HTMAXBUTTON)
@@ -207,6 +208,10 @@ mod imp {
 
     fn saved_placement_store() -> &'static Mutex<Option<WINDOWPLACEMENT>> {
         SAVED_WINDOW_PLACEMENT.get_or_init(|| Mutex::new(None))
+    }
+
+    fn saved_rect_store() -> &'static Mutex<Option<RECT>> {
+        SAVED_WINDOW_RECT.get_or_init(|| Mutex::new(None))
     }
 
     /// Reliably locate Beats's own main visible top-level HWND by process ID.
@@ -298,6 +303,8 @@ mod imp {
     const SC_RESTORE: usize = 0xF120;
     const WS_POPUP_BIT: i32 = 0x8000_0000u32 as i32;
     const SW_SHOW_WINDOW: i32 = 5;
+    const SWP_NOCOPYBITS: u32 = 0x0100;
+    const WM_APP_SET_FULLSCREEN: u32 = 0x8001;
 
     #[repr(C)]
     struct WinPoint {
@@ -324,6 +331,10 @@ mod imp {
         let tb_msg = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
         if tb_msg != 0 && msg == tb_msg {
             NEEDS_TASKBAR_REATTACH.store(true, Ordering::Relaxed);
+        }
+        if msg == WM_APP_SET_FULLSCREEN {
+            apply_borderless_fullscreen_now(hwnd, wparam != 0);
+            return 0;
         }
         if msg == WM_ERASEBKGND {
             // OpenGL/DWM owns the full client surface; suppress GDI background erasure so
@@ -1042,131 +1053,155 @@ mod imp {
     }
 
     /// Zero-jitter, zero-flash borderless edge-to-edge fullscreen stretching over the entire monitor.
-    /// Freezes DWM transitions and redraws during the atomic style + placement swap so maximized windows
-    /// never shrink/expand for a frame before entering or exiting fullscreen.
+    /// Dispatches asynchronously via `PostMessageW(WM_APP_SET_FULLSCREEN)` so the active
+    /// `eframe::App::update()` finishes swapping its current-size OpenGL frame cleanly before
+    /// Win32 mutates window styles and resizes the HWND (eliminating 1-2 frame stretch/smear).
     pub fn set_borderless_fullscreen(enable: bool) {
         let hwnd = find_main_hwnd();
         if hwnd.is_null() {
             return;
         }
-        const WM_SETREDRAW: u32 = 0x000B;
+        unsafe {
+            if SUBCLASSED_HWND.load(Ordering::Relaxed) == hwnd as isize {
+                let _ = PostMessageW(hwnd, WM_APP_SET_FULLSCREEN, usize::from(enable), 0);
+            } else {
+                apply_borderless_fullscreen_now(hwnd, enable);
+            }
+        }
+    }
+
+    unsafe fn apply_borderless_fullscreen_now(hwnd: HWND, enable: bool) {
+        if IS_BORDERLESS_FULLSCREEN.load(Ordering::SeqCst) == enable {
+            return;
+        }
         const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
         const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
         const DWMWCP_DONOTROUND: i32 = 1;
         const DWMWCP_ROUND: i32 = 2;
 
-        unsafe {
-            let disable_anim: i32 = 1;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_TRANSITIONS_FORCEDISABLED,
-                &disable_anim as *const i32 as *const c_void,
-                std::mem::size_of::<i32>() as u32,
-            );
-            SendMessageW(hwnd, WM_SETREDRAW, 0, 0);
+        let disable_anim: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            &disable_anim as *const i32 as *const c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
 
-            if enable {
-                IS_BORDERLESS_FULLSCREEN.store(true, Ordering::SeqCst);
-                let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
-                wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
-                if GetWindowPlacement(hwnd, &mut wp) != 0 {
-                    if let Ok(mut saved) = saved_placement_store().lock() {
-                        if saved.is_none() {
-                            *saved = Some(wp);
+        if enable {
+            IS_BORDERLESS_FULLSCREEN.store(true, Ordering::SeqCst);
+            let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+            wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+            if GetWindowPlacement(hwnd, &mut wp) != 0 {
+                if let Ok(mut saved) = saved_placement_store().lock() {
+                    if saved.is_none() {
+                        *saved = Some(wp);
+                    }
+                }
+            }
+            let style = GetWindowLongW(hwnd, GWL_STYLE);
+            if SAVED_WINDOW_STYLE.load(Ordering::Relaxed) == 0 {
+                SAVED_WINDOW_STYLE.store(style, Ordering::Relaxed);
+            }
+            if (style & (WS_MAXIMIZE as i32)) == 0 {
+                let mut rc: RECT = std::mem::zeroed();
+                if GetWindowRect(hwnd, &mut rc) != 0 {
+                    if let Ok(mut saved_rc) = saved_rect_store().lock() {
+                        if saved_rc.is_none() {
+                            *saved_rc = Some(rc);
                         }
                     }
                 }
-                let style = GetWindowLongW(hwnd, GWL_STYLE);
-                if SAVED_WINDOW_STYLE.load(Ordering::Relaxed) == 0 {
-                    SAVED_WINDOW_STYLE.store(style, Ordering::Relaxed);
-                }
-                let strip = (WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MAXIMIZE) as i32;
-                let _ = SetWindowLongW(hwnd, GWL_STYLE, style & !strip);
+            }
+            let strip = (WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MAXIMIZE) as i32;
+            let _ = SetWindowLongW(hwnd, GWL_STYLE, style & !strip);
 
-                let corner = DWMWCP_DONOTROUND;
-                let _ = DwmSetWindowAttribute(
+            let corner = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner as *const i32 as *const c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+
+            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(mon, &mut mi) != 0 {
+                let r = mi.rcMonitor;
+                // +1px height keeps DWM composited borderless fullscreen so OpenGL never triggers
+                // an exclusive-fullscreen display-mode switch (eliminates black screen & brightness flash).
+                // SWP_NOCOPYBITS prevents Win32 from blitting old-size client pixels across the new bounds.
+                let _ = SetWindowPos(
                     hwnd,
-                    DWMWA_WINDOW_CORNER_PREFERENCE,
-                    &corner as *const i32 as *const c_void,
-                    std::mem::size_of::<i32>() as u32,
+                    HWND_TOP,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    (r.bottom - r.top) + 1,
+                    SWP_FRAMECHANGED | SWP_NOCOPYBITS | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
                 );
-
+            }
+            mark_taskbar_fullscreen(hwnd, true);
+        } else {
+            IS_BORDERLESS_FULLSCREEN.store(false, Ordering::SeqCst);
+            let orig_style = SAVED_WINDOW_STYLE.swap(0, Ordering::Relaxed);
+            let was_maximized = (orig_style & (WS_MAXIMIZE as i32)) != 0;
+            if orig_style != 0 {
+                let _ = SetWindowLongW(hwnd, GWL_STYLE, orig_style);
+            }
+            let corner = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner as *const i32 as *const c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+            let saved_wp = saved_placement_store().lock().ok().and_then(|mut g| g.take());
+            let saved_rc = saved_rect_store().lock().ok().and_then(|mut g| g.take());
+            let target_rect = if was_maximized {
                 let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
                 let mut mi: MONITORINFO = std::mem::zeroed();
                 mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
                 if GetMonitorInfoW(mon, &mut mi) != 0 {
-                    let r = mi.rcMonitor;
-                    // +1px height keeps DWM composited borderless fullscreen so OpenGL never triggers
-                    // an exclusive-fullscreen display-mode switch (eliminates black screen & brightness flash).
-                    let _ = SetWindowPos(
-                        hwnd,
-                        HWND_TOP,
-                        r.left,
-                        r.top,
-                        r.right - r.left,
-                        (r.bottom - r.top) + 1,
-                        SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-                    );
-                }
-                mark_taskbar_fullscreen(hwnd, true);
-            } else {
-                IS_BORDERLESS_FULLSCREEN.store(false, Ordering::SeqCst);
-                let orig_style = SAVED_WINDOW_STYLE.swap(0, Ordering::Relaxed);
-                let was_maximized = (orig_style & (WS_MAXIMIZE as i32)) != 0;
-                if orig_style != 0 {
-                    let _ = SetWindowLongW(hwnd, GWL_STYLE, orig_style);
-                }
-                let corner = DWMWCP_ROUND;
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_WINDOW_CORNER_PREFERENCE,
-                    &corner as *const i32 as *const c_void,
-                    std::mem::size_of::<i32>() as u32,
-                );
-                let saved_wp = saved_placement_store().lock().ok().and_then(|mut g| g.take());
-                let target_rect = if was_maximized {
-                    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                    let mut mi: MONITORINFO = std::mem::zeroed();
-                    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-                    if GetMonitorInfoW(mon, &mut mi) != 0 {
-                        let pad = GetSystemMetrics(SM_CXPADDEDBORDER);
-                        let fx = GetSystemMetrics(SM_CXSIZEFRAME) + pad;
-                        let fy = GetSystemMetrics(SM_CYSIZEFRAME) + pad;
-                        let mut r = mi.rcWork;
-                        r.left -= fx;
-                        r.top -= fy;
-                        r.right += fx;
-                        r.bottom += fy;
-                        Some(r)
-                    } else {
-                        saved_wp.map(|wp| wp.rcNormalPosition)
-                    }
+                    let pad = GetSystemMetrics(SM_CXPADDEDBORDER);
+                    let fx = GetSystemMetrics(SM_CXSIZEFRAME) + pad;
+                    let fy = GetSystemMetrics(SM_CYSIZEFRAME) + pad;
+                    let mut r = mi.rcWork;
+                    r.left -= fx;
+                    r.top -= fy;
+                    r.right += fx;
+                    r.bottom += fy;
+                    Some(r)
                 } else {
-                    saved_wp.map(|wp| wp.rcNormalPosition)
-                };
-                if let Some(r) = target_rect {
-                    let _ = SetWindowPos(
-                        hwnd,
-                        HWND_TOP,
-                        r.left,
-                        r.top,
-                        (r.right - r.left).max(960),
-                        (r.bottom - r.top).max(620),
-                        SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-                    );
+                    saved_rc.or_else(|| saved_wp.map(|wp| wp.rcNormalPosition))
                 }
-                // Release taskbar fullscreen AFTER window has already moved back above the taskbar.
-                mark_taskbar_fullscreen(hwnd, false);
+            } else {
+                saved_rc.or_else(|| saved_wp.map(|wp| wp.rcNormalPosition))
+            };
+            if let Some(r) = target_rect {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    r.left,
+                    r.top,
+                    (r.right - r.left).max(620),
+                    (r.bottom - r.top).max(500),
+                    SWP_FRAMECHANGED | SWP_NOCOPYBITS | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                );
             }
+            // Release taskbar fullscreen AFTER window has already moved back above the taskbar.
+            mark_taskbar_fullscreen(hwnd, false);
+        }
 
-            SendMessageW(hwnd, WM_SETREDRAW, 1, 0);
-            let enable_anim: i32 = 0;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_TRANSITIONS_FORCEDISABLED,
-                &enable_anim as *const i32 as *const c_void,
-                std::mem::size_of::<i32>() as u32,
-            );
+        let enable_anim: i32 = 0;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            &enable_anim as *const i32 as *const c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+        if let Some(ctx) = EGUI_CTX.get() {
+            ctx.request_repaint();
         }
     }
 
@@ -1192,8 +1227,8 @@ mod imp {
         }
     }
 
-    /// Prevent Windows 11 EcoQoS / background power throttling and timer coalescing
-    /// from starving audio decoding and render threads while Beats is minimized.
+    /// Prevent Windows 11 EcoQoS / background execution-speed throttling from starving
+    /// audio decoding and render threads while minimized, while keeping timer coalescing enabled.
     pub fn disable_power_throttling() {
         const PROCESS_POWER_THROTTLING_CLASS: u32 = 4;
         const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;

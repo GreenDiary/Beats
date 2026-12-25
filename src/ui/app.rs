@@ -41,6 +41,7 @@ use egui::{
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -162,7 +163,7 @@ pub struct BeatsApp {
     pub albums_cache: Vec<AlbumSummary>,
     pub artists_cache: Vec<ArtistSummary>,
     pub genres_cache: Vec<GenreSummary>,
-    pub playlists_cache: Vec<Playlist>,
+    pub playlists_cache: Arc<Vec<Playlist>>,
     sample_tracks: HashMap<i64, Track>,
     queue_cache_ids: Vec<i64>,
     queue_tracks_cache: Vec<Track>,
@@ -325,7 +326,7 @@ impl BeatsApp {
             albums_cache: Vec::new(),
             artists_cache: Vec::new(),
             genres_cache: Vec::new(),
-            playlists_cache: Vec::new(),
+            playlists_cache: Arc::new(Vec::new()),
             sample_tracks: HashMap::new(),
             queue_cache_ids: Vec::new(),
             queue_tracks_cache: Vec::new(),
@@ -489,7 +490,7 @@ impl BeatsApp {
     }
 
     pub fn refresh_caches(&mut self) {
-        self.playlists_cache = self.lib.list_playlists();
+        self.playlists_cache = Arc::new(self.lib.list_playlists());
         self.queue_cache_ids.clear();
         self.refresh_page_data();
     }
@@ -1056,7 +1057,7 @@ impl BeatsApp {
                     } else {
                         toggle_maximize_window();
                     }
-                } else if bg_drag.dragged_by(egui::PointerButton::Primary) {
+                } else if !self.window_fullscreen && bg_drag.dragged_by(egui::PointerButton::Primary) {
                     // Require >= 5 px pointer travel before starting OS window drag so slight
                     // mouse jitter during a double-click never collides with toggle_maximize_window.
                     let moved_enough = ctx.input(|i| {
@@ -1502,7 +1503,7 @@ impl BeatsApp {
                                         if let Ok(pid) = self.lib.create_playlist(&n, None, None, None) {
                                             self.new_playlist_name.clear();
                                             self.new_playlist_open = false;
-                                            self.playlists_cache = self.lib.list_playlists();
+                                            self.playlists_cache = Arc::new(self.lib.list_playlists());
                                             next_page = Some(Page::Playlist(pid));
                                         }
                                     }
@@ -1513,9 +1514,9 @@ impl BeatsApp {
                             ui.add_space(8.0);
                         }
 
-                        let pls = self.playlists_cache.clone();
+                        let pls = Arc::clone(&self.playlists_cache);
                         let mut del_pl_id: Option<i64> = None;
-                        for pl in pls {
+                        for pl in pls.iter() {
                             let lbl = format!("{} ({})", pl.name, pl.count);
                             if compact {
                                 if let Some(p) = nav_item(ui, &lbl, Page::Playlist(pl.id), None) {
@@ -1998,7 +1999,7 @@ impl BeatsApp {
                     let mut any_q_menu_open = false;
                     let mut any_q_secondary = false;
                     let mut drag_candidate: Option<(usize, Pos2)> = None;
-                    let playlists = self.playlists_cache.clone();
+                    let playlists = Arc::clone(&self.playlists_cache);
 
                     if self.queue_selected_idx.is_some_and(|si| si >= tracks.len()) {
                         self.queue_selected_idx = None;
@@ -2607,7 +2608,7 @@ impl BeatsApp {
         let cur_id = self.player.current.as_ref().map(|t| t.id);
         let mut play_idx: Option<usize> = None;
         let mut menu_action: Option<(usize, TrackMenuAction)> = None;
-        let playlists = self.playlists_cache.clone();
+        let playlists = Arc::clone(&self.playlists_cache);
 
         let mut remove_from_pl: Option<(i64, i64)> = None;
         let mut any_menu_open = false;
@@ -2764,7 +2765,7 @@ impl BeatsApp {
                 if self.selected_track == Some(tid) {
                     self.selected_track = None;
                 }
-                self.playlists_cache = self.lib.list_playlists();
+                self.playlists_cache = Arc::new(self.lib.list_playlists());
                 self.refresh_page_data();
                 self.toast("Removed from playlist");
             }
@@ -2819,7 +2820,7 @@ impl BeatsApp {
             }
             TrackMenuAction::AddToPlaylist(pid, tid) => {
                 let (added, _) = self.lib.add_to_playlist(pid, &[tid]);
-                self.playlists_cache = self.lib.list_playlists();
+                self.playlists_cache = Arc::new(self.lib.list_playlists());
                 if added > 0 {
                     self.toast("Added to playlist");
                 } else {
@@ -2831,7 +2832,7 @@ impl BeatsApp {
                     if self.selected_track == Some(tid) {
                         self.selected_track = None;
                     }
-                    self.playlists_cache = self.lib.list_playlists();
+                    self.playlists_cache = Arc::new(self.lib.list_playlists());
                     self.refresh_page_data();
                     self.toast("Removed from playlist");
                 }
