@@ -274,7 +274,7 @@ impl BeatsApp {
             .egui_ctx
             .load_texture("beats_logo", logo_img, TextureOptions::LINEAR);
 
-        const SIDEBAR_ICONS_PNG: &[u8] = include_bytes!("../../assets/sidebar_icons.png");
+        const SIDEBAR_ICONS_PNG: &[u8] = include_bytes!("../../../assets/sidebar_icons.png");
         let sidebar_icons_tex = image::load_from_memory(SIDEBAR_ICONS_PNG).ok().map(|im| {
             let rgba = im.to_rgba8();
             let (w, h) = rgba.dimensions();
@@ -282,7 +282,7 @@ impl BeatsApp {
             cc.egui_ctx
                 .load_texture("beats_sidebar_icons", cimg, TextureOptions::LINEAR)
         });
-        const ACTION_ICONS_PNG: &[u8] = include_bytes!("../../assets/action_icons.png");
+        const ACTION_ICONS_PNG: &[u8] = include_bytes!("../../../assets/action_icons.png");
         let action_icons_tex = image::load_from_memory(ACTION_ICONS_PNG).ok().map(|im| {
             let rgba = im.to_rgba8();
             let (w, h) = rgba.dimensions();

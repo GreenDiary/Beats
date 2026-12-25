@@ -440,7 +440,7 @@ impl BeatsApp {
     }
 
     pub(super) fn show_about(&mut self, ui: &mut Ui) {
-        const LICENSE_TEXT: &str = include_str!("../../LICENSE");
+        const LICENSE_TEXT: &str = include_str!("../../../LICENSE");
         let upd_status = crate::platform::updater::current_status();
         ScrollArea::vertical().id_salt("about_scroll").auto_shrink([false, false]).show(ui, |ui| {
             ui.vertical_centered(|ui| {
