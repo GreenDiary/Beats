@@ -1052,6 +1052,11 @@ mod imp {
         }
     }
 
+    /// Returns whether the native Win32 borderless fullscreen transition has been applied.
+    pub fn is_borderless_fullscreen() -> bool {
+        IS_BORDERLESS_FULLSCREEN.load(Ordering::SeqCst)
+    }
+
     /// Zero-jitter, zero-flash borderless edge-to-edge fullscreen stretching over the entire monitor.
     /// Dispatches asynchronously via `PostMessageW(WM_APP_SET_FULLSCREEN)` so the active
     /// `eframe::App::update()` finishes swapping its current-size OpenGL frame cleanly before
@@ -1532,7 +1537,14 @@ mod imp {
     pub fn apply_dark_rounded_frame() -> bool {
         true
     }
-    pub fn set_borderless_fullscreen(_enable: bool) {}
+    static NON_WIN_FULLSCREEN: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    pub fn set_borderless_fullscreen(enable: bool) {
+        NON_WIN_FULLSCREEN.store(enable, std::sync::atomic::Ordering::SeqCst);
+    }
+    pub fn is_borderless_fullscreen() -> bool {
+        NON_WIN_FULLSCREEN.load(std::sync::atomic::Ordering::SeqCst)
+    }
     pub fn restore_and_focus_window() {}
     pub fn trim_working_set() {}
     pub fn disable_power_throttling() {}
@@ -1568,9 +1580,9 @@ mod imp {
 
 pub use imp::{
     apply_dark_rounded_frame, disable_power_throttling, elevate_audio_thread_priority,
-    is_window_maximized, is_window_occluded, max_button_visual_state, minimize_window,
-    restore_and_focus_window, set_app_id, set_borderless_fullscreen, set_max_button_rect,
-    toggle_maximize_window, trim_working_set, PlatformBridge,
+    is_borderless_fullscreen, is_window_maximized, is_window_occluded, max_button_visual_state,
+    minimize_window, restore_and_focus_window, set_app_id, set_borderless_fullscreen,
+    set_max_button_rect, toggle_maximize_window, trim_working_set, PlatformBridge,
 };
 
 /// Returns the current local clock hour (0..=23) for time-of-day greetings.

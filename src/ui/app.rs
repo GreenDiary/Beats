@@ -12,7 +12,7 @@ use crate::library::streaming::{
     is_supported_link, js_runtime_path, search_youtube, ytdlp_path, ImportedCollection, StreamItem,
     DENO_OFFICIAL_URL, FFMPEG_OFFICIAL_URL, YTDLP_OFFICIAL_URL,
 };
-use crate::platform::windows::{apply_dark_rounded_frame, is_window_maximized, is_window_occluded, local_hour, max_button_visual_state, minimize_window, restore_and_focus_window, set_borderless_fullscreen, set_max_button_rect, toggle_maximize_window, trim_working_set, PlatformBridge, PlatformEvent};
+use crate::platform::windows::{apply_dark_rounded_frame, is_borderless_fullscreen, is_window_maximized, is_window_occluded, local_hour, max_button_visual_state, minimize_window, restore_and_focus_window, set_borderless_fullscreen, set_max_button_rect, toggle_maximize_window, trim_working_set, PlatformBridge, PlatformEvent};
 use crate::player::{Player, SleepMode};
 use crate::ui::art::{cleanup_smtc_covers, export_smtc_cover, ArtCache};
 use crate::ui::lyrics_search::LyricsSearchState;
@@ -153,6 +153,8 @@ pub struct BeatsApp {
     pub show_queue: bool,
     pub fullscreen_np: bool,
     pub window_fullscreen: bool,
+    pending_fs: Option<(bool, bool)>,
+    lyrics_no_anim_frames: u8,
     pub show_remaining: bool,
     pub active_quick_mix: Option<String>,
     queue_btn_flash: Option<(&'static str, Instant)>,
@@ -318,6 +320,8 @@ impl BeatsApp {
             show_queue: false,
             fullscreen_np: false,
             window_fullscreen: false,
+            pending_fs: None,
+            lyrics_no_anim_frames: 0,
             show_remaining: false,
             active_quick_mix: None,
             queue_btn_flash: None,
@@ -445,6 +449,12 @@ impl BeatsApp {
                 self.toast("Tag Editor has unsaved edits — confirm in the Tag Editor window")
             }
         }
+    }
+
+    fn request_fullscreen(&mut self, ctx: &Context, window: bool, np: bool) {
+        self.pending_fs = Some((window, np));
+        set_borderless_fullscreen(window);
+        ctx.request_repaint();
     }
 
     pub fn navigate(&mut self, target: Page) {
@@ -994,13 +1004,8 @@ impl BeatsApp {
                     }
                 }
                 "f11" => {
-                    self.fullscreen_np = !self.fullscreen_np;
-                    self.window_fullscreen = self.fullscreen_np;
-                    set_borderless_fullscreen(self.window_fullscreen);
-                    ctx.request_repaint();
-                    if self.fullscreen_np {
-                        self.navigate(Page::NowPlaying);
-                    }
+                    let t = !self.fullscreen_np;
+                    self.request_fullscreen(ctx, t, t);
                 }
                 "esc" => {
                     if self.tag_editor.open {
@@ -1012,10 +1017,7 @@ impl BeatsApp {
                         self.queue_drag_origin = None;
                         self.queue_drag_active = false;
                     } else if self.window_fullscreen || self.fullscreen_np {
-                        self.window_fullscreen = false;
-                        self.fullscreen_np = false;
-                        set_borderless_fullscreen(false);
-                        ctx.request_repaint();
+                        self.request_fullscreen(ctx, false, false);
                     } else if self.selected_track.is_some() {
                         self.selected_track = None;
                     }
@@ -1050,10 +1052,7 @@ impl BeatsApp {
                 );
                 if bg_drag.double_clicked() {
                     if self.window_fullscreen {
-                        self.window_fullscreen = false;
-                        self.fullscreen_np = false;
-                        set_borderless_fullscreen(false);
-                        ctx.request_repaint();
+                        self.request_fullscreen(ctx, false, false);
                     } else {
                         toggle_maximize_window();
                     }
@@ -1281,10 +1280,7 @@ impl BeatsApp {
                             .clicked()
                         {
                             if self.window_fullscreen {
-                                self.window_fullscreen = false;
-                                self.fullscreen_np = false;
-                                set_borderless_fullscreen(false);
-                                ctx.request_repaint();
+                                self.request_fullscreen(ctx, false, false);
                             } else {
                                 toggle_maximize_window();
                             }
@@ -1771,12 +1767,8 @@ impl BeatsApp {
                                 })
                                 .clicked()
                             {
-                                self.window_fullscreen = !self.window_fullscreen;
-                                if !self.window_fullscreen {
-                                    self.fullscreen_np = false;
-                                }
-                                set_borderless_fullscreen(self.window_fullscreen);
-                                ctx.request_repaint();
+                                let w = !self.window_fullscreen;
+                                self.request_fullscreen(ctx, w, w && self.fullscreen_np);
                             }
                             if show_vol_slider {
                                 let mut vol = if self.settings.muted { 0.0 } else { self.settings.volume };
@@ -3229,6 +3221,7 @@ impl BeatsApp {
                                 self.settings.lyrics_offset,
                                 self.settings.lyrics_size,
                                 self.settings.lyrics_align == "center",
+                                self.lyrics_no_anim_frames == 0,
                                 &mut self.shaped_text,
                             );
                         });
@@ -3274,6 +3267,7 @@ impl BeatsApp {
                                         self.settings.lyrics_offset,
                                         self.settings.lyrics_size,
                                         self.settings.lyrics_align == "center",
+                                        self.lyrics_no_anim_frames == 0,
                                         &mut self.shaped_text,
                                     );
                                 });
@@ -4098,6 +4092,17 @@ impl eframe::App for BeatsApp {
         }
 
         self.poll_background(ctx);
+        if let Some((window, np)) = self.pending_fs {
+            if is_borderless_fullscreen() == window {
+                self.pending_fs = None;
+                if np && !self.fullscreen_np {
+                    self.navigate(Page::NowPlaying);
+                }
+                self.window_fullscreen = window;
+                self.fullscreen_np = np;
+                self.lyrics_no_anim_frames = 2;
+            }
+        }
         self.handle_shortcuts(ctx);
 
         while let Ok((tid, url)) = self.smtc_cover_rx.try_recv() {
@@ -4804,6 +4809,9 @@ impl eframe::App for BeatsApp {
                         }
                     });
                 });
+        }
+        if self.lyrics_no_anim_frames > 0 {
+            self.lyrics_no_anim_frames -= 1;
         }
     }
 

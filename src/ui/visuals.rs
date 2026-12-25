@@ -190,6 +190,7 @@ pub fn show_lyrics_view(
     offset_sec: f32,
     font_size: f32,
     align_center: bool,
+    animated: bool,
     shaper: &mut ShapedTextCache,
 ) -> Option<f64> {
     let mut seek_to = None;
@@ -221,6 +222,7 @@ pub fn show_lyrics_view(
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
+        .animated(animated)
         .show(ui, |ui| {
             if lyrics.is_synced() {
                 for (i, line) in lyrics.synced.iter().enumerate() {

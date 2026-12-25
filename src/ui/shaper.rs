@@ -37,15 +37,13 @@ pub fn needs_complex_shaping(text: &str) -> bool {
 struct ShapedEntry {
     tex: TextureHandle,
     size_pts: Vec2,
-    last_used: u64,
+    last_frame: u64,
 }
 
 #[derive(Default)]
 pub struct ShapedTextCache {
     #[cfg(windows)]
     entries: HashMap<u64, ShapedEntry>,
-    #[cfg(windows)]
-    tick: u64,
 }
 
 impl ShapedTextCache {
@@ -90,22 +88,15 @@ impl ShapedTextCache {
                 align_center.hash(&mut h);
                 let key = h.finish();
 
-                self.tick = self.tick.wrapping_add(1);
-                let now_tick = self.tick;
+                let frame = ui.ctx().cumulative_pass_nr();
 
                 if !self.entries.contains_key(&key) {
                     if let Some((img, w_px, h_px)) =
                         win_shaper::rasterize_shaped_line(text, max_w_px, font_px, bold, align_center)
                     {
                         if self.entries.len() >= MAX_CACHE_ENTRIES {
-                            if let Some(oldest_k) = self
-                                .entries
-                                .iter()
-                                .min_by_key(|(_, v)| v.last_used)
-                                .map(|(&k, _)| k)
-                            {
-                                self.entries.remove(&oldest_k);
-                            }
+                            self.entries
+                                .retain(|_, e| e.last_frame.saturating_add(1) >= frame);
                         }
                         let tex = ui.ctx().load_texture(
                             format!("shaped_lyr_{key:016x}"),
@@ -118,14 +109,14 @@ impl ShapedTextCache {
                             ShapedEntry {
                                 tex,
                                 size_pts,
-                                last_used: now_tick,
+                                last_frame: frame,
                             },
                         );
                     }
                 }
 
                 if let Some(entry) = self.entries.get_mut(&key) {
-                    entry.last_used = now_tick;
+                    entry.last_frame = frame;
                     let sense = if clickable { Sense::click() } else { Sense::hover() };
                     let img_widget = egui::Image::new(&entry.tex)
                         .fit_to_exact_size(entry.size_pts)
