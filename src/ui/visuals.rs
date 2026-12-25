@@ -250,6 +250,42 @@ pub fn show_lyrics_view(
                     ui.add_space(4.0);
                 }
             }
+            if lyrics.source.eq_ignore_ascii_case("unison") || lyrics.source_url.is_some() {
+                ui.add_space(16.0);
+                ui.horizontal_wrapped(|ui| {
+                    let song_url = lyrics
+                        .source_url
+                        .as_deref()
+                        .unwrap_or("https://unison.betterlyrics.org");
+                    ui.hyperlink_to(
+                        egui::RichText::new("Lyrics from Unison")
+                            .small()
+                            .color(TEXT_MUTED),
+                        song_url,
+                    );
+                    if let Some(ref name) = lyrics.submitter_name {
+                        ui.label(
+                            egui::RichText::new("· submitted by")
+                                .small()
+                                .color(TEXT_MUTED),
+                        );
+                        if let Some(ref curator_url) = lyrics.submitter_url {
+                            ui.hyperlink_to(
+                                egui::RichText::new(name)
+                                    .small()
+                                    .color(TEXT_SECONDARY),
+                                curator_url,
+                            );
+                        } else {
+                            ui.label(
+                                egui::RichText::new(name)
+                                    .small()
+                                    .color(TEXT_SECONDARY),
+                            );
+                        }
+                    }
+                });
+            }
         });
     seek_to
 }

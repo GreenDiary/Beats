@@ -1,9 +1,13 @@
-//! Online LRCLIB lyrics search & preview in-window AMOLED modal with one-click Add Lyrics.
+//! Online multi-provider lyrics search & preview in-window AMOLED modal with one-click Add Lyrics.
 //!
-//! Rendered as an in-window overlay instead of a secondary OS `winit` viewport so opening or
-//! closing it in borderless fullscreen never triggers a Windows DWM titlebar or taskbar flash.
+//! Searches ranked providers (1. LRCLIB -> 2. Unison -> 3. NetEase Cloud Music) and renders
+//! all regional scripts (Urdu, Arabic, Hindi, Bengali, Tamil, Telugu, CJK, etc.) via Windows'
+//! native `ShapedTextCache` so preview lines never appear as missing-glyph tofu boxes.
 use crate::library::db::Track;
-use crate::library::lyrics::{lrclib_search, save_lyrics, LrcLibHit};
+use crate::library::lyrics::{
+    extract_youtube_video_id, save_lyrics, search_online_lyrics, LyricsHit,
+};
+use crate::ui::shaper::{needs_complex_shaping, ShapedTextCache};
 use crate::ui::style::{
     card_frame, close_button, is_offline_error, paint_offline_icon, pill_button, ACCENT_RED,
     ACCENT_WHITE, BG_BLACK, BORDER_HAIRLINE, OFFLINE_MSG, SURFACE_CARD, TEXT_MUTED, TEXT_PRIMARY,
@@ -17,12 +21,13 @@ pub struct LyricsSearchState {
     pub open: bool,
     pub track: Option<Track>,
     pub query: String,
-    pub results: Vec<LrcLibHit>,
+    pub results: Vec<LyricsHit>,
     pub selected: Option<usize>,
     pub searching: bool,
     pub status: String,
-    tx: Sender<Result<Vec<LrcLibHit>, String>>,
-    rx: Receiver<Result<Vec<LrcLibHit>, String>>,
+    search_id: u64,
+    tx: Sender<(u64, Result<Vec<LyricsHit>, String>)>,
+    rx: Receiver<(u64, Result<Vec<LyricsHit>, String>)>,
 }
 
 impl LyricsSearchState {
@@ -36,6 +41,7 @@ impl LyricsSearchState {
             selected: None,
             searching: false,
             status: String::new(),
+            search_id: 0,
             tx,
             rx,
         }
@@ -55,24 +61,40 @@ impl LyricsSearchState {
         if self.query.trim().is_empty() {
             return;
         }
+        self.search_id = self.search_id.wrapping_add(1);
+        let req_id = self.search_id;
         self.searching = true;
-        self.status = "Searching LRCLIB…".into();
+        self.status = "Searching LRCLIB, Unison & NetEase…".into();
         let q = self.query.clone();
+        let vid = self
+            .track
+            .as_ref()
+            .and_then(|t| t.url.as_deref())
+            .and_then(extract_youtube_video_id);
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let _ = tx.send(lrclib_search(&q, "", ""));
+            let _ = tx.send((req_id, search_online_lyrics(&q, vid.as_deref())));
         });
     }
 
-    /// Returns `Some(saved_text)` if the user attached lyrics to the track.
-    pub fn show(&mut self, ctx: &Context, save_mode: &str) -> Option<String> {
+    /// Returns `Some((saved_text, provider_name))` if the user attached lyrics to the track.
+    pub fn show(
+        &mut self,
+        ctx: &Context,
+        save_mode: &str,
+        shaper: &mut ShapedTextCache,
+    ) -> Option<(String, String)> {
         if !self.open {
             return None;
         }
         let mut applied = None;
 
-        while let Ok(res) = self.rx.try_recv() {
+        while let Ok((req_id, res)) = self.rx.try_recv() {
+            if req_id != self.search_id {
+                continue;
+            }
             self.searching = false;
+            shaper.clear();
             match res {
                 Ok(list) => {
                     self.status = format!("{} match(es)", list.len());
@@ -107,6 +129,7 @@ impl LyricsSearchState {
                 );
                 if resp.clicked() {
                     self.open = false;
+                    shaper.clear();
                 }
             });
 
@@ -115,16 +138,16 @@ impl LyricsSearchState {
         }
 
         let modal_w = (screen.width() - 48.0)
-            .clamp(340.0, 700.0)
+            .clamp(340.0, 740.0)
             .min((screen.width() - 20.0).max(320.0));
         let modal_h = (screen.height() - 64.0)
-            .clamp(300.0, 540.0)
-            .min((screen.height() - 20.0).max(280.0));
-        let mut close_now = false;
+            .clamp(300.0, 560.0)
+            .min((screen.height() - 20.0).max(260.0));
 
-        egui::Window::new("Search Lyrics — LRCLIB")
+        let mut close_now = false;
+        egui::Window::new("Search Lyrics")
             .id(egui::Id::new("beats_lyrics_search_modal"))
-            .order(Order::Tooltip)
+            .order(Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
@@ -208,15 +231,12 @@ impl LyricsSearchState {
                                 .show(&mut cols[0], |ui| {
                                     for (i, hit) in self.results.iter().enumerate() {
                                         let is_sel = self.selected == Some(i);
-                                        let has_sync = hit
-                                            .synced_lyrics
-                                            .as_deref()
-                                            .map(|s| !s.trim().is_empty())
-                                            .unwrap_or(false);
-                                        let badge = if has_sync { "SYNCED" } else { "PLAIN" };
-                                        let title = hit.track_name.as_deref().unwrap_or("Unknown");
-                                        let artist = hit.artist_name.as_deref().unwrap_or("");
-                                        let label = format!("{title}\n{artist}  ·  {badge}");
+                                        let badge = if hit.is_synced() { "SYNCED" } else { "PLAIN" };
+                                        let prov = hit.provider.to_uppercase();
+                                        let label = format!(
+                                            "{}\n{}  ·  {}  ·  {}",
+                                            hit.track_name, hit.artist_name, prov, badge
+                                        );
                                         let fill = if is_sel { ACCENT_WHITE } else { SURFACE_CARD };
                                         let fg = if is_sel { BG_BLACK } else { TEXT_PRIMARY };
                                         let btn = egui::Button::new(egui::RichText::new(label).color(fg))
@@ -228,6 +248,9 @@ impl LyricsSearchState {
                                             .rounding(Rounding::same(10.0))
                                             .min_size(egui::vec2(ui.available_width(), 0.0));
                                         if ui.add(btn).clicked() {
+                                            if self.selected != Some(i) {
+                                                shaper.clear();
+                                            }
                                             self.selected = Some(i);
                                         }
                                         ui.add_space(4.0);
@@ -238,32 +261,88 @@ impl LyricsSearchState {
                                 ui.set_min_height((body_h - 24.0).max(160.0));
                                 if let Some(idx) = self.selected {
                                     if let Some(hit) = self.results.get(idx) {
-                                        let preview = hit
-                                            .synced_lyrics
-                                            .as_deref()
-                                            .filter(|s| !s.trim().is_empty())
-                                            .or(hit.plain_lyrics.as_deref())
-                                            .unwrap_or("(empty)");
-                                        let prev_h = (body_h - 76.0).max(120.0);
+                                        let preview = hit.preview_text();
+                                        let has_credit = hit.provider == "Unison";
+                                        let credit_reserve = if has_credit { 24.0 } else { 0.0 };
+                                        let prev_h = (body_h - 76.0 - credit_reserve).max(110.0);
+
                                         egui::ScrollArea::vertical()
                                             .id_salt("lyr_prev")
                                             .max_height(prev_h)
                                             .auto_shrink([false, false])
                                             .show(ui, |ui| {
-                                                ui.label(
-                                                    egui::RichText::new(preview)
-                                                        .monospace()
-                                                        .small()
-                                                        .color(TEXT_SECONDARY),
-                                                );
+                                                for line in preview.lines() {
+                                                    if line.trim().is_empty() {
+                                                        ui.add_space(4.0);
+                                                        continue;
+                                                    }
+                                                    if needs_complex_shaping(line) {
+                                                        shaper.draw_line(
+                                                            ui,
+                                                            line,
+                                                            12.5,
+                                                            false,
+                                                            TEXT_SECONDARY,
+                                                            false,
+                                                            false,
+                                                        );
+                                                    } else {
+                                                        ui.label(
+                                                            egui::RichText::new(line)
+                                                                .monospace()
+                                                                .small()
+                                                                .color(TEXT_SECONDARY),
+                                                        );
+                                                    }
+                                                }
                                             });
+
+                                        if has_credit {
+                                            ui.add_space(4.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                let song_url = hit
+                                                    .source_url
+                                                    .as_deref()
+                                                    .unwrap_or("https://unison.betterlyrics.org");
+                                                ui.hyperlink_to(
+                                                    egui::RichText::new("Lyrics from Unison")
+                                                        .small()
+                                                        .color(TEXT_MUTED),
+                                                    song_url,
+                                                );
+                                                if let Some(ref sub) = hit.submitter_name {
+                                                    ui.label(
+                                                        egui::RichText::new("· by")
+                                                            .small()
+                                                            .color(TEXT_MUTED),
+                                                    );
+                                                    if let Some(ref cur) = hit.submitter_url {
+                                                        ui.hyperlink_to(
+                                                            egui::RichText::new(sub)
+                                                                .small()
+                                                                .color(TEXT_SECONDARY),
+                                                            cur,
+                                                        );
+                                                    } else {
+                                                        ui.label(
+                                                            egui::RichText::new(sub)
+                                                                .small()
+                                                                .color(TEXT_SECONDARY),
+                                                        );
+                                                    }
+                                                }
+                                            });
+                                        }
+
                                         ui.add_space(8.0);
                                         if pill_button(ui, "Add Lyrics to Track", true).clicked() {
-                                            if let Some(ref tr) = self.track {
-                                                match save_lyrics(tr, preview, save_mode) {
+                                            if let (Some(ref tr), Some(to_save)) =
+                                                (&self.track, hit.text_for_save())
+                                            {
+                                                match save_lyrics(tr, &to_save, save_mode) {
                                                     Ok(where_saved) => {
                                                         self.status = format!("Saved to {where_saved}");
-                                                        applied = Some(preview.to_string());
+                                                        applied = Some((to_save, hit.provider.clone()));
                                                         close_now = true;
                                                     }
                                                     Err(e) => {
@@ -287,6 +366,7 @@ impl LyricsSearchState {
 
         if close_now {
             self.open = false;
+            shaper.clear();
         }
         applied
     }

@@ -1117,8 +1117,13 @@ mod imp {
                     }
                 }
             }
-            let strip = (WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MAXIMIZE) as i32;
-            let _ = SetWindowLongW(hwnd, GWL_STYLE, style & !strip);
+            // Minimal style mutation: WM_NCCALCSIZE already provides a full borderless client area,
+            // so avoid stripping WS_CAPTION/WS_THICKFRAME/WS_MAXIMIZEBOX (which forces frame churn).
+            // Only clear WS_MAXIMIZE when transitioning from a maximized window.
+            let was_max = (style & (WS_MAXIMIZE as i32)) != 0;
+            if was_max {
+                let _ = SetWindowLongW(hwnd, GWL_STYLE, style & !(WS_MAXIMIZE as i32));
+            }
 
             let corner = DWMWCP_DONOTROUND;
             let _ = DwmSetWindowAttribute(
@@ -1136,6 +1141,10 @@ mod imp {
                 // +1px height keeps DWM composited borderless fullscreen so OpenGL never triggers
                 // an exclusive-fullscreen display-mode switch (eliminates black screen & brightness flash).
                 // SWP_NOCOPYBITS prevents Win32 from blitting old-size client pixels across the new bounds.
+                let mut flags = SWP_NOCOPYBITS | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+                if was_max {
+                    flags |= SWP_FRAMECHANGED;
+                }
                 let _ = SetWindowPos(
                     hwnd,
                     HWND_TOP,
@@ -1143,7 +1152,7 @@ mod imp {
                     r.top,
                     r.right - r.left,
                     (r.bottom - r.top) + 1,
-                    SWP_FRAMECHANGED | SWP_NOCOPYBITS | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    flags,
                 );
             }
             mark_taskbar_fullscreen(hwnd, true);
@@ -1151,7 +1160,7 @@ mod imp {
             IS_BORDERLESS_FULLSCREEN.store(false, Ordering::SeqCst);
             let orig_style = SAVED_WINDOW_STYLE.swap(0, Ordering::Relaxed);
             let was_maximized = (orig_style & (WS_MAXIMIZE as i32)) != 0;
-            if orig_style != 0 {
+            if was_maximized && orig_style != 0 {
                 let _ = SetWindowLongW(hwnd, GWL_STYLE, orig_style);
             }
             let corner = DWMWCP_ROUND;
@@ -1184,6 +1193,10 @@ mod imp {
                 saved_rc.or_else(|| saved_wp.map(|wp| wp.rcNormalPosition))
             };
             if let Some(r) = target_rect {
+                let mut flags = SWP_NOCOPYBITS | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+                if was_maximized {
+                    flags |= SWP_FRAMECHANGED;
+                }
                 let _ = SetWindowPos(
                     hwnd,
                     HWND_TOP,
@@ -1191,7 +1204,7 @@ mod imp {
                     r.top,
                     (r.right - r.left).max(620),
                     (r.bottom - r.top).max(500),
-                    SWP_FRAMECHANGED | SWP_NOCOPYBITS | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    flags,
                 );
             }
             // Release taskbar fullscreen AFTER window has already moved back above the taskbar.

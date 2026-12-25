@@ -440,6 +440,7 @@ impl BeatsApp {
         match self.tag_editor.open_for(tracks, ctx) {
             OpenOutcome::Opened => {
                 self.lyrics_search.open = false;
+                self.shaped_text.clear();
             }
             OpenOutcome::Empty => self.toast("No local tracks to edit tags"),
             OpenOutcome::Busy => {
@@ -1012,6 +1013,7 @@ impl BeatsApp {
                         self.tag_editor.request_close();
                     } else if self.lyrics_search.open {
                         self.lyrics_search.open = false;
+                        self.shaped_text.clear();
                     } else if self.queue_drag_from.is_some() {
                         self.queue_drag_from = None;
                         self.queue_drag_origin = None;
@@ -4693,9 +4695,12 @@ impl eframe::App for BeatsApp {
                 });
             });
 
-        if let Some(saved_lyr) = self.lyrics_search.show(ctx, &self.settings.lyrics_batch_mode) {
-            self.current_lyrics = Lyrics::from_text(&saved_lyr, "LRCLIB");
-            self.toast("Lyrics saved to track");
+        if let Some((saved_lyr, provider)) =
+            self.lyrics_search
+                .show(ctx, &self.settings.lyrics_batch_mode, &mut self.shaped_text)
+        {
+            self.current_lyrics = Lyrics::from_text(&saved_lyr, &provider);
+            self.toast(&format!("Lyrics saved ({provider})"));
         }
         self.tag_editor.show(ctx, &self.lib, &self.settings.folder_art_names);
 

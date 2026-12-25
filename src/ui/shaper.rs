@@ -21,14 +21,18 @@ pub fn needs_complex_shaping(text: &str) -> bool {
         let cp = c as u32;
         matches!(
             cp,
-            0x0590..=0x109F   // Hebrew, Arabic, Syriac, Thaana, Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam, Sinhala, Thai, Lao, Tibetan, Myanmar
+            0x0590..=0x109F   // Hebrew, Arabic/Urdu, Syriac, Thaana, Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam, Sinhala, Thai, Lao, Tibetan, Myanmar
             | 0x1780..=0x17FF // Khmer
             | 0x1900..=0x197F // Limbu, Tai Le
             | 0x1B00..=0x1B7F // Balinese
             | 0x200C..=0x200D // ZWNJ / ZWJ
+            | 0x3040..=0x30FF // Hiragana, Katakana (Japanese)
+            | 0x3400..=0x4DBF // CJK Unified Ideographs Extension A
+            | 0x4E00..=0x9FFF // CJK Unified Ideographs (Chinese/Japanese)
             | 0xA800..=0xABFF // Syloti Nagri, Devanagari Extended, Saurashtra, Meetei Mayek, etc.
-            | 0xFB50..=0xFDFF // Arabic Presentation Forms-A
-            | 0xFE70..=0xFEFF // Arabic Presentation Forms-B
+            | 0xAC00..=0xD7AF // Hangul Syllables (Korean)
+            | 0xFB50..=0xFDFF // Arabic/Urdu Presentation Forms-A
+            | 0xFE70..=0xFEFF // Arabic/Urdu Presentation Forms-B
         )
     })
 }

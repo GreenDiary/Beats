@@ -1,4 +1,4 @@
-//! Beats v1.5.20 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
+//! Beats v1.6.0 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
 //! zero lines/borders, ambient cross-fade header glow, and vibrant #1ED760 green + #FFFFFF accents).
 use egui::{
     epaint::{Mesh, Vertex, WHITE_UV},
@@ -86,7 +86,38 @@ pub fn install_system_fallback_fonts(ctx: &Context) {
         }
     }
 
+    // Lightweight Arabic/Urdu/Hebrew system fallback (single file, <1 MB) for UI titles & buttons
+    for &(name, path) in &[
+        ("win_tahoma", r"C:\Windows\Fonts\tahoma.ttf"),
+        ("win_segoeui", r"C:\Windows\Fonts\segoeui.ttf"),
+        ("win_arial", r"C:\Windows\Fonts\arial.ttf"),
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert(name.to_owned(), egui::FontData::from_owned(bytes));
+            if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                fam.push(name.to_owned());
+            }
+            added = true;
+            break;
+        }
+    }
+
+    // Share loaded fallback font names with Monospace at zero extra RAM cost
     if added {
+        let fallback_names: Vec<String> = fonts
+            .families
+            .get(&egui::FontFamily::Proportional)
+            .map(|f| f.iter().filter(|n| n.starts_with("win_")).cloned().collect())
+            .unwrap_or_default();
+        if let Some(mono) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+            for n in fallback_names {
+                if !mono.contains(&n) {
+                    mono.push(n);
+                }
+            }
+        }
         ctx.set_fonts(fonts);
     }
 }
