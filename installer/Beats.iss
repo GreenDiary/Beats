@@ -1,7 +1,7 @@
 ; Beats Windows 11 Setup Script (Inno Setup 6)
 #define MyAppName "Beats"
 #ifndef MyAppVersion
-  #define MyAppVersion "2.0.0"
+  #define MyAppVersion "2.0.1"
 #endif
 #define MyAppPublisher "GreenDiary"
 #define MyAppURL "https://github.com/GreenDiary/Beats"

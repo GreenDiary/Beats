@@ -269,8 +269,6 @@ pub struct LrcLibHit {
     pub track_name: Option<String>,
     #[serde(rename = "artistName")]
     pub artist_name: Option<String>,
-    #[serde(rename = "albumName")]
-    pub album_name: Option<String>,
     pub duration: Option<f64>,
     #[serde(rename = "syncedLyrics")]
     pub synced_lyrics: Option<String>,
@@ -284,8 +282,6 @@ pub struct LyricsHit {
     pub provider: String,
     pub track_name: String,
     pub artist_name: String,
-    pub album_name: Option<String>,
-    pub duration: Option<f64>,
     pub synced_lyrics: Option<String>,
     pub plain_lyrics: Option<String>,
     pub source_url: Option<String>,
@@ -424,8 +420,6 @@ fn lrclib_hit_to_unified(h: LrcLibHit) -> Option<LyricsHit> {
         provider: "LRCLIB".to_string(),
         track_name: h.track_name.unwrap_or_else(|| "Unknown".to_string()),
         artist_name: h.artist_name.unwrap_or_default(),
-        album_name: h.album_name,
-        duration: h.duration,
         synced_lyrics: synced,
         plain_lyrics: plain,
         source_url: None,
@@ -484,11 +478,6 @@ fn parse_unison_item(item: &Value) -> Option<LyricsHit> {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
-        album_name: item
-            .get("album")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string()),
-        duration: item.get("duration").and_then(|v| v.as_f64()),
         synced_lyrics: if has_sync { Some(normalized.clone()) } else { None },
         plain_lyrics: if has_sync { None } else { Some(normalized) },
         source_url,
@@ -767,16 +756,14 @@ fn is_likely_offline_err(err: &str) -> bool {
 }
 
 /// Fast true-cascading online search for the Search Lyrics modal:
-/// 0 = LRCLIB -> 1 = Unison.
+/// 0 = LRCLIB -> 1 = Unison (automatic fallback only when LRCLIB returns 0 matches).
 /// Stops immediately on the first provider that returns matches (milliseconds on LRCLIB hit)
-/// and streams live stage status updates via `on_status`. Pass `start_stage > 0` to jump
-/// directly to the next provider on user demand.
+/// and streams live stage status updates via `on_status`.
 pub fn search_online_lyrics_cascading<F: FnMut(&str)>(
     query: &str,
     title_hint: &str,
     artist_hint: &str,
     video_id: Option<&str>,
-    start_stage: u8,
     mut on_status: F,
 ) -> Result<(Vec<LyricsHit>, u8), String> {
     let clean_title = clean_meta_for_lyrics(title_hint);
@@ -797,52 +784,44 @@ pub fn search_online_lyrics_cascading<F: FnMut(&str)>(
     let mut first_err: Option<String> = None;
 
     // Stage 0: LRCLIB (fastest, ~150-350ms)
-    if start_stage == 0 {
-        on_status("Searching LRCLIB…");
-        let mut hits = Vec::new();
-        match lrclib_search(query, "", "") {
-            Ok(list) => {
-                for h in list.into_iter().take(15) {
-                    if let Some(u) = lrclib_hit_to_unified(h) {
-                        hits.push(u);
-                    }
-                }
-            }
-            Err(e) => {
-                if is_likely_offline_err(&e) {
-                    return Err(e);
-                }
-                first_err = Some(e);
-            }
-        }
-        if hits.is_empty() && !clean_title.is_empty() && !primary_artist.is_empty() {
-            if let Ok(list) = lrclib_search("", &primary_artist, &clean_title) {
-                for h in list.into_iter().take(15) {
-                    if let Some(u) = lrclib_hit_to_unified(h) {
-                        hits.push(u);
-                    }
+    on_status("Searching LRCLIB…");
+    let mut hits = Vec::new();
+    match lrclib_search(query, "", "") {
+        Ok(list) => {
+            for h in list.into_iter().take(15) {
+                if let Some(u) = lrclib_hit_to_unified(h) {
+                    hits.push(u);
                 }
             }
         }
-        if !hits.is_empty() {
-            hits.sort_by_key(|h| (!h.is_synced(), h.provider_rank()));
-            return Ok((hits, 0));
+        Err(e) => {
+            if is_likely_offline_err(&e) {
+                return Err(e);
+            }
+            first_err = Some(e);
         }
     }
-
-    // Stage 1: Unison (community-curated synced lyrics)
-    if start_stage <= 1 {
-        on_status(if start_stage == 0 {
-            "Not in LRCLIB · Trying Unison…"
-        } else {
-            "Searching Unison…"
-        });
-        let q_for_unison = if clean_q.is_empty() { query } else { &clean_q };
-        let mut hits = unison_search(q_for_unison, video_id, &clean_title, &primary_artist);
-        if !hits.is_empty() {
-            hits.sort_by_key(|h| (!h.is_synced(), h.provider_rank()));
-            return Ok((hits, 1));
+    if hits.is_empty() && !clean_title.is_empty() && !primary_artist.is_empty() {
+        if let Ok(list) = lrclib_search("", &primary_artist, &clean_title) {
+            for h in list.into_iter().take(15) {
+                if let Some(u) = lrclib_hit_to_unified(h) {
+                    hits.push(u);
+                }
+            }
         }
+    }
+    if !hits.is_empty() {
+        hits.sort_by_key(|h| (!h.is_synced(), h.provider_rank()));
+        return Ok((hits, 0));
+    }
+
+    // Stage 1: Unison (automatic fallback when LRCLIB returns 0 matches)
+    on_status("Not in LRCLIB · Trying Unison…");
+    let q_for_unison = if clean_q.is_empty() { query } else { &clean_q };
+    let mut hits = unison_search(q_for_unison, video_id, &clean_title, &primary_artist);
+    if !hits.is_empty() {
+        hits.sort_by_key(|h| (!h.is_synced(), h.provider_rank()));
+        return Ok((hits, 1));
     }
 
     if let Some(e) = first_err {

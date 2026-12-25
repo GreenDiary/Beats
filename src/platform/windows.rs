@@ -304,7 +304,6 @@ mod imp {
     const WS_POPUP_BIT: i32 = 0x8000_0000u32 as i32;
     const SW_SHOW_WINDOW: i32 = 5;
     const SWP_NOCOPYBITS: u32 = 0x0100;
-    const SWP_NOSENDCHANGING: u32 = 0x0400;
     const WM_APP_SET_FULLSCREEN: u32 = 0x8001;
 
     #[repr(C)]
@@ -1121,9 +1120,10 @@ mod imp {
                     }
                 }
             }
-            // Zero SetWindowLongW mutation: preserve WS_MAXIMIZE/WS_CAPTION/WS_THICKFRAME intact
-            // so DWM never runs a non-client style-churn pass. SWP_NOSENDCHANGING lets SetWindowPos
-            // stretch even a maximized HWND cleanly across rcMonitor in one atomic move.
+            // Windows 11 Explorer only hides the taskbar below a fullscreen window when
+            // WS_CAPTION, WS_THICKFRAME, and WS_MAXIMIZE are cleared alongside rcMonitor sizing.
+            let strip = (WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MAXIMIZE) as i32;
+            let _ = SetWindowLongW(hwnd, GWL_STYLE, style & !strip);
 
             let corner = DWMWCP_DONOTROUND;
             let _ = DwmSetWindowAttribute(
@@ -1141,11 +1141,6 @@ mod imp {
                 // +1px height keeps DWM composited borderless fullscreen so OpenGL never triggers
                 // an exclusive-fullscreen display-mode switch (eliminates black screen & brightness flash).
                 // SWP_NOCOPYBITS prevents Win32 from blitting old-size client pixels across the new bounds.
-                let flags = SWP_NOCOPYBITS
-                    | SWP_NOSENDCHANGING
-                    | SWP_NOACTIVATE
-                    | SWP_NOOWNERZORDER
-                    | SWP_FRAMECHANGED;
                 let _ = SetWindowPos(
                     hwnd,
                     HWND_TOP,
@@ -1153,14 +1148,17 @@ mod imp {
                     r.top,
                     r.right - r.left,
                     (r.bottom - r.top) + 1,
-                    flags,
+                    SWP_FRAMECHANGED | SWP_NOCOPYBITS | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
                 );
             }
             mark_taskbar_fullscreen(hwnd, true);
         } else {
             IS_BORDERLESS_FULLSCREEN.store(false, Ordering::SeqCst);
             let orig_style = SAVED_WINDOW_STYLE.swap(0, Ordering::Relaxed);
-            let was_maximized = (orig_style & (WS_MAXIMIZE as i32)) != 0 || IsZoomed(hwnd) != 0;
+            let was_maximized = (orig_style & (WS_MAXIMIZE as i32)) != 0;
+            if orig_style != 0 {
+                let _ = SetWindowLongW(hwnd, GWL_STYLE, orig_style);
+            }
             let corner = DWMWCP_ROUND;
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -1191,10 +1189,6 @@ mod imp {
                 saved_rc.or_else(|| saved_wp.map(|wp| wp.rcNormalPosition))
             };
             if let Some(r) = target_rect {
-                let mut flags = SWP_NOCOPYBITS | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-                if was_maximized {
-                    flags |= SWP_FRAMECHANGED;
-                }
                 let _ = SetWindowPos(
                     hwnd,
                     HWND_TOP,
@@ -1202,7 +1196,7 @@ mod imp {
                     r.top,
                     (r.right - r.left).max(620),
                     (r.bottom - r.top).max(500),
-                    flags,
+                    SWP_FRAMECHANGED | SWP_NOCOPYBITS | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
                 );
             }
             // Release taskbar fullscreen AFTER window has already moved back above the taskbar.

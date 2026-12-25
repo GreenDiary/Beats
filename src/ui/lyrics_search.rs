@@ -2,7 +2,7 @@
 //!
 //! Uses blazing-fast true cascading (1. LRCLIB -> 2. Unison):
 //! stops on the first provider with hits (milliseconds on LRCLIB), streams live stage status,
-//! offers a one-click "Try Unison" button on demand, and renders all regional
+//! falls back automatically to Unison when LRCLIB returns zero matches, and renders all regional
 //! scripts (Urdu, Arabic, Hindi, Bengali, Tamil, Telugu, CJK, etc.) via `ShapedTextCache`.
 use crate::library::db::Track;
 use crate::library::lyrics::{
@@ -31,7 +31,6 @@ pub struct LyricsSearchState {
     pub selected: Option<usize>,
     pub searching: bool,
     pub status: String,
-    last_stage: u8,
     search_id: u64,
     tx: Sender<SearchMsg>,
     rx: Receiver<SearchMsg>,
@@ -48,7 +47,6 @@ impl LyricsSearchState {
             selected: None,
             searching: false,
             status: String::new(),
-            last_stage: 0,
             search_id: 0,
             tx,
             rx,
@@ -61,24 +59,18 @@ impl LyricsSearchState {
         self.results.clear();
         self.selected = None;
         self.status.clear();
-        self.last_stage = 0;
         self.open = true;
-        self.trigger_search(0);
+        self.trigger_search();
     }
 
-    fn trigger_search(&mut self, start_stage: u8) {
+    fn trigger_search(&mut self) {
         if self.query.trim().is_empty() {
             return;
         }
         self.search_id = self.search_id.wrapping_add(1);
         let req_id = self.search_id;
         self.searching = true;
-        self.last_stage = start_stage;
-        self.status = if start_stage == 0 {
-            "Searching LRCLIB…".into()
-        } else {
-            "Searching Unison…".into()
-        };
+        self.status = "Searching LRCLIB…".into();
         let q = self.query.clone();
         let (title_hint, artist_hint, vid) = match &self.track {
             Some(t) => (
@@ -96,7 +88,6 @@ impl LyricsSearchState {
                 &title_hint,
                 &artist_hint,
                 vid.as_deref(),
-                start_stage,
                 |msg| {
                     let _ = tx_status.send(SearchMsg::Status(req_id, msg.to_string()));
                 },
@@ -132,7 +123,6 @@ impl LyricsSearchState {
                     shaper.clear();
                     match res {
                         Ok((list, stage)) => {
-                            self.last_stage = stage;
                             let prov = if stage == 0 { "LRCLIB" } else { "Unison" };
                             self.status = if list.is_empty() {
                                 "No matches on LRCLIB or Unison".into()
@@ -214,11 +204,17 @@ impl LyricsSearchState {
                             .color(ACCENT_WHITE),
                     );
                     if let Some(ref tr) = self.track {
-                        ui.label(
-                            egui::RichText::new(format!("·  {}", tr.title))
-                                .small()
-                                .color(TEXT_SECONDARY),
-                        );
+                        let title_w = (ui.available_width() - 36.0).max(40.0);
+                        ui.allocate_ui(egui::vec2(title_w, 20.0), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("·  {}", tr.title))
+                                        .small()
+                                        .color(TEXT_SECONDARY),
+                                )
+                                .truncate(),
+                            );
+                        });
                     }
                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                         if close_button(ui, 26.0).on_hover_text("Close (Esc)").clicked() {
@@ -228,10 +224,12 @@ impl LyricsSearchState {
                 });
                 ui.add_space(10.0);
 
-                // Search bar row (button visibly reacts & disables while searching)
+                // Search bar row: constant button slot (112 px) and constant input width so
+                // clicking Search never shifts the text field or expands the modal width.
                 ui.horizontal(|ui| {
-                    let btn_reserve = if self.searching { 126.0 } else { 96.0 };
-                    let input_w = (ui.available_width() - btn_reserve).max(150.0);
+                    const SEARCH_BTN_W: f32 = 112.0;
+                    let spacing = ui.spacing().item_spacing.x;
+                    let input_w = (ui.available_width() - SEARCH_BTN_W - spacing - 12.0).max(140.0);
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.query)
                             .desired_width(input_w)
@@ -239,18 +237,27 @@ impl LyricsSearchState {
                     );
                     let enter_pressed =
                         resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
+                    let btn = egui::Button::new(
+                        egui::RichText::new(if self.searching { "Searching…" } else { "Search" })
+                            .strong()
+                            .color(if self.searching { TEXT_SECONDARY } else { BG_BLACK }),
+                    )
+                    .fill(if self.searching { SURFACE_CARD } else { ACCENT_WHITE })
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        if self.searching { BORDER_HAIRLINE } else { ACCENT_WHITE },
+                    ))
+                    .rounding(Rounding::same(16.0))
+                    .min_size(egui::vec2(SEARCH_BTN_W, 30.0));
                     if self.searching {
-                        ui.spinner();
-                        ui.add_enabled_ui(false, |ui| {
-                            let _ = pill_button(ui, "Searching…", false);
-                        });
-                    } else if enter_pressed || pill_button(ui, "Search", true).clicked() {
-                        self.trigger_search(0);
+                        ui.add_enabled(false, btn);
+                    } else if enter_pressed || ui.add(btn).clicked() {
+                        self.trigger_search();
                     }
                 });
                 ui.add_space(6.0);
 
-                // Status / offline banner + optional "Try Next Provider" button
+                // Status / offline banner (automatic LRCLIB -> Unison fallback; no manual provider button)
                 if self.status == OFFLINE_MSG {
                     ui.horizontal(|ui| {
                         paint_offline_icon(ui, 15.0, ACCENT_RED);
@@ -263,14 +270,15 @@ impl LyricsSearchState {
                     });
                 } else {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(&self.status).small().color(TEXT_SECONDARY));
-                        if !self.searching && !self.results.is_empty() && self.last_stage == 0 {
-                            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                                if pill_button(ui, "Try Unison", false).clicked() {
-                                    self.trigger_search(1);
-                                }
-                            });
+                        if self.searching {
+                            ui.spinner();
                         }
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&self.status).small().color(TEXT_SECONDARY),
+                            )
+                            .truncate(),
+                        );
                     });
                 }
                 ui.add_space(8.0);

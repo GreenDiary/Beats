@@ -1,9 +1,9 @@
-# Beats — Engineering Architecture & Developer Reference (`v2.0.0`)
+# Beats — Engineering Architecture & Developer Reference (`v2.0.1`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 36 Rust files (incl. `build.rs`) · ~21,300 LOC · **Stable Release:** `v2.0.0`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 36 Rust files (incl. `build.rs`) · ~21,300 LOC · **Stable Release:** `v2.0.1`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
-This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v2.0.0`.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v2.0.1`.
 
 ---
 
@@ -567,3 +567,8 @@ Every item below was encountered and solved during Beats development. Future mai
 - **Lean 2-provider lyrics cascade (`src/library/lyrics.rs`, `src/ui/lyrics_search.rs`, `src/ui/tageditor.rs`, `src/ui/app/settings.rs`)**: Removed NetEase Cloud Music completely (zero dead code, zero unused HTTP endpoints) so both auto-fetch and interactive Search Lyrics run a fast, reliable **1. LRCLIB → 2. Unison** stop-on-hit cascade with one-click `Try Unison` fallback and full regional-script preview rendering.
 - **Dead visualizer cleanup (`src/config.rs`, `src/ui/visuals.rs`)**: Removed unused serialized fields (`visualizer_style`, `visualizer_bands`, `np_visualizer`) from `Settings` (backward-compatible with existing `settings.json` via `#[serde(default)]`) and cleaned stale doc comments in `src/ui/visuals.rs` while preserving all 4 active visualizers (`show_analyzer_card`, `paint_vinyl_hero`, `show_lyrics_view`, `paint_eq_curve`).
 - **Zero-style-mutation borderless fullscreen (`src/platform/windows.rs`)**: Eliminated all `SetWindowLongW` calls during fullscreen enter/exit (relying on `WM_NCCALCSIZE` + `SWP_NOCOPYBITS | SWP_NOSENDCHANGING | SWP_NOZORDER | SWP_NOACTIVATE`) and guarded `is_window_maximized()` during borderless fullscreen so DWM never re-runs non-client frame animation or blits stale frames on Windows 11.
+
+### 13.27 `v2.0.1` — Windows 11 Fullscreen Taskbar Fix, Constant-Width Search Modal & Zero-Warning Build
+- **Restored Windows 11 fullscreen & F11 taskbar hiding (`src/platform/windows.rs`)**: Restored stripping `WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MAXIMIZE` on fullscreen enter (and restoring `orig_style` on exit) and removed `SWP_NOSENDCHANGING`, satisfying Windows 11 Explorer's fullscreen Shell detection so both F11 and Fullscreen Now Playing reliably hide the taskbar while keeping async `PostMessageW`, `SWP_NOCOPYBITS`, `DWMWA_TRANSITIONS_FORCEDISABLED`, and `is_window_maximized()` guards.
+- **Constant-width Search Lyrics modal & automatic-only fallback (`src/ui/lyrics_search.rs`, `src/library/lyrics.rs`)**: Removed the manual `Try Unison` button and `start_stage`/`last_stage` plumbing so Unison runs strictly as an automatic fallback when LRCLIB returns 0 matches. Locked the Search/Searching button to a constant `112×30 px` pill with a constant `TextEdit` width (accounting for frame margins) and moved `ui.spinner()` to the status row so the modal never expands horizontally while searching.
+- **Zero compiler warnings (`src/library/lyrics.rs`)**: Removed unread `album_name` and `duration` fields from `LyricsHit` and unread `album_name` from `LrclibHit` for a clean 0-warning, 0-error release build.
