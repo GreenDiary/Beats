@@ -1,5 +1,5 @@
 //! Lyrics engine: .lrc sidecars, embedded tags, ranked multi-provider online fetch/search
-//! (1. LRCLIB -> 2. Unison -> 3. NetEase Cloud Music), TTML-to-LRC conversion, and batch fetcher.
+//! (1. LRCLIB -> 2. Unison), TTML-to-LRC conversion, and batch fetcher.
 use crate::config::{cache_dir, APP_NAME, APP_REPO, APP_VERSION};
 use crate::library::db::Track;
 use crate::library::tags::{get_embedded_lyrics, write_tags, TagPatch};
@@ -278,7 +278,7 @@ pub struct LrcLibHit {
     pub plain_lyrics: Option<String>,
 }
 
-/// Unified lyrics search hit across ranked providers (1. LRCLIB -> 2. Unison -> 3. NetEase).
+/// Unified lyrics search hit across ranked providers (1. LRCLIB -> 2. Unison).
 #[derive(Debug, Clone)]
 pub struct LyricsHit {
     pub provider: String,
@@ -332,7 +332,6 @@ impl LyricsHit {
         match self.provider.as_str() {
             "LRCLIB" => 0,
             "Unison" => 1,
-            "NetEase" => 2,
             _ => 3,
         }
     }
@@ -371,7 +370,7 @@ fn http_client() -> Result<&'static reqwest::blocking::Client, String> {
     CLIENT
         .get_or_init(|| {
             reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(7))
+                .timeout(Duration::from_secs(4))
                 .pool_max_idle_per_host(2)
                 .user_agent(format!("{APP_NAME}/{APP_VERSION} ({APP_REPO})"))
                 .build()
@@ -536,11 +535,37 @@ fn unison_fetch_hit(
     parse_unison_item(val.get("data")?)
 }
 
-/// Provider 2: Unison search endpoint (`GET /lyrics/search?q=...`).
-fn unison_search(query: &str, video_id: Option<&str>) -> Vec<LyricsHit> {
+fn unison_fetch_by_id(id: i64) -> Option<LyricsHit> {
+    let client = http_client().ok()?;
+    let url = format!("https://unison.betterlyrics.org/lyrics/{id}");
+    let resp = client.get(&url).send().ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val: Value = resp.json().ok()?;
+    if !val.get("success").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return None;
+    }
+    parse_unison_item(val.get("data")?)
+}
+
+/// Provider 2: Unison search (`v=`, `song+artist`, and `/lyrics/search?q=` with `/lyrics/:id` hydration).
+fn unison_search(
+    query: &str,
+    video_id: Option<&str>,
+    clean_title: &str,
+    primary_artist: &str,
+) -> Vec<LyricsHit> {
     let mut out = Vec::new();
     if let Some(hit) = unison_fetch_hit(video_id, "", "", 0.0) {
         out.push(hit);
+    }
+    if !clean_title.is_empty() && !primary_artist.is_empty() {
+        if let Some(hit) = unison_fetch_hit(None, clean_title, primary_artist, 0.0) {
+            if !out.iter().any(|e| e.source_url.is_some() && e.source_url == hit.source_url) {
+                out.push(hit);
+            }
+        }
     }
     let Ok(client) = http_client() else {
         return out;
@@ -566,8 +591,13 @@ fn unison_search(query: &str, video_id: Option<&str>) -> Vec<LyricsHit> {
         .get("data")
         .and_then(|d| d.as_array().or_else(|| d.get("results").and_then(|r| r.as_array())));
     if let Some(items) = arr {
-        for item in items.iter().take(6) {
-            if let Some(hit) = parse_unison_item(item) {
+        for item in items.iter().take(4) {
+            let parsed = parse_unison_item(item).or_else(|| {
+                item.get("id")
+                    .and_then(|v| v.as_i64())
+                    .and_then(unison_fetch_by_id)
+            });
+            if let Some(hit) = parsed {
                 if !out.iter().any(|existing| {
                     existing.source_url.is_some() && existing.source_url == hit.source_url
                 }) {
@@ -579,159 +609,7 @@ fn unison_search(query: &str, video_id: Option<&str>) -> Vec<LyricsHit> {
     out
 }
 
-/// Provider 3: NetEase Cloud Music search + LRC fetch (free, keyless, strong regional/Bollywood/CJK coverage).
-fn netease_fetch_lyric_by_id(song_id: i64) -> Option<String> {
-    let client = http_client().ok()?;
-    let url = format!("https://music.163.com/api/song/lyric?id={song_id}&lv=1&kv=1&tv=-1");
-    let resp = client
-        .get(&url)
-        .header("Referer", "https://music.163.com/")
-        .send()
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    let val: Value = resp.json().ok()?;
-    if val.get("nolyric").and_then(|v| v.as_bool()) == Some(true)
-        || val.get("uncollected").and_then(|v| v.as_bool()) == Some(true)
-    {
-        return None;
-    }
-    let lrc = val
-        .get("lrc")
-        .and_then(|l| l.get("lyric"))
-        .and_then(|v| v.as_str())?
-        .trim();
-    if lrc.is_empty() || (lrc.lines().count() <= 2 && lrc.contains("纯音乐")) {
-        None
-    } else {
-        Some(lrc.to_string())
-    }
-}
-
-fn netease_search_songs(query: &str, limit: usize) -> Vec<(i64, String, String, Option<String>, Option<f64>)> {
-    let Ok(client) = http_client() else {
-        return Vec::new();
-    };
-    let q = query.trim();
-    if q.is_empty() {
-        return Vec::new();
-    }
-    let url = format!(
-        "https://music.163.com/api/search/get?s={}&type=1&limit={limit}",
-        urlencoding::encode(q)
-    );
-    let Ok(resp) = client
-        .get(&url)
-        .header("Referer", "https://music.163.com/")
-        .send()
-    else {
-        return Vec::new();
-    };
-    if !resp.status().is_success() {
-        return Vec::new();
-    }
-    let Ok(val) = resp.json::<Value>() else {
-        return Vec::new();
-    };
-    let Some(songs) = val
-        .get("result")
-        .and_then(|r| r.get("songs"))
-        .and_then(|s| s.as_array())
-    else {
-        return Vec::new();
-    };
-
-    let mut out = Vec::new();
-    for s in songs {
-        let Some(id) = s.get("id").and_then(|v| v.as_i64()) else {
-            continue;
-        };
-        let name = s
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Unknown")
-            .to_string();
-        let artist = s
-            .get("artists")
-            .and_then(|a| a.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|x| x.get("name").and_then(|n| n.as_str()))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .unwrap_or_default();
-        let album = s
-            .get("album")
-            .and_then(|a| a.get("name"))
-            .and_then(|v| v.as_str())
-            .map(|x| x.to_string());
-        let dur_sec = s.get("duration").and_then(|v| v.as_f64()).map(|ms| ms / 1000.0);
-        out.push((id, name, artist, album, dur_sec));
-    }
-    out
-}
-
-fn netease_fetch_best(query: &str, target_dur: f64) -> Option<LyricsHit> {
-    let mut songs = netease_search_songs(query, 5);
-    if target_dur > 1.0 {
-        songs.sort_by(|a, b| {
-            let da = a.4.map(|d| (d - target_dur).abs()).unwrap_or(999.0);
-            let db = b.4.map(|d| (d - target_dur).abs()).unwrap_or(999.0);
-            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-        });
-    }
-    let mut best_plain = None;
-    for (id, name, artist, album, dur) in songs.into_iter().take(3) {
-        if let Some(lrc) = netease_fetch_lyric_by_id(id) {
-            let has_sync = !parse_lrc(&lrc).is_empty();
-            let hit = LyricsHit {
-                provider: "NetEase".to_string(),
-                track_name: name,
-                artist_name: artist,
-                album_name: album,
-                duration: dur,
-                synced_lyrics: if has_sync { Some(lrc.clone()) } else { None },
-                plain_lyrics: if has_sync { None } else { Some(lrc) },
-                source_url: None,
-                submitter_name: None,
-                submitter_url: None,
-            };
-            if has_sync {
-                return Some(hit);
-            }
-            if best_plain.is_none() {
-                best_plain = Some(hit);
-            }
-        }
-    }
-    best_plain
-}
-
-fn netease_search(query: &str) -> Vec<LyricsHit> {
-    let mut out = Vec::new();
-    for (id, name, artist, album, dur) in netease_search_songs(query, 5) {
-        if let Some(lrc) = netease_fetch_lyric_by_id(id) {
-            let has_sync = !parse_lrc(&lrc).is_empty();
-            out.push(LyricsHit {
-                provider: "NetEase".to_string(),
-                track_name: name,
-                artist_name: artist,
-                album_name: album,
-                duration: dur,
-                synced_lyrics: if has_sync { Some(lrc.clone()) } else { None },
-                plain_lyrics: if has_sync { None } else { Some(lrc) },
-                source_url: None,
-                submitter_name: None,
-                submitter_url: None,
-            });
-        }
-    }
-    out
-}
-
-/// Ranked cascading auto-fetch: 1. LRCLIB -> 2. Unison -> 3. NetEase Cloud Music.
+/// Ranked cascading auto-fetch: 1. LRCLIB -> 2. Unison.
 /// Stops immediately once a synced match is found; falls back to best plain lyrics if none synced.
 pub fn fetch_online_lyrics_result(t: &Track) -> Result<Option<(String, String)>, String> {
     let client = http_client()?;
@@ -757,7 +635,7 @@ pub fn fetch_online_lyrics_result(t: &Track) -> Result<Option<(String, String)>,
     if t.duration > 1.0 {
         url.push_str(&format!("&duration={}", t.duration.round() as i64));
     }
-    // Short-circuit immediately on DNS/offline error; cascade to Unison/NetEase on single-host timeout.
+    // Short-circuit immediately on DNS/offline error; cascade to Unison on single-host timeout.
     match client.get(&url).send() {
         Ok(resp) if resp.status().is_success() => {
             if let Ok(hit) = resp.json::<LrcLibHit>() {
@@ -843,24 +721,11 @@ pub fn fetch_online_lyrics_result(t: &Track) -> Result<Option<(String, String)>,
         }
     }
 
-    // --- Provider 3: NetEase Cloud Music (strong Bollywood/Hindi/Urdu/CJK/international synced fallback) ---
-    if let Some(hit) = netease_fetch_best(&fuzzy, t.duration) {
-        if hit.is_synced() {
-            if let Some(saved) = hit.text_for_save() {
-                return Ok(Some((saved, "NetEase".to_string())));
-            }
-        } else if best_plain.is_none() {
-            if let Some(saved) = hit.text_for_save() {
-                best_plain = Some((saved, "NetEase".to_string()));
-            }
-        }
-    }
-
     Ok(best_plain)
 }
 
 /// Backward-compatible wrapper (used by Tag Editor & batch fetcher) backed by the
-/// ranked 3-provider cascade (1. LRCLIB -> 2. Unison -> 3. NetEase).
+/// ranked 2-provider cascade (1. LRCLIB -> 2. Unison).
 pub fn lrclib_fetch_result(t: &Track) -> Result<Option<String>, String> {
     fetch_online_lyrics_result(t).map(|opt| opt.map(|(txt, _)| txt))
 }
@@ -890,7 +755,7 @@ pub fn lrclib_search(query: &str, artist: &str, title: &str) -> Result<Vec<LrcLi
 }
 
 /// Ranked multi-provider online search for the Search Lyrics modal:
-/// 1. LRCLIB -> 2. Unison -> 3. NetEase Cloud Music.
+/// 1. LRCLIB -> 2. Unison.
 /// Short-circuits on offline/network error, ranks synced hits before plain, then by provider rank.
 fn is_likely_offline_err(err: &str) -> bool {
     let l = err.to_ascii_lowercase();
@@ -901,46 +766,89 @@ fn is_likely_offline_err(err: &str) -> bool {
         || l.contains("error sending request")
 }
 
-pub fn search_online_lyrics(query: &str, video_id: Option<&str>) -> Result<Vec<LyricsHit>, String> {
-    let mut combined: Vec<LyricsHit> = Vec::new();
+/// Fast true-cascading online search for the Search Lyrics modal:
+/// 0 = LRCLIB -> 1 = Unison.
+/// Stops immediately on the first provider that returns matches (milliseconds on LRCLIB hit)
+/// and streams live stage status updates via `on_status`. Pass `start_stage > 0` to jump
+/// directly to the next provider on user demand.
+pub fn search_online_lyrics_cascading<F: FnMut(&str)>(
+    query: &str,
+    title_hint: &str,
+    artist_hint: &str,
+    video_id: Option<&str>,
+    start_stage: u8,
+    mut on_status: F,
+) -> Result<(Vec<LyricsHit>, u8), String> {
+    let clean_title = clean_meta_for_lyrics(title_hint);
+    let clean_artist = clean_meta_for_lyrics(artist_hint);
+    let primary_artist = clean_artist
+        .split(&[',', '&', '×'][..])
+        .next()
+        .unwrap_or(&clean_artist)
+        .trim()
+        .to_string();
+    let clean_q = if !clean_title.is_empty() && !primary_artist.is_empty() {
+        format!("{clean_title} {primary_artist}")
+    } else if !clean_title.is_empty() {
+        clean_title.clone()
+    } else {
+        clean_meta_for_lyrics(query)
+    };
     let mut first_err: Option<String> = None;
 
-    // 1. LRCLIB (short-circuit immediately on offline/DNS error; cascade on single-host hiccup)
-    match lrclib_search(query, "", "") {
-        Ok(lrclib_hits) => {
-            for h in lrclib_hits.into_iter().take(12) {
-                if let Some(u) = lrclib_hit_to_unified(h) {
-                    combined.push(u);
+    // Stage 0: LRCLIB (fastest, ~150-350ms)
+    if start_stage == 0 {
+        on_status("Searching LRCLIB…");
+        let mut hits = Vec::new();
+        match lrclib_search(query, "", "") {
+            Ok(list) => {
+                for h in list.into_iter().take(15) {
+                    if let Some(u) = lrclib_hit_to_unified(h) {
+                        hits.push(u);
+                    }
+                }
+            }
+            Err(e) => {
+                if is_likely_offline_err(&e) {
+                    return Err(e);
+                }
+                first_err = Some(e);
+            }
+        }
+        if hits.is_empty() && !clean_title.is_empty() && !primary_artist.is_empty() {
+            if let Ok(list) = lrclib_search("", &primary_artist, &clean_title) {
+                for h in list.into_iter().take(15) {
+                    if let Some(u) = lrclib_hit_to_unified(h) {
+                        hits.push(u);
+                    }
                 }
             }
         }
-        Err(e) => {
-            if is_likely_offline_err(&e) {
-                return Err(e);
-            }
-            first_err = Some(e);
+        if !hits.is_empty() {
+            hits.sort_by_key(|h| (!h.is_synced(), h.provider_rank()));
+            return Ok((hits, 0));
         }
     }
 
-    // 2. Unison
-    for h in unison_search(query, video_id) {
-        combined.push(h);
-    }
-
-    // 3. NetEase Cloud Music
-    for h in netease_search(query) {
-        combined.push(h);
-    }
-
-    if combined.is_empty() {
-        if let Some(e) = first_err {
-            return Err(e);
+    // Stage 1: Unison (community-curated synced lyrics)
+    if start_stage <= 1 {
+        on_status(if start_stage == 0 {
+            "Not in LRCLIB · Trying Unison…"
+        } else {
+            "Searching Unison…"
+        });
+        let q_for_unison = if clean_q.is_empty() { query } else { &clean_q };
+        let mut hits = unison_search(q_for_unison, video_id, &clean_title, &primary_artist);
+        if !hits.is_empty() {
+            hits.sort_by_key(|h| (!h.is_synced(), h.provider_rank()));
+            return Ok((hits, 1));
         }
     }
 
-    // Rank best-to-least-good: Synced first, then provider rank (LRCLIB -> Unison -> NetEase)
-    combined.sort_by_key(|h| (!h.is_synced(), h.provider_rank()));
-    Ok(combined)
+    if let Some(e) = first_err {
+        return Err(e);
+    }
+    Ok((Vec::new(), 1))
 }
 
 pub fn save_lyrics(t: &Track, text: &str, mode: &str) -> Result<String, String> {
@@ -1019,7 +927,7 @@ pub fn load_lyrics_with_status(t: &Track, allow_online: bool) -> (Lyrics, bool) 
             return (Lyrics::from_text(&cached, "cached"), false);
         }
     }
-    // 4. Online ranked cascade (LRCLIB -> Unison -> NetEase)
+    // 4. Online ranked cascade (LRCLIB -> Unison)
     if allow_online {
         match fetch_online_lyrics_result(t) {
             Ok(Some((online, provider))) => {

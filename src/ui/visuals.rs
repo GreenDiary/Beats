@@ -1,4 +1,4 @@
-//! Pure-black AMOLED visuals: 5 monochrome+red visualizers, EBU R128 Analyzer Card,
+//! Pure-black AMOLED visuals: EBU R128 Analyzer Card, 10-band EQ curve,
 //! Beats Vinyl Hero (echoing your turntable logo), and Click-to-Seek Synced Lyrics.
 use crate::audio::analyzer::{SharedAnalyzer, SpectrumAnalyzer};
 use crate::audio::decoder::StreamFormat;

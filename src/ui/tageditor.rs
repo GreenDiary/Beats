@@ -419,11 +419,11 @@ impl TagEditorState {
                 AsyncMsg::Lyrics(sid, Ok(Some(l))) if sid == self.session_id => {
                     self.lyrics = l;
                     self.dirty.lyrics = true;
-                    self.status = "Fetched lyrics from LRCLIB — click Save Tags".into();
+                    self.status = "Fetched lyrics online — click Save Tags".into();
                     self.status_is_error = false;
                 }
                 AsyncMsg::Lyrics(sid, Ok(None)) if sid == self.session_id => {
-                    self.status = "No lyrics found on LRCLIB".into();
+                    self.status = "No lyrics found online (LRCLIB / Unison)".into();
                     self.status_is_error = true;
                 }
                 AsyncMsg::Lyrics(sid, Err(e)) if sid == self.session_id => {

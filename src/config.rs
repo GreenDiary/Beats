@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 pub const APP_NAME: &str = "Beats";
-pub const APP_VERSION: &str = "1.6.0";
+pub const APP_VERSION: &str = "2.0.0";
 pub const APP_REPO: &str = "https://github.com/GreenDiary/Beats";
 pub const APP_ID: &str = "GreenDiary.Beats";
 
@@ -61,11 +61,8 @@ pub struct SessionState {
 #[serde(default)]
 pub struct Settings {
     // Layout & Now Playing visual toggles (pure-black AMOLED is fixed)
-    pub visualizer_style: String, // bars | mirror | flow | radial | scope
-    pub visualizer_bands: usize,
     pub np_lyrics: bool,
     pub np_analyzer: bool,
-    pub np_visualizer: bool,
     pub sidebar_compact: bool,
 
     // Playback & Output
@@ -132,11 +129,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            visualizer_style: "bars".into(),
-            visualizer_bands: 56,
             np_lyrics: true,
             np_analyzer: true,
-            np_visualizer: true,
             sidebar_compact: false,
 
             volume: 0.8,
