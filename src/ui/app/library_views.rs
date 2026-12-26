@@ -40,13 +40,25 @@ impl BeatsApp {
             }
             est_buttons_w += 88.0; // Delete
         }
+        let editing_this_pl = playlist_id.is_some() && self.rename_playlist_id == playlist_id;
+        let avail_w = ui.available_width();
+        let title_font_sz = if playlist_id.is_some() { 23.0 } else { 19.0 };
         let title_w = ui.fonts(|f| {
-            f.layout_no_wrap(title.to_owned(), egui::FontId::proportional(19.0), ACCENT_WHITE)
+            f.layout_no_wrap(title.to_owned(), egui::FontId::proportional(title_font_sz), ACCENT_WHITE)
                 .size()
                 .x
         });
         let edit_icon_w = if playlist_id.is_some() { 28.0 } else { 0.0 };
-        let fits_inline = ui.available_width() >= title_w + edit_icon_w + est_buttons_w + 32.0;
+        let left_budget = avail_w - est_buttons_w - 36.0;
+        // When renaming inline, require at least 200 px (130 px input + 70 px for TextEdit frame
+        // padding and the two compact circular icon buttons) so the editor never collides even at
+        // 125%–150% Windows DPI scaling.
+        let fits_inline = if editing_this_pl {
+            left_budget >= 200.0
+        } else {
+            avail_w >= title_w + edit_icon_w + est_buttons_w + 36.0
+        };
+        let inline_edit_w = (left_budget - 68.0).clamp(130.0, 220.0);
 
         let shuffle_on = self.settings.shuffle;
         let mut header_action: Option<HeaderBtnAction> = None;
@@ -78,7 +90,6 @@ impl BeatsApp {
             }
         };
 
-        let editing_this_pl = playlist_id.is_some() && self.rename_playlist_id == playlist_id;
         let mut commit_rename: Option<(i64, String)> = None;
         let mut cancel_rename = false;
         let mut start_rename: Option<(i64, String)> = None;
@@ -91,90 +102,139 @@ impl BeatsApp {
                             start: &mut Option<(i64, String)>| {
             if editing_this_pl {
                 if let Some(pid) = playlist_id {
+                    let edit_w = if fits_inline {
+                        inline_edit_w
+                    } else {
+                        (avail_w - 64.0).clamp(120.0, 260.0)
+                    };
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
                         let r = ui.add(
                             egui::TextEdit::singleline(rename_buf)
-                                .desired_width((ui.available_width() - 120.0).clamp(110.0, 220.0))
+                                .desired_width(edit_w)
+                                .clip_text(true)
                                 .hint_text("Playlist title…"),
                         );
                         if *rename_focus {
                             r.request_focus();
                             *rename_focus = false;
                         }
-                        if ui.input(|i| i.key_pressed(Key::Escape)) {
+                        if (r.has_focus() || r.lost_focus()) && ui.input(|i| i.key_pressed(Key::Escape)) {
                             *cancel = true;
                         } else if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                             *commit = Some((pid, rename_buf.clone()));
                         }
-                        if chip_button(ui, "Save", true).clicked() {
+                        let row_h = r.rect.height().max(22.0);
+                        let cy = r.rect.center().y;
+
+                        let (ok_rect, ok_resp) = ui.allocate_exact_size(vec2(22.0, row_h), Sense::click());
+                        let ok_resp = ok_resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Save playlist title");
+                        let ok_center = pos2(ok_rect.center().x, cy);
+                        if ok_resp.hovered() {
+                            ui.painter().circle_filled(
+                                ok_center,
+                                10.5,
+                                Color32::from_rgba_unmultiplied(30, 215, 96, 30),
+                            );
+                        }
+                        let ok_col = if ok_resp.hovered() { ACCENT_GREEN } else { ACCENT_WHITE };
+                        paint_check_circle_icon(ui.painter(), ok_center, 18.0, ok_col);
+                        if ok_resp.clicked() {
                             *commit = Some((pid, rename_buf.clone()));
                         }
-                        if chip_button(ui, "Cancel", false).clicked() {
+
+                        let (cx_rect, cx_resp) = ui.allocate_exact_size(vec2(22.0, row_h), Sense::click());
+                        let cx_resp = cx_resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Cancel");
+                        let cx_center = pos2(cx_rect.center().x, cy);
+                        if cx_resp.hovered() {
+                            ui.painter().circle_filled(
+                                cx_center,
+                                10.5,
+                                Color32::from_rgba_unmultiplied(235, 87, 87, 30),
+                            );
+                        }
+                        let cx_col = if cx_resp.hovered() { ACCENT_RED } else { TEXT_SECONDARY };
+                        paint_x_circle_icon(ui.painter(), cx_center, 18.0, cx_col);
+                        if cx_resp.clicked() {
                             *cancel = true;
                         }
                     });
                     return;
                 }
             }
-            let title_resp = if fits_inline {
+            if fits_inline {
                 ui.horizontal(|ui| {
-                    let r = if playlist_id.is_some() {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(title).size(23.0).strong().color(ACCENT_WHITE),
-                            )
-                            .sense(Sense::click()),
-                        )
+                    if let Some(pid) = playlist_id {
+                        let r = ui.label(
+                            RichText::new(title).size(23.0).strong().color(ACCENT_WHITE),
+                        );
+                        let row_h = r.rect.height().max(22.0);
+                        let (ic_rect, ic_resp) = ui.allocate_exact_size(vec2(22.0, row_h), Sense::click());
+                        let ic_resp = ic_resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Edit playlist title");
+                        let ic_col = if ic_resp.hovered() { ACCENT_WHITE } else { TEXT_MUTED };
+                        paint_edit_title_icon(
+                            ui.painter(),
+                            pos2(ic_rect.center().x, r.rect.center().y),
+                            15.0,
+                            ic_col,
+                        );
+                        if ic_resp.clicked() {
+                            *start = Some((pid, title.to_string()));
+                        }
                     } else {
                         paint_nothing_text(ui, title, 18.0, ACCENT_WHITE);
-                        ui.allocate_response(vec2(0.0, 0.0), Sense::hover())
-                    };
-                    if let Some(pid) = playlist_id {
-                        let (ic_rect, ic_resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-                        let ic_resp = ic_resp
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Edit playlist title");
-                        let ic_col = if ic_resp.hovered() { ACCENT_WHITE } else { TEXT_MUTED };
-                        paint_edit_title_icon(ui.painter(), ic_rect.center(), 15.0, ic_col);
-                        if ic_resp.clicked() {
-                            *start = Some((pid, title.to_string()));
-                        }
                     }
-                    r
-                })
-                .inner
+                });
             } else {
                 ui.horizontal(|ui| {
-                    let r = ui.add(
-                        egui::Label::new(RichText::new(title).size(18.0).strong().color(ACCENT_WHITE))
-                            .sense(Sense::click())
-                            .truncate(),
-                    );
+                    let max_lbl_w = if playlist_id.is_some() {
+                        (avail_w - 30.0).max(80.0)
+                    } else {
+                        avail_w.max(80.0)
+                    };
+                    let stacked_title_w = ui.fonts(|f| {
+                        f.layout_no_wrap(
+                            title.to_owned(),
+                            egui::FontId::proportional(18.0),
+                            ACCENT_WHITE,
+                        )
+                        .size()
+                        .x
+                    });
+                    let lbl_box_w = (stacked_title_w + 4.0).min(max_lbl_w);
+                    let r = ui
+                        .allocate_ui(vec2(lbl_box_w, 24.0), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(title).size(18.0).strong().color(ACCENT_WHITE),
+                                )
+                                .truncate(),
+                            )
+                        })
+                        .inner;
                     if let Some(pid) = playlist_id {
-                        let (ic_rect, ic_resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                        let row_h = r.rect.height().max(20.0);
+                        let (ic_rect, ic_resp) = ui.allocate_exact_size(vec2(20.0, row_h), Sense::click());
                         let ic_resp = ic_resp
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text("Edit playlist title");
                         let ic_col = if ic_resp.hovered() { ACCENT_WHITE } else { TEXT_MUTED };
-                        paint_edit_title_icon(ui.painter(), ic_rect.center(), 14.0, ic_col);
+                        paint_edit_title_icon(
+                            ui.painter(),
+                            pos2(ic_rect.center().x, r.rect.center().y),
+                            14.0,
+                            ic_col,
+                        );
                         if ic_resp.clicked() {
                             *start = Some((pid, title.to_string()));
                         }
                     }
-                    r
-                })
-                .inner
-            };
-            if let Some(pid) = playlist_id {
-                title_resp.context_menu(|ui| {
-                    ui.horizontal(|ui| {
-                        let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                        paint_edit_title_icon(ui.painter(), ic_rect.center(), 14.0, TEXT_PRIMARY);
-                        if ui.button("Edit playlist title…").clicked() {
-                            *start = Some((pid, title.to_string()));
-                            ui.close_menu();
-                        }
-                    });
                 });
             }
         };

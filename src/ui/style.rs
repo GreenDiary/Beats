@@ -1,4 +1,4 @@
-//! Beats v2.0.3 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
+//! Beats v2.0.4 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
 //! zero lines/borders, ambient cross-fade header glow, and vibrant #1ED760 green + #FFFFFF accents).
 use egui::{
     epaint::{Mesh, Vertex, WHITE_UV},
@@ -687,6 +687,30 @@ pub fn paint_edit_title_icon(painter: &egui::Painter, center: Pos2, size: f32, c
         pt(8.5, 15.5),
     ];
     painter.add(egui::Shape::line(nib_pts, stroke));
+}
+
+/// Crisp vector Bootstrap `check-circle` icon (16×16 viewBox) for compact Save action.
+pub fn paint_check_circle_icon(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
+    let s = size / 16.0;
+    let ox = center.x - 8.0 * s;
+    let oy = center.y - 8.0 * s;
+    let pt = |x: f32, y: f32| pos2(ox + x * s, oy + y * s);
+    let stroke = Stroke::new((1.35_f32 * s).max(1.2), color);
+    painter.circle_stroke(center, 7.2 * s, stroke);
+    let check_pts = vec![pt(4.8, 8.3), pt(7.0, 10.5), pt(11.2, 5.5)];
+    painter.add(egui::Shape::line(check_pts, stroke));
+}
+
+/// Crisp vector Bootstrap `x-circle` icon (16×16 viewBox) for compact Cancel action.
+pub fn paint_x_circle_icon(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
+    let s = size / 16.0;
+    let ox = center.x - 8.0 * s;
+    let oy = center.y - 8.0 * s;
+    let pt = |x: f32, y: f32| pos2(ox + x * s, oy + y * s);
+    let stroke = Stroke::new((1.35_f32 * s).max(1.2), color);
+    painter.circle_stroke(center, 7.2 * s, stroke);
+    painter.line_segment([pt(5.3, 5.3), pt(10.7, 10.7)], stroke);
+    painter.line_segment([pt(10.7, 5.3), pt(5.3, 10.7)], stroke);
 }
 
 pub fn paint_search_icon(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {

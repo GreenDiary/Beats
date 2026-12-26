@@ -33,7 +33,7 @@ pub(super) use crate::ui::style::{
     fmt_time, fullscreen_icon_button, header_action_button, home_circle_button, install_system_fallback_fonts,
     nav_arrow_button, new_playlist_plus_button, nothing_nav_button, paint_action_icon,
     paint_nothing_text, paint_panel_crossfade,
-    action_icon_button, is_offline_error, paint_edit_title_icon, paint_offline_icon, paint_playing_bars, paint_search_icon,
+    action_icon_button, is_offline_error, paint_check_circle_icon, paint_edit_title_icon, paint_offline_icon, paint_playing_bars, paint_search_icon, paint_x_circle_icon,
     panel_frame, pill_button, play_pause_icon_button, OFFLINE_MSG,
     repeat_icon_button, shuffle_icon_button, sidebar_collapse_button, transport_icon_button,
     queue_icon_button, sleep_timer_icon_button, volume_icon_button, window_ctrl_button, ActionIcon, SidebarIcon, WindowCtrlKind, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE, AMBIENT_GLOW_TOP,
@@ -491,6 +491,9 @@ impl BeatsApp {
         self.page = target;
         self.track_filter.clear();
         self.selected_track = None;
+        self.rename_playlist_id = None;
+        self.rename_playlist_buf.clear();
+        self.rename_playlist_focus = false;
         self.refresh_page_data();
         if is_discovery && !self.track_cache.is_empty() {
             let ids: Vec<i64> = self.track_cache.iter().map(|t| t.id).collect();

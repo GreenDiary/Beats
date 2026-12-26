@@ -382,6 +382,10 @@ impl BeatsApp {
                         self.queue_drag_from = None;
                         self.queue_drag_origin = None;
                         self.queue_drag_active = false;
+                    } else if self.rename_playlist_id.is_some() {
+                        self.rename_playlist_id = None;
+                        self.rename_playlist_buf.clear();
+                        self.rename_playlist_focus = false;
                     } else if self.window_fullscreen || self.fullscreen_np {
                         self.request_fullscreen(ctx, false, false);
                     } else if self.selected_track.is_some() {
