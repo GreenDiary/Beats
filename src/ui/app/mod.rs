@@ -244,7 +244,7 @@ pub struct BeatsApp {
     last_row_play: Option<(i64, Instant)>,
     pub shaped_text: ShapedTextCache,
     pub tag_editor: TagEditorState,
-    tag_edit_resume: Option<(i64, f64, bool)>,
+    tag_edit_resume: Option<i64>,
     pub lyrics_search: LyricsSearchState,
 
     bg_tx: Sender<BgResult>,

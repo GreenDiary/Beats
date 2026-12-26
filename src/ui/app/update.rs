@@ -122,12 +122,12 @@ impl eframe::App for BeatsApp {
             }
             self.refresh_caches();
         }
-        if !self.tag_editor.busy {
-            if let Some((tid, pos, was_playing)) = self.tag_edit_resume.take() {
+        if self.tag_editor.busy {
+            ctx.request_repaint_after(Duration::from_millis(66));
+        } else if let Some(tid) = self.tag_edit_resume.take() {
                 self.art.invalidate(tid);
                 self.smtc_cover_track_id = None;
-                self.player.reload_current_at(tid, pos, was_playing, &self.settings);
-            }
+                self.player.reopen_current_after_write(tid, &self.settings);
         }
         // Low-RAM idle / minimized handling: release unused cover textures & trim Windows working set
         if playing && self.last_session_save.elapsed() >= Duration::from_secs(15) {
@@ -631,7 +631,7 @@ impl eframe::App for BeatsApp {
                 });
             });
 
-        let mut lyr_embed_resume: Option<(i64, f64, bool)> = None;
+        let mut lyr_embed_resume: Option<i64> = None;
         if let Some((saved_lyr, provider)) = self.lyrics_search.show(
             ctx,
             &self.settings.lyrics_batch_mode,
@@ -643,9 +643,7 @@ impl eframe::App for BeatsApp {
                     .as_ref()
                     .is_some_and(|c| c.id == tr.id || c.path.eq_ignore_ascii_case(&tr.path));
                 if is_cur {
-                    let pos = self.player.engine.position();
-                    let was_playing = self.player.engine.state == PlaybackState::Playing;
-                    lyr_embed_resume = Some((tr.id, pos, was_playing));
+                    lyr_embed_resume = Some(tr.id);
                     self.player.engine.release_file_handles();
                 } else {
                     self.player.engine.release_preloaded_next();
@@ -655,8 +653,8 @@ impl eframe::App for BeatsApp {
             self.current_lyrics = Lyrics::from_text(&saved_lyr, &provider);
             self.toast(&format!("Lyrics saved ({provider})"));
         }
-        if let Some((tid, pos, was_playing)) = lyr_embed_resume {
-            self.player.reload_current_at(tid, pos, was_playing, &self.settings);
+        if let Some(tid) = lyr_embed_resume {
+            self.player.reopen_current_after_write(tid, &self.settings);
         }
         self.tag_editor.show(
             ctx,
@@ -675,9 +673,7 @@ impl eframe::App for BeatsApp {
                 });
                 if let Some(tid) = cur_hit {
                     if self.tag_edit_resume.is_none() {
-                        let pos = self.player.engine.position();
-                        let was_playing = self.player.engine.state == PlaybackState::Playing;
-                        self.tag_edit_resume = Some((tid, pos, was_playing));
+                        self.tag_edit_resume = Some(tid);
                     }
                     self.player.engine.release_file_handles();
                 } else {

@@ -428,6 +428,10 @@ enum EngineCmd {
     SetExclusiveMode(bool),
     SetNextTrack(Option<TrackSource>),
     ReleaseHandles(Sender<()>),
+    ReopenCurrent {
+        track_id: i64,
+        new_path: String,
+    },
     ReleasePreloadedNext(Sender<()>),
     Shutdown,
 }
@@ -579,14 +583,19 @@ impl AudioEngine {
         let _ = self.cmd_tx.send(EngineCmd::Stop);
     }
 
-    /// Synchronously drops all open audio decoder file handles (active + preloaded next) so
-    /// Windows allows atomic tag/artwork replacement on the currently playing audio file.
-    pub fn release_file_handles(&mut self) {
-        self.paused.store(true, Ordering::Relaxed);
-        self.state = PlaybackState::Stopped;
+    /// Synchronously drops open local decoder file handles while keeping the live in-memory
+    /// SPSC ring buffer (~2.0 s headroom) playing uninterrupted so Windows tag/artwork/lyrics
+    /// writes finish with zero audible flicker or playback pause.
+    pub fn release_file_handles(&self) {
         let (tx, rx) = mpsc::channel();
         let _ = self.cmd_tx.send(EngineCmd::ReleaseHandles(tx));
         let _ = rx.recv_timeout(Duration::from_millis(400));
+    }
+
+    /// Reopens the currently playing local track's decoder in-place after an atomic file write
+    /// and seeks to the exact tail of the live SPSC ring buffer without flushing a single frame.
+    pub fn reopen_current(&self, track_id: i64, new_path: String) {
+        let _ = self.cmd_tx.send(EngineCmd::ReopenCurrent { track_id, new_path });
     }
 
     /// Synchronously drops only the preloaded gapless next-track decoder handle without
@@ -760,6 +769,8 @@ fn producer_loop(
     let mut stream_sr: u32 = 0;
     let mut stream_open = false;
     let mut awaiting_first_frames = false;
+    let mut released_resume_pos: Option<f64> = None;
+    let mut released_eof_drain = false;
 
     fn open_resolved(
         resolved: ResolvedStream,
@@ -933,17 +944,17 @@ fn producer_loop(
                     let _ = ack.send(());
                 }
                 EngineCmd::ReleaseHandles(ack) => {
-                    load_gen = load_gen.wrapping_add(1);
-                    if let Some(pl) = pending_load.take() {
-                        pl.cancel.store(true, Ordering::Relaxed);
+                    if active_dec.is_some()
+                        && active_src.as_ref().is_some_and(|s| s.source_kind == "local")
+                    {
+                        let sr = stream_sr.max(1) as f64;
+                        let base = f64::from_bits(base_pos_bits.load(Ordering::Relaxed));
+                        let played = played_frames.load(Ordering::Relaxed);
+                        let queued = ring.len() as u64;
+                        released_resume_pos = Some(base + (played + queued) as f64 / sr);
+                        active_dec = None;
+                        active_resamp = None;
                     }
-                    suspended_stream = None;
-                    load_tier = 0;
-                    paused_at = None;
-                    unpaused_at = None;
-                    active_dec = None;
-                    active_resamp = None;
-                    active_src = None;
                     next_dec = None;
                     if let Some((c, _)) = pending_next_rx.take() {
                         c.store(true, Ordering::Relaxed);
@@ -952,12 +963,62 @@ fn producer_loop(
                     preload_failed_for = None;
                     xf_total = 0;
                     xf_pos = 0;
-                    awaiting_first_frames = false;
-                    paused.store(true, Ordering::Relaxed);
-                    ring.request_flush();
                     let _ = ack.send(());
                 }
+                EngineCmd::ReopenCurrent { track_id, new_path } => {
+                    let is_target = active_src
+                        .as_ref()
+                        .is_some_and(|s| s.track_id == track_id && s.source_kind == "local")
+                        && active_dec.is_none();
+                    if is_target {
+                        let dur = if let Some(ref mut src) = active_src {
+                            src.path = new_path.clone();
+                            src.duration
+                        } else {
+                            0.0
+                        };
+                        let target_sec = released_resume_pos.take().unwrap_or_else(|| {
+                            let sr = stream_sr.max(1) as f64;
+                            let base = f64::from_bits(base_pos_bits.load(Ordering::Relaxed));
+                            let played = played_frames.load(Ordering::Relaxed);
+                            base + (played + ring.len() as u64) as f64 / sr
+                        });
+                        if dur > 0.5 && target_sec >= dur - 0.08 {
+                            // Remaining tail of the track is already decoded inside `ring`;
+                            // let it finish draining naturally instead of seeking past EOF.
+                            released_eof_drain = true;
+                        } else {
+                            let safe_target = if dur > 0.5 {
+                                target_sec.clamp(0.0, (dur - 0.08).max(0.0))
+                            } else {
+                                target_sec.max(0.0)
+                            };
+                            match open_decoder(&new_path, HashMap::new(), safe_target, dur) {
+                                Ok(dec) => {
+                                    let dsr = dec.format().sample_rate.max(8000);
+                                    active_resamp = if stream_sr > 0 && dsr != stream_sr {
+                                        Some(LinearResampler::new(dsr, stream_sr))
+                                    } else {
+                                        None
+                                    };
+                                    active_dec = Some(dec);
+                                }
+                                Err(e) => {
+                                    paused.store(true, Ordering::Relaxed);
+                                    let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Paused));
+                                    let _ = ev_tx.send(EngineEvent::Error(format!(
+                                        "Reopen after tag edit failed: {e}"
+                                    )));
+                                }
+                            }
+                        }
+                    } else {
+                        released_resume_pos = None;
+                    }
+                }
                 EngineCmd::Stop => {
+                    released_resume_pos = None;
+                    released_eof_drain = false;
                     load_gen = load_gen.wrapping_add(1);
                     if let Some(pl) = pending_load.take() {
                         pl.cancel.store(true, Ordering::Relaxed);
@@ -988,7 +1049,14 @@ fn producer_loop(
                     let _ = ev_tx.send(EngineEvent::StateChanged(PlaybackState::Stopped));
                 }
                 EngineCmd::Seek(sec) => {
-                    if let Some(ref pl) = pending_load {
+                    released_eof_drain = false;
+                    if released_resume_pos.is_some() && active_dec.is_none() {
+                        let target_sec = sec.max(0.0);
+                        released_resume_pos = Some(target_sec);
+                        ring.request_flush();
+                        played_frames.store(0, Ordering::Relaxed);
+                        base_pos_bits.store(target_sec.to_bits(), Ordering::Relaxed);
+                    } else if let Some(ref pl) = pending_load {
                         let target_sec = sec.max(0.0);
                         pl.seek_bits.store(target_sec.to_bits(), Ordering::Relaxed);
                         base_pos_bits.store(target_sec.to_bits(), Ordering::Relaxed);
@@ -1054,6 +1122,8 @@ fn producer_loop(
                     start_sec,
                     autoplay,
                 } => {
+                    released_resume_pos = None;
+                    released_eof_drain = false;
                     load_gen = load_gen.wrapping_add(1);
                     let my_gen = load_gen;
                     if let Some(pl) = pending_load.take() {
@@ -1410,6 +1480,13 @@ fn producer_loop(
         // Sample-rate-scaled buffer headroom (~2.0s ahead, leaving slack in the 262k lock-free ring)
         let max_queued = ((stream_sr as usize).max(48_000) * 2).min(RING_CAP - BLOCK_FRAMES * 4);
         let queued = ring.len();
+        if released_eof_drain && active_dec.is_none() && !paused.load(Ordering::Relaxed) && queued == 0 {
+            released_eof_drain = false;
+            if let Some(finished_src) = active_src.take() {
+                let _ = ev_tx.send(EngineEvent::TrackEnded(finished_src));
+            }
+            continue;
+        }
         if active_dec.is_none() || paused.load(Ordering::Relaxed) || queued >= max_queued {
             thread::sleep(Duration::from_millis(5));
             continue;

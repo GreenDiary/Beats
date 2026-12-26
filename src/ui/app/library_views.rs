@@ -136,10 +136,14 @@ impl BeatsApp {
                             ui.painter().circle_filled(
                                 ok_center,
                                 10.5,
-                                Color32::from_rgba_unmultiplied(30, 215, 96, 30),
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 14),
                             );
                         }
-                        let ok_col = if ok_resp.hovered() { ACCENT_GREEN } else { ACCENT_WHITE };
+                        let ok_col = if ok_resp.hovered() {
+                            Color32::from_rgb(138, 196, 158)
+                        } else {
+                            TEXT_SECONDARY
+                        };
                         paint_check_circle_icon(ui.painter(), ok_center, 18.0, ok_col);
                         if ok_resp.clicked() {
                             *commit = Some((pid, rename_buf.clone()));
@@ -154,10 +158,14 @@ impl BeatsApp {
                             ui.painter().circle_filled(
                                 cx_center,
                                 10.5,
-                                Color32::from_rgba_unmultiplied(235, 87, 87, 30),
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 14),
                             );
                         }
-                        let cx_col = if cx_resp.hovered() { ACCENT_RED } else { TEXT_SECONDARY };
+                        let cx_col = if cx_resp.hovered() {
+                            Color32::from_rgb(200, 138, 138)
+                        } else {
+                            TEXT_SECONDARY
+                        };
                         paint_x_circle_icon(ui.painter(), cx_center, 18.0, cx_col);
                         if cx_resp.clicked() {
                             *cancel = true;
