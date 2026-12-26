@@ -1,11 +1,16 @@
 //! Multi-format audio decoder: Symphonia native decoding + FFmpeg subprocess pipe fallback.
 use std::collections::HashMap;
 use std::fs::File;
+#[cfg(feature = "desktop-subprocesses")]
 use std::io::Read;
 use std::path::Path;
+#[cfg(feature = "desktop-subprocesses")]
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
+#[cfg(feature = "desktop-subprocesses")]
 use std::sync::{Arc, Mutex};
+#[cfg(feature = "desktop-subprocesses")]
 use std::thread;
+#[cfg(feature = "desktop-subprocesses")]
 use std::time::Duration;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
@@ -274,6 +279,27 @@ impl AudioDecoder for SymphoniaDecoder {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(feature = "desktop-subprocesses")]
+mod desktop_subprocesses {
+    use super::*;
+
+    pub fn kill_process_tree(child: &mut Child) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let pid = child.id().to_string();
+            let mut tk = Command::new("taskkill");
+            tk.creation_flags(0x08000000)
+                .args(["/PID", &pid, "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let _ = tk.status();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
 struct ProbedAudio {
     sample_rate: u32,
     bit_depth: u32,
@@ -709,32 +735,6 @@ pub fn find_binary(name: &str) -> Option<String> {
     None
 }
 
-pub fn open_decoder(
-    path_or_url: &str,
-    headers: HashMap<String, String>,
-    start_sec: f64,
-    known_duration: f64,
-) -> Result<Box<dyn AudioDecoder>, String> {
-    if !path_or_url.starts_with("http://") && !path_or_url.starts_with("https://") {
-        let p = Path::new(path_or_url);
-        if let Ok(mut dec) = SymphoniaDecoder::open(p) {
-            if start_sec > 0.05 {
-                let _ = dec.seek(start_sec);
-            }
-            return Ok(Box::new(dec));
-        }
-    }
-    let ffmpeg = find_binary("ffmpeg")
-        .ok_or_else(|| "FFmpeg not found (needed for streams or exotic codecs)".to_string())?;
-    let dec = FfmpegPipeDecoder::open(
-        path_or_url.to_string(),
-        headers,
-        ffmpeg,
-        start_sec,
-        known_duration,
-    )?;
-    Ok(Box::new(dec))
-}
 
 /// Bulletproof zero-disk streaming decoder: pipes `yt-dlp -o -` directly into `ffmpeg -i pipe:0`
 /// purely in RAM so yt-dlp handles SABR, PO tokens, TLS, cookies, and 403 retries natively.
@@ -852,7 +852,7 @@ impl YtDlpPipeDecoder {
         let mut ff_child = match ff.spawn() {
             Ok(c) => c,
             Err(e) => {
-                crate::library::streaming::kill_process_tree(&mut yt_child);
+                kill_process_tree(&mut yt_child);
                 return Err(format!("failed to launch ffmpeg ({}): {e}", self.ffmpeg_bin));
             }
         };
@@ -878,7 +878,7 @@ impl YtDlpPipeDecoder {
             let _ = ff.wait();
         }
         if let Some(mut yt) = self.ytdlp_child.take() {
-            crate::library::streaming::kill_process_tree(&mut yt);
+            kill_process_tree(&mut yt);
         }
         if let Some(h) = self.ffmpeg_err_thread.take() {
             let _ = h.join();
@@ -972,6 +972,7 @@ pub fn open_ytdlp_pipe_decoder(
     Ok(Box::new(dec))
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1010,3 +1011,42 @@ mod tests {
         assert!(p128.lossless);
     }
 }
+}
+#[cfg(feature = "desktop-subprocesses")]
+pub use desktop_subprocesses::{find_binary, open_ytdlp_pipe_decoder, FfmpegPipeDecoder, YtDlpPipeDecoder};
+
+pub fn open_decoder(
+    path_or_url: &str,
+    headers: HashMap<String, String>,
+    start_sec: f64,
+    known_duration: f64,
+) -> Result<Box<dyn AudioDecoder>, String> {
+    if !path_or_url.starts_with("http://") && !path_or_url.starts_with("https://") {
+        let p = Path::new(path_or_url);
+        if let Ok(mut dec) = SymphoniaDecoder::open(p) {
+            if start_sec > 0.05 {
+                let _ = dec.seek(start_sec);
+            }
+            return Ok(Box::new(dec));
+        }
+    }
+    #[cfg(feature = "desktop-subprocesses")]
+    {
+        let ffmpeg = find_binary("ffmpeg")
+            .ok_or_else(|| "FFmpeg not found (needed for streams or exotic codecs)".to_string())?;
+        let dec = FfmpegPipeDecoder::open(
+            path_or_url.to_string(),
+            headers,
+            ffmpeg,
+            start_sec,
+            known_duration,
+        )?;
+        Ok(Box::new(dec))
+    }
+    #[cfg(not(feature = "desktop-subprocesses"))]
+    {
+        let _ = (headers, known_duration);
+        Err("Unsupported audio format (Symphonia could not decode this file)".to_string())
+    }
+}
+
