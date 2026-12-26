@@ -1,0 +1,27 @@
+[package]
+name = "beats-core"
+version = "2.0.5"
+edition = "2021"
+description = "Platform-agnostic audio decoding, DSP, SQLite library, and lyrics core for Beats"
+authors = ["GreenDiary"]
+license = "MIT"
+repository = "https://github.com/GreenDiary/Beats"
+
+[features]
+default = []
+desktop-subprocesses = []
+desktop-watch = ["dep:notify"]
+
+[dependencies]
+symphonia = { version = "0.5", features = ["all"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+lofty = "0.21"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "ico"] }
+walkdir = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+urlencoding = "2"
+directories = "5"
+regex = "1"
+notify = { version = "6", optional = true }

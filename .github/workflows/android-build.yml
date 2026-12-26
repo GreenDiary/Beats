@@ -1,0 +1,75 @@
+name: Build Beats Android Core & APK
+
+on:
+  push:
+    branches: ["android-*", "main"]
+    paths:
+      - "crates/beats-core/**"
+      - "crates/beats-android-ffi/**"
+      - "android/**"
+      - ".github/workflows/android-build.yml"
+  workflow_dispatch:
+
+env:
+  ANDROID_ABI: arm64-v8a
+  ANDROID_PLATFORM: 26
+
+jobs:
+  build-android-core:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Verify Android NDK path
+        run: |
+          echo "ANDROID_NDK_HOME=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}" >> "$GITHUB_ENV"
+
+      - name: Build libbeats_android_ffi.so (arm64-v8a)
+        run: |
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cargo ndk -t arm64-v8a -p ${{ env.ANDROID_PLATFORM }} \
+            -o android/app/src/main/jniLibs \
+            build -p beats-android-ffi --release
+
+      - name: Generate UniFFI Kotlin bindings
+        run: |
+          mkdir -p android/app/src/main/java
+          cargo run -p beats-android-ffi --bin uniffi-bindgen -- \
+            generate \
+            --library target/aarch64-linux-android/release/libbeats_android_ffi.so \
+            --language kotlin \
+            --out-dir android/app/src/main/java
+
+      - name: Upload native .so & UniFFI Kotlin bindings
+        uses: actions/upload-artifact@v4
+        with:
+          name: beats-android-ffi-arm64
+          path: |
+            android/app/src/main/jniLibs/arm64-v8a/libbeats_android_ffi.so
+            android/app/src/main/java/uniffi/
+
+      - name: Build Android APK (when android/ Gradle wrapper exists)
+        if: hashFiles('android/gradlew') != ''
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload Android APK (when built)
+        if: hashFiles('android/app/build/outputs/apk/debug/*.apk') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: beats-android-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
