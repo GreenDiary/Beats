@@ -3,12 +3,12 @@
 use crate::audio::analyzer::{AnalysisSummary, SharedAnalyzer};
 use crate::audio::decoder::{open_decoder, open_ytdlp_pipe_decoder, AudioDecoder, StreamFormat};
 use crate::audio::dsp::{DspChain, DspParams, LinearResampler};
+use crate::audio::ring::{SpscAudioRing, RING_CAP};
 use crate::audio::wasapi_exclusive::WasapiExclusiveBackend;
 use cpal::traits::{DeviceTrait, HostTrait};
 use rodio::{OutputStream, OutputStreamHandle, Sink, Source};
-use std::cell::UnsafeCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
@@ -16,10 +16,6 @@ use std::time::{Duration, Instant};
 
 const BLOCK_FRAMES: usize = 2048;
 const AUDIO_CHUNK_FRAMES: usize = 512;
-/// Power-of-two lock-free SPSC ring capacity: 262,144 stereo frames = 2.0 MB fixed RAM
-/// (~5.9s at 44.1 kHz, ~5.5s at 48 kHz, ~2.7s at 96 kHz, ~1.36s at 192 kHz).
-const RING_CAP: usize = 262_144;
-const RING_MASK: usize = RING_CAP - 1;
 
 #[derive(Debug, Clone)]
 pub struct TrackSource {
@@ -140,126 +136,7 @@ pub fn list_output_devices() -> Vec<String> {
 /// Producer (`beats-audio` thread) only writes `tail` and `drop_until`/`flush_gen`.
 /// Consumer (real-time audio callback) only writes `head`.
 /// Zero mutexes and zero heap allocations on the real-time audio callback thread.
-pub(crate) struct SpscAudioRing {
-    buf: Box<[UnsafeCell<[f32; 2]>]>,
-    head: AtomicUsize,
-    tail: AtomicUsize,
-    drop_until: AtomicUsize,
-    flush_gen: AtomicU64,
-}
-
-// SAFETY: Single producer writes strictly into `[tail .. head + RING_CAP)` and publishes with
-// Release ordering. Single consumer reads strictly from `[head .. tail)` after Acquire ordering
-// and advances `head` with Release ordering. Disjoint slots are never mutably aliased.
-unsafe impl Sync for SpscAudioRing {}
-unsafe impl Send for SpscAudioRing {}
-
-impl SpscAudioRing {
-    fn new() -> Self {
-        let mut v = Vec::with_capacity(RING_CAP);
-        for _ in 0..RING_CAP {
-            v.push(UnsafeCell::new([0.0_f32, 0.0_f32]));
-        }
-        Self {
-            buf: v.into_boxed_slice(),
-            head: AtomicUsize::new(0),
-            tail: AtomicUsize::new(0),
-            drop_until: AtomicUsize::new(0),
-            flush_gen: AtomicU64::new(0),
-        }
-    }
-
-    /// Approximate number of unplayed frames queued (called from producer thread).
-    #[inline]
-    fn len(&self) -> usize {
-        let tail = self.tail.load(Ordering::Relaxed);
-        let head = self.head.load(Ordering::Acquire);
-        let du = self.drop_until.load(Ordering::Acquire);
-        let eff_head = if du.wrapping_sub(head) <= RING_CAP && tail.wrapping_sub(du) <= RING_CAP {
-            du
-        } else {
-            head
-        };
-        tail.wrapping_sub(eff_head).min(RING_CAP)
-    }
-
-    /// Lock-free flush request (called from producer on Stop/Seek/Load).
-    #[inline]
-    fn request_flush(&self) {
-        let tail = self.tail.load(Ordering::Relaxed);
-        self.drop_until.store(tail, Ordering::Release);
-        self.flush_gen.fetch_add(1, Ordering::Release);
-    }
-
-    /// Push stereo frames into the ring (producer thread only). Returns number of frames pushed.
-    #[inline]
-    fn push_slice(&self, frames: &[[f32; 2]]) -> usize {
-        let tail = self.tail.load(Ordering::Relaxed);
-        let head = self.head.load(Ordering::Acquire);
-        let used = tail.wrapping_sub(head);
-        let free = RING_CAP.saturating_sub(used);
-        let n = frames.len().min(free);
-        for (i, &frame) in frames.iter().take(n).enumerate() {
-            // SAFETY: Slot is within `[tail .. head + RING_CAP)` owned exclusively by producer.
-            unsafe {
-                *self.buf[tail.wrapping_add(i) & RING_MASK].get() = frame;
-            }
-        }
-        if n > 0 {
-            self.tail.store(tail.wrapping_add(n), Ordering::Release);
-        }
-        n
-    }
-
-    /// Apply any pending producer flush immediately (safe to call even when paused).
-    #[inline]
-    fn sync_flush(&self, local_buf: &mut Vec<[f32; 2]>, local_pos: &mut usize, local_gen: &mut u64) {
-        let cur_gen = self.flush_gen.load(Ordering::Acquire);
-        if cur_gen != *local_gen {
-            let head = self.head.load(Ordering::Relaxed);
-            let target = self.drop_until.load(Ordering::Acquire);
-            let tail = self.tail.load(Ordering::Acquire);
-            if target.wrapping_sub(head) <= RING_CAP && tail.wrapping_sub(target) <= RING_CAP {
-                self.head.store(target, Ordering::Release);
-            }
-            local_buf.clear();
-            *local_pos = 0;
-            *local_gen = cur_gen;
-        }
-    }
-
-    /// Pop up to `max_frames` stereo frames into `dst` (consumer audio callback only).
-    #[inline]
-    fn pop_into(&self, dst: &mut Vec<[f32; 2]>, max_frames: usize, local_gen: &mut u64) {
-        let mut head = self.head.load(Ordering::Relaxed);
-        let cur_gen = self.flush_gen.load(Ordering::Acquire);
-        if cur_gen != *local_gen {
-            let target = self.drop_until.load(Ordering::Acquire);
-            let tail = self.tail.load(Ordering::Acquire);
-            if target.wrapping_sub(head) <= RING_CAP && tail.wrapping_sub(target) <= RING_CAP {
-                head = target;
-                self.head.store(head, Ordering::Release);
-            }
-            dst.clear();
-            *local_gen = cur_gen;
-        }
-        let tail = self.tail.load(Ordering::Acquire);
-        let avail = tail.wrapping_sub(head);
-        let take = avail.min(max_frames);
-        if take == 0 {
-            return;
-        }
-        for i in 0..take {
-            // SAFETY: Producer published `[head .. tail)` with Release ordering and will not
-            // overwrite these slots until `head` is advanced below with Release ordering.
-            let f = unsafe { *self.buf[head.wrapping_add(i) & RING_MASK].get() };
-            dst.push(f);
-        }
-        self.head.store(head.wrapping_add(take), Ordering::Release);
-    }
-}
-
-/// Custom `rodio::Source<Item = f32>` pulling stereo frames from the lock-free SPSC ring
+pub(crate) /// Custom `rodio::Source<Item = f32>` pulling stereo frames from the lock-free SPSC ring
 /// in 512-frame batches with zero mutexes on the real-time audio callback thread.
 pub struct BeatsAudioSource {
     ring: Arc<SpscAudioRing>,
@@ -296,7 +173,7 @@ impl BeatsAudioSource {
     ) -> Self {
         let fade_samples = ((sample_rate as f32) * (fade_pause_ms.max(10) as f32 / 1000.0)).max(1.0);
         // Start one behind current flush_gen so any pending flush is applied immediately on first pop
-        let initial_gen = ring.flush_gen.load(Ordering::Acquire).wrapping_sub(1);
+        let initial_gen = ring.flush_gen().wrapping_sub(1);
         Self {
             ring,
             played_frames,
@@ -319,7 +196,7 @@ impl BeatsAudioSource {
 
     #[inline]
     fn pop_frame(&mut self) -> Option<[f32; 2]> {
-        let cur_gen = self.ring.flush_gen.load(Ordering::Acquire);
+        let cur_gen = self.ring.flush_gen();
         if cur_gen != self.local_gen || self.local_pos >= self.local_buf.len() {
             self.local_buf.clear();
             self.local_pos = 0;
@@ -1832,7 +1709,7 @@ mod tests {
     #[test]
     fn spsc_ring_push_pop_and_flush() {
         let ring = SpscAudioRing::new();
-        let mut gen = ring.flush_gen.load(Ordering::Acquire);
+        let mut gen = ring.flush_gen();
         let input: Vec<[f32; 2]> = (0..1024).map(|i| [i as f32, -(i as f32)]).collect();
         assert_eq!(ring.push_slice(&input), 1024);
         assert_eq!(ring.len(), 1024);
