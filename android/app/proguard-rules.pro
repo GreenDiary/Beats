@@ -1,0 +1,3 @@
+-keep class uniffi.beats_android_ffi.** { *; }
+-keep class com.sun.jna.** { *; }
+-keep class * implements com.sun.jna.** { *; }

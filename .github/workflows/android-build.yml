@@ -62,14 +62,23 @@ jobs:
             android/app/src/main/jniLibs/arm64-v8a/libbeats_android_ffi.so
             android/app/src/main/java/uniffi/
 
-      - name: Build Android APK (when android/ Gradle wrapper exists)
-        if: hashFiles('android/gradlew') != ''
-        working-directory: android
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug
+      - name: Set up JDK 17 for Android Gradle Plugin
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
 
-      - name: Upload Android APK (when built)
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Build Beats Android Debug APK
+        if: hashFiles('android/settings.gradle.kts') != ''
+        working-directory: android
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload Beats Android Debug APK
         if: hashFiles('android/app/build/outputs/apk/debug/*.apk') != ''
         uses: actions/upload-artifact@v4
         with:
