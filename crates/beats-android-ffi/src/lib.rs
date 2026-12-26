@@ -1146,7 +1146,7 @@ impl BeatsCoreHandle {
             .state
             .lock()
             .map_err(|_| BeatsFfiError::Internal {
-                message: "state lock poisoned".into(),
+                detail: "state lock poisoned".into(),
             })?;
         st.lib
             .create_playlist(name.trim(), None, None, None)
@@ -1158,7 +1158,7 @@ impl BeatsCoreHandle {
             .state
             .lock()
             .map_err(|_| BeatsFfiError::Internal {
-                message: "state lock poisoned".into(),
+                detail: "state lock poisoned".into(),
             })?;
         st.lib
             .rename_playlist(playlist_id, new_name.trim())
@@ -1203,7 +1203,7 @@ impl BeatsCoreHandle {
             .state
             .lock()
             .map_err(|_| BeatsFfiError::Internal {
-                message: "state lock poisoned".into(),
+                detail: "state lock poisoned".into(),
             })?;
         let pid = st
             .lib
@@ -1230,7 +1230,7 @@ impl BeatsCoreHandle {
             .state
             .lock()
             .map_err(|_| BeatsFfiError::Internal {
-                message: "state lock poisoned".into(),
+                detail: "state lock poisoned".into(),
             })?;
         let tracks = st.lib.playlist_tracks(playlist_id);
         let mut out = String::from("#EXTM3U\n");

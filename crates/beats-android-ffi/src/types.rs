@@ -8,13 +8,13 @@ use uniffi::{Enum, Record};
 
 #[derive(Debug, Error, uniffi::Error)]
 pub enum BeatsFfiError {
-    #[error("{message}")]
-    Internal { message: String },
+    #[error("{detail}")]
+    Internal { detail: String },
 }
 
 impl From<String> for BeatsFfiError {
-    fn from(message: String) -> Self {
-        Self::Internal { message }
+    fn from(detail: String) -> Self {
+        Self::Internal { detail }
     }
 }
 
@@ -101,7 +101,7 @@ impl From<&Track> for FfiTrack {
             lossless: t.lossless,
             is_hires,
             quality_badge,
-            spec_line: parts.join(" · "),
+            spec_line: parts.join(" Â· "),
         }
     }
 }
