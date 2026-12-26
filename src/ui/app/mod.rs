@@ -241,6 +241,7 @@ pub struct BeatsApp {
     last_row_play: Option<(i64, Instant)>,
     pub shaped_text: ShapedTextCache,
     pub tag_editor: TagEditorState,
+    tag_edit_resume: Option<(i64, f64, bool)>,
     pub lyrics_search: LyricsSearchState,
 
     bg_tx: Sender<BgResult>,
@@ -394,6 +395,7 @@ impl BeatsApp {
             last_row_play: None,
             shaped_text: ShapedTextCache::new(),
             tag_editor: TagEditorState::new(),
+            tag_edit_resume: None,
             lyrics_search: LyricsSearchState::new(),
             bg_tx,
             bg_rx,

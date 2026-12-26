@@ -123,7 +123,7 @@ impl BeatsApp {
                         }
                         ui.add_space(6.0);
 
-                        let pill_w = ui.available_width().max(116.0);
+                        let pill_w = (ui.available_width() - 4.0).max(116.0);
                         let search_id = ui.id().with("global_pill_search");
                         let is_focused = ctx.memory(|m| m.has_focus(search_id));
                         let pill_fill = if is_focused {
@@ -142,7 +142,9 @@ impl BeatsApp {
                             .rounding(Rounding::same(999.0))
                             .inner_margin(egui::Margin::symmetric(14.0, 6.0))
                             .show(ui, |ui| {
-                                ui.set_width((pill_w - 28.0).max(76.0));
+                                let inner_w = (pill_w - 28.0).max(76.0);
+                                ui.set_width(inner_w);
+                                ui.set_max_width(inner_w);
                                 ui.set_height(26.0);
                                 ui.horizontal_centered(|ui| {
                                     let (ic_rect, ic_resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
@@ -155,12 +157,18 @@ impl BeatsApp {
                                     );
                                     ui.add_space(4.0);
                                     let has_text = !self.global_search.is_empty();
-                                    let clear_reserve = if has_text { 26.0 } else { 0.0 };
+                                    let clear_reserve = if has_text {
+                                        20.0 + ui.spacing().item_spacing.x + 2.0
+                                    } else {
+                                        0.0
+                                    };
                                     let edit_w = (ui.available_width() - clear_reserve).max(40.0);
                                     let search_resp = ui.add_sized(
                                         vec2(edit_w, 22.0),
                                         egui::TextEdit::singleline(&mut self.global_search)
                                             .id(search_id)
+                                            .desired_width(edit_w)
+                                            .clip_text(true)
                                             .frame(false)
                                             .hint_text(
                                                 RichText::new("What do you want to play?")

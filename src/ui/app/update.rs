@@ -117,9 +117,17 @@ impl eframe::App for BeatsApp {
             if let Some(ref cur) = self.player.current {
                 if modified_tag_ids.contains(&cur.id) {
                     self.player.current = self.lib.get_track(cur.id);
+                    self.smtc_cover_track_id = None;
                 }
             }
             self.refresh_caches();
+        }
+        if !self.tag_editor.busy {
+            if let Some((tid, pos, was_playing)) = self.tag_edit_resume.take() {
+                self.art.invalidate(tid);
+                self.smtc_cover_track_id = None;
+                self.player.reload_current_at(tid, pos, was_playing, &self.settings);
+            }
         }
         // Low-RAM idle / minimized handling: release unused cover textures & trim Windows working set
         if playing && self.last_session_save.elapsed() >= Duration::from_secs(15) {
@@ -530,11 +538,11 @@ impl eframe::App for BeatsApp {
                             ui.add_space(12.0);
                             let mut edit_folder = None;
                             for (path, cnt) in self.lib.list_folders() {
-                                let card_resp = card_frame()
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            let path_max_w = (ui.available_width() - 165.0).max(80.0);
-                                            ui.vertical(|ui| {
+                                card_frame().show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let path_max_w = (ui.available_width() - 165.0).max(80.0);
+                                        let info_resp = ui
+                                            .vertical(|ui| {
                                                 ui.set_max_width(path_max_w);
                                                 ui.add(
                                                     egui::Label::new(
@@ -543,29 +551,29 @@ impl eframe::App for BeatsApp {
                                                     .truncate(),
                                                 );
                                                 ui.label(RichText::new(format!("{cnt} tracks")).small().color(TEXT_SECONDARY));
-                                            });
-                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                if chip_button(ui, "Remove", false).clicked() {
-                                                    self.lib.remove_folder(&path);
-                                                    self.scanner.refresh_watch(self.settings.watch_folders);
-                                                    self.refresh_caches();
-                                                }
-                                                if cnt > 0 && chip_button(ui, "Edit Tags", false).clicked() {
+                                            })
+                                            .response
+                                            .interact(Sense::click());
+                                        if cnt > 0 {
+                                            info_resp.context_menu(|ui| {
+                                                if ui.button("Edit tags…").clicked() {
                                                     edit_folder = Some(path.clone());
+                                                    ui.close_menu();
                                                 }
                                             });
-                                        });
-                                    })
-                                    .response
-                                    .interact(Sense::click());
-                                if cnt > 0 {
-                                    card_resp.context_menu(|ui| {
-                                        if ui.button("Edit tags…").clicked() {
-                                            edit_folder = Some(path.clone());
-                                            ui.close_menu();
                                         }
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if chip_button(ui, "Remove", false).clicked() {
+                                                self.lib.remove_folder(&path);
+                                                self.scanner.refresh_watch(self.settings.watch_folders);
+                                                self.refresh_caches();
+                                            }
+                                            if cnt > 0 && chip_button(ui, "Edit Tags", false).clicked() {
+                                                edit_folder = Some(path.clone());
+                                            }
+                                        });
                                     });
-                                }
+                                });
                                 ui.add_space(6.0);
                             }
                             if let Some(folder_path) = edit_folder {
@@ -623,14 +631,60 @@ impl eframe::App for BeatsApp {
                 });
             });
 
-        if let Some((saved_lyr, provider)) =
-            self.lyrics_search
-                .show(ctx, &self.settings.lyrics_batch_mode, &mut self.shaped_text)
-        {
+        let mut lyr_embed_resume: Option<(i64, f64, bool)> = None;
+        if let Some((saved_lyr, provider)) = self.lyrics_search.show(
+            ctx,
+            &self.settings.lyrics_batch_mode,
+            &mut self.shaped_text,
+            |tr| {
+                let is_cur = self
+                    .player
+                    .current
+                    .as_ref()
+                    .is_some_and(|c| c.id == tr.id || c.path.eq_ignore_ascii_case(&tr.path));
+                if is_cur {
+                    let pos = self.player.engine.position();
+                    let was_playing = self.player.engine.state == PlaybackState::Playing;
+                    lyr_embed_resume = Some((tr.id, pos, was_playing));
+                    self.player.engine.release_file_handles();
+                } else {
+                    self.player.engine.release_preloaded_next();
+                }
+            },
+        ) {
             self.current_lyrics = Lyrics::from_text(&saved_lyr, &provider);
             self.toast(&format!("Lyrics saved ({provider})"));
         }
-        self.tag_editor.show(ctx, &self.lib, &self.settings.folder_art_names);
+        if let Some((tid, pos, was_playing)) = lyr_embed_resume {
+            self.player.reload_current_at(tid, pos, was_playing, &self.settings);
+        }
+        self.tag_editor.show(
+            ctx,
+            &self.lib,
+            &self.settings.folder_art_names,
+            |targets| {
+                let cur_hit = self.player.current.as_ref().and_then(|c| {
+                    if targets
+                        .iter()
+                        .any(|t| t.id == c.id || t.path.eq_ignore_ascii_case(&c.path))
+                    {
+                        Some(c.id)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(tid) = cur_hit {
+                    if self.tag_edit_resume.is_none() {
+                        let pos = self.player.engine.position();
+                        let was_playing = self.player.engine.state == PlaybackState::Playing;
+                        self.tag_edit_resume = Some((tid, pos, was_playing));
+                    }
+                    self.player.engine.release_file_handles();
+                } else {
+                    self.player.engine.release_preloaded_next();
+                }
+            },
+        );
 
         // Unified non-overlapping AMOLED notification stack (identical borders, wrapping & vertical spacing)
         let now = Instant::now();

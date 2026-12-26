@@ -107,12 +107,15 @@ impl BeatsApp {
             }
             SettingsTab::Eq => {
                 card_frame().show(ui, |ui| {
+                    let is_flat = self.settings.eq_gains.iter().all(|g| g.abs() < 0.05)
+                        && self.settings.eq_preamp.abs() < 0.05
+                        && self.settings.bass_boost.abs() < 0.05;
                     let mut reset_eq = false;
                     if ui.available_width() >= 340.0 {
                         ui.horizontal(|ui| {
                             changed |= ui.checkbox(&mut self.settings.eq_enabled, "Enable 10-Band Parametric EQ").changed();
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if chip_button(ui, "Reset Flat", false).clicked() {
+                                if chip_button(ui, "Reset Flat", is_flat).clicked() {
                                     reset_eq = true;
                                 }
                             });
@@ -120,7 +123,7 @@ impl BeatsApp {
                     } else {
                         changed |= ui.checkbox(&mut self.settings.eq_enabled, "Enable 10-Band Parametric EQ").changed();
                         ui.add_space(4.0);
-                        if chip_button(ui, "Reset Flat", false).clicked() {
+                        if chip_button(ui, "Reset Flat", is_flat).clicked() {
                             reset_eq = true;
                         }
                     }
@@ -137,6 +140,9 @@ impl BeatsApp {
 
                     ui.horizontal_wrapped(|ui| {
                         for &(name, gains) in EQ_PRESETS {
+                            if name == "Flat" {
+                                continue;
+                            }
                             if chip_button(ui, name, self.settings.eq_preset == name).clicked() {
                                 self.settings.eq_preset = name.into();
                                 self.settings.eq_gains = gains;
@@ -151,7 +157,10 @@ impl BeatsApp {
                         for i in 0..10 {
                             cols[i].vertical_centered(|ui| {
                                 ui.label(RichText::new(format!("{:+.0}", self.settings.eq_gains[i])).monospace().small().color(TEXT_SECONDARY));
-                                changed |= beats_vslider(ui, &mut self.settings.eq_gains[i], -12.0..=12.0, 140.0).changed();
+                                if beats_vslider(ui, &mut self.settings.eq_gains[i], -12.0..=12.0, 140.0).changed() {
+                                    self.settings.eq_preset = "Custom".into();
+                                    changed = true;
+                                }
                                 ui.label(RichText::new(EQ_LABELS[i]).monospace().small().color(TEXT_PRIMARY));
                             });
                         }

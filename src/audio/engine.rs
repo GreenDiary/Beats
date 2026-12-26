@@ -413,6 +413,8 @@ enum EngineCmd {
     SetDevice(Option<String>),
     SetExclusiveMode(bool),
     SetNextTrack(Option<TrackSource>),
+    ReleaseHandles(Sender<()>),
+    ReleasePreloadedNext(Sender<()>),
     Shutdown,
 }
 
@@ -561,6 +563,24 @@ impl AudioEngine {
         self.paused.store(true, Ordering::Relaxed);
         self.state = PlaybackState::Stopped;
         let _ = self.cmd_tx.send(EngineCmd::Stop);
+    }
+
+    /// Synchronously drops all open audio decoder file handles (active + preloaded next) so
+    /// Windows allows atomic tag/artwork replacement on the currently playing audio file.
+    pub fn release_file_handles(&mut self) {
+        self.paused.store(true, Ordering::Relaxed);
+        self.state = PlaybackState::Stopped;
+        let (tx, rx) = mpsc::channel();
+        let _ = self.cmd_tx.send(EngineCmd::ReleaseHandles(tx));
+        let _ = rx.recv_timeout(Duration::from_millis(400));
+    }
+
+    /// Synchronously drops only the preloaded gapless next-track decoder handle without
+    /// interrupting currently playing audio.
+    pub fn release_preloaded_next(&self) {
+        let (tx, rx) = mpsc::channel();
+        let _ = self.cmd_tx.send(EngineCmd::ReleasePreloadedNext(tx));
+        let _ = rx.recv_timeout(Duration::from_millis(400));
     }
 
     pub fn set_volume(&self, v: f32) {
@@ -887,6 +907,37 @@ fn producer_loop(
                             exclusive_active.store(false, Ordering::Relaxed);
                         }
                     }
+                }
+                EngineCmd::ReleasePreloadedNext(ack) => {
+                    next_dec = None;
+                    if let Some((c, _)) = pending_next_rx.take() {
+                        c.store(true, Ordering::Relaxed);
+                    }
+                    preloaded_next = None;
+                    preload_failed_for = None;
+                    let _ = ack.send(());
+                }
+                EngineCmd::ReleaseHandles(ack) => {
+                    load_gen = load_gen.wrapping_add(1);
+                    if let Some(pl) = pending_load.take() {
+                        pl.cancel.store(true, Ordering::Relaxed);
+                    }
+                    suspended_stream = None;
+                    load_tier = 0;
+                    paused_at = None;
+                    unpaused_at = None;
+                    active_dec = None;
+                    active_resamp = None;
+                    active_src = None;
+                    next_dec = None;
+                    if let Some((c, _)) = pending_next_rx.take() {
+                        c.store(true, Ordering::Relaxed);
+                    }
+                    preloaded_next = None;
+                    preload_failed_for = None;
+                    xf_total = 0;
+                    ring.clear();
+                    let _ = ack.send(());
                 }
                 EngineCmd::Stop => {
                     load_gen = load_gen.wrapping_add(1);

@@ -470,7 +470,7 @@ impl TagEditorState {
     }
 
     /// Renders the zero-flash in-window AMOLED Tag Editor modal.
-    pub fn show(&mut self, ctx: &Context, lib: &Library, folder_art_names: &str) {
+    pub fn show(&mut self, ctx: &Context, lib: &Library, folder_art_names: &str, mut on_before_write: impl FnMut(&[Track])) {
         if !self.open {
             return;
         }
@@ -566,6 +566,7 @@ impl TagEditorState {
                                         if self.tracks.len() > LARGE_BATCH_THRESHOLD {
                                             self.pending_confirm = Some(PendingAction::Save);
                                         } else {
+                                            on_before_write(&self.tracks);
                                             self.trigger_save(lib.clone(), None);
                                         }
                                     }
@@ -803,6 +804,16 @@ impl TagEditorState {
                                 });
                             ui.add_space(6.0);
                             if confirm_now {
+                                if matches!(
+                                    pending,
+                                    PendingAction::Save
+                                        | PendingAction::AutoNumber { .. }
+                                        | PendingAction::TagsFromFilename
+                                        | PendingAction::TitleCaseTitles
+                                        | PendingAction::RenameFiles
+                                ) {
+                                    on_before_write(&self.tracks);
+                                }
                                 match pending {
                                     PendingAction::Save => self.trigger_save(lib.clone(), None),
                                     PendingAction::AutoNumber {
@@ -1278,6 +1289,7 @@ impl TagEditorState {
                                                         if self.tracks.len() > LARGE_BATCH_THRESHOLD {
                                                             self.pending_confirm = Some(PendingAction::TagsFromFilename);
                                                         } else {
+                                                            on_before_write(&self.tracks);
                                                             self.spawn_tags_from_filename(lib.clone(), None);
                                                         }
                                                     } else if let Some(first) = self.tracks.first() {
@@ -1334,6 +1346,7 @@ impl TagEditorState {
                                                     if self.tracks.len() > LARGE_BATCH_THRESHOLD {
                                                         self.pending_confirm = Some(PendingAction::RenameFiles);
                                                     } else {
+                                                        on_before_write(&self.tracks);
                                                         self.spawn_rename_files(lib.clone(), self.rename_pattern.clone(), None);
                                                     }
                                                 }
@@ -1391,6 +1404,7 @@ impl TagEditorState {
                                         let failed_ids: HashSet<i64> =
                                             self.failed_items.iter().map(|(t, _)| t.id).collect();
                                         if let Some(op) = self.last_op.clone() {
+                                            on_before_write(&self.tracks);
                                             match op {
                                                 RetryableOp::Save {
                                                     patch,

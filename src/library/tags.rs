@@ -232,15 +232,51 @@ pub fn get_embedded_lyrics(path: &Path) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
+fn normalize_art_stem(stem: &str) -> String {
+    let s = stem.trim();
+    // Strip leading track-number prefix such as "01 - ", "01. ", "01 ", or "01_"
+    let mut rest = s;
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i > 0 && i < bytes.len() {
+        let after_digits = &rest[i..];
+        let trimmed = after_digits.trim_start_matches(|c: char| {
+            c.is_whitespace() || c == '-' || c == '.' || c == '_' || c == ')'
+        });
+        if !trimmed.is_empty() && trimmed.len() < after_digits.len() {
+            rest = trimmed;
+        }
+    }
+    rest.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+/// Finds cover art for `audio_path` in the same folder with strict per-song accuracy:
+/// 1. Exact filename stem match (`<song_stem>.jpg/.png/...`)
+/// 2. Normalized stem match (ignoring leading track numbers & punctuation)
+/// 3. Configured album-folder art filenames (`cover`, `folder`, `front`, `album`, `artwork`)
+/// Never falls back to an arbitrary unrelated image in a mixed multi-song folder.
 pub fn find_folder_art(audio_path: &Path, names_csv: &str) -> Option<PathBuf> {
     let dir = audio_path.parent()?;
+    let track_stem_raw = audio_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let track_stem_norm = normalize_art_stem(&track_stem_raw);
     let names: Vec<String> = names_csv
         .split(',')
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
     let entries = fs::read_dir(dir).ok()?;
-    let mut fallback: Option<PathBuf> = None;
+    let mut norm_match: Option<PathBuf> = None;
+    let mut folder_match: Option<PathBuf> = None;
     for entry in entries.flatten() {
         let p = entry.path();
         if !p.is_file() {
@@ -259,14 +295,20 @@ pub fn find_folder_art(audio_path: &Path, names_csv: &str) -> Option<PathBuf> {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if names.iter().any(|n| stem == *n) {
+        if !track_stem_raw.is_empty() && stem == track_stem_raw {
             return Some(p);
         }
-        if fallback.is_none() {
-            fallback = Some(p);
+        if norm_match.is_none() && track_stem_norm.len() >= 3 {
+            let img_norm = normalize_art_stem(&stem);
+            if img_norm == track_stem_norm {
+                norm_match = Some(p.clone());
+            }
+        }
+        if folder_match.is_none() && names.iter().any(|n| stem == *n) {
+            folder_match = Some(p);
         }
     }
-    fallback
+    norm_match.or(folder_match)
 }
 
 static TAG_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -302,7 +344,22 @@ pub fn write_tags(path: &Path, patch: &TagPatch) -> Result<(), String> {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    if let Err(e) = fs::rename(&tmp, &target) {
+    let mut last_err = None;
+    for attempt in 0..5 {
+        match fs::rename(&tmp, &target) {
+            Ok(()) => {
+                last_err = None;
+                break;
+            }
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        }
+    }
+    if let Some(e) = last_err {
         let _ = fs::remove_file(&tmp);
         return Err(format!("replace audio file failed (file may be in use): {e}"));
     }
@@ -646,5 +703,43 @@ mod tests {
             filename_from_tags_bounded(&mk_track(3, "Taylor Swift", "Anti-Hero"), pat, 180),
             "03 - Taylor Swift - Anti-Hero"
         );
+    }
+}
+
+#[cfg(test)]
+mod folder_art_tests {
+    use super::find_folder_art;
+    use std::fs;
+
+    #[test]
+    fn find_folder_art_matches_per_song_and_never_bleeds_other_song_art() {
+        let base = std::env::temp_dir().join(format!(
+            "beats_folder_art_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let song_a = base.join("01 Bijuria.opus");
+        let song_b = base.join("02 Ehsan Tera Hoga Mujh Par.opus");
+        let song_c = base.join("03 Unmatched Track.opus");
+        let art_a = base.join("Bijuria.jpg");
+        let art_b = base.join("02 Ehsan Tera Hoga Mujh Par.png");
+        fs::write(&song_a, b"").unwrap();
+        fs::write(&song_b, b"").unwrap();
+        fs::write(&song_c, b"").unwrap();
+        fs::write(&art_a, b"jpg").unwrap();
+        fs::write(&art_b, b"png").unwrap();
+
+        let csv = "cover,folder,front,album,artwork";
+        assert_eq!(find_folder_art(&song_a, csv), Some(art_a));
+        assert_eq!(find_folder_art(&song_b, csv), Some(art_b));
+        assert_eq!(find_folder_art(&song_c, csv), None);
+
+        let cover = base.join("cover.jpg");
+        fs::write(&cover, b"cover").unwrap();
+        assert_eq!(find_folder_art(&song_c, csv), Some(cover));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

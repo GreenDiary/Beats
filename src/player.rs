@@ -224,6 +224,25 @@ impl Player {
         self.sync_next_hint(s);
     }
 
+    /// Seamlessly reloads a track after an in-place tag/artwork/lyrics write without recording
+    /// a false skip, resetting `counted_play`, or jumping to a duplicate queue entry.
+    pub fn reload_current_at(&mut self, tid: i64, start_sec: f64, autoplay: bool, s: &Settings) {
+        let Some(track) = self.lib.get_track(tid) else {
+            return;
+        };
+        let idx = self
+            .index
+            .filter(|&i| self.queue.get(i) == Some(&tid))
+            .or_else(|| self.queue.iter().position(|&id| id == tid));
+        self.current = Some(track.clone());
+        if let Some(i) = idx {
+            self.index = Some(i);
+            let src = self.make_source(&track, i, s);
+            self.engine.load(src, start_sec, autoplay);
+            self.sync_next_hint(s);
+        }
+    }
+
     fn maybe_record_skip(&self, s: &Settings) {
         if let Some(ref cur) = self.current {
             if !self.counted_play && cur.duration > 10.0 {

@@ -102,6 +102,7 @@ impl LyricsSearchState {
         ctx: &Context,
         save_mode: &str,
         shaper: &mut ShapedTextCache,
+        mut on_before_embed: impl FnMut(&Track),
     ) -> Option<(String, String)> {
         if !self.open {
             return None;
@@ -405,6 +406,9 @@ impl LyricsSearchState {
                                             if let (Some(ref tr), Some(to_save)) =
                                                 (&self.track, hit.text_for_save())
                                             {
+                                                if save_mode == "embed" {
+                                                    on_before_embed(tr);
+                                                }
                                                 match save_lyrics(tr, &to_save, save_mode) {
                                                     Ok(where_saved) => {
                                                         self.status = format!("Saved to {where_saved}");
