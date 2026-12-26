@@ -1,4 +1,4 @@
-//! Beats v2.0.2 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
+//! Beats v2.0.3 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
 //! zero lines/borders, ambient cross-fade header glow, and vibrant #1ED760 green + #FFFFFF accents).
 use egui::{
     epaint::{Mesh, Vertex, WHITE_UV},
@@ -656,6 +656,39 @@ pub fn home_circle_button(
 }
 
 /// Paint a crisp vector magnifying glass icon inside the pill search bar.
+/// Crisp vector Lucide `square-pen` icon (matching `edit-title-lucide-square-pen.svg`).
+pub fn paint_edit_title_icon(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
+    let s = size / 24.0;
+    let ox = center.x - 12.0 * s;
+    let oy = center.y - 12.0 * s;
+    let pt = |x: f32, y: f32| pos2(ox + x * s, oy + y * s);
+    let stroke = Stroke::new((1.8_f32 * s).max(1.2), color);
+    // Open rounded square border (top-right left open for pen tip)
+    let box_pts = vec![
+        pt(12.0, 3.0),
+        pt(5.0, 3.0),
+        pt(3.5, 3.5),
+        pt(3.0, 5.0),
+        pt(3.0, 19.0),
+        pt(3.5, 20.5),
+        pt(5.0, 21.0),
+        pt(19.0, 21.0),
+        pt(20.5, 20.5),
+        pt(21.0, 19.0),
+        pt(21.0, 12.0),
+    ];
+    painter.add(egui::Shape::line(box_pts, stroke));
+    let nib_pts = vec![
+        pt(8.5, 15.5),
+        pt(9.3, 12.6),
+        pt(18.4, 2.6),
+        pt(21.4, 5.6),
+        pt(11.4, 14.7),
+        pt(8.5, 15.5),
+    ];
+    painter.add(egui::Shape::line(nib_pts, stroke));
+}
+
 pub fn paint_search_icon(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
     let st = Stroke::new(1.7_f32, color);
     let c = pos2(center.x - 1.5, center.y - 1.5);

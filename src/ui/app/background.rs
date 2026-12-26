@@ -342,6 +342,8 @@ impl BeatsApp {
                 "repeat" => self.player.cycle_repeat(&mut self.settings),
                 "fav" => {
                     if let Some(fav) = self.player.toggle_favorite(None) {
+                        self.queue_cache_ids.clear();
+                        self.refresh_page_data();
                         self.toast(if fav { "Added to Favorites" } else { "Removed from Favorites" });
                     }
                 }

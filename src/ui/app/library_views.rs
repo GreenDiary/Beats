@@ -45,7 +45,8 @@ impl BeatsApp {
                 .size()
                 .x
         });
-        let fits_inline = ui.available_width() >= title_w + est_buttons_w + 32.0;
+        let edit_icon_w = if playlist_id.is_some() { 28.0 } else { 0.0 };
+        let fits_inline = ui.available_width() >= title_w + edit_icon_w + est_buttons_w + 32.0;
 
         let shuffle_on = self.settings.shuffle;
         let mut header_action: Option<HeaderBtnAction> = None;
@@ -77,10 +78,118 @@ impl BeatsApp {
             }
         };
 
+        let editing_this_pl = playlist_id.is_some() && self.rename_playlist_id == playlist_id;
+        let mut commit_rename: Option<(i64, String)> = None;
+        let mut cancel_rename = false;
+        let mut start_rename: Option<(i64, String)> = None;
+
+        let render_title = |ui: &mut Ui,
+                            rename_buf: &mut String,
+                            rename_focus: &mut bool,
+                            commit: &mut Option<(i64, String)>,
+                            cancel: &mut bool,
+                            start: &mut Option<(i64, String)>| {
+            if editing_this_pl {
+                if let Some(pid) = playlist_id {
+                    ui.horizontal(|ui| {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(rename_buf)
+                                .desired_width((ui.available_width() - 120.0).clamp(110.0, 220.0))
+                                .hint_text("Playlist title…"),
+                        );
+                        if *rename_focus {
+                            r.request_focus();
+                            *rename_focus = false;
+                        }
+                        if ui.input(|i| i.key_pressed(Key::Escape)) {
+                            *cancel = true;
+                        } else if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            *commit = Some((pid, rename_buf.clone()));
+                        }
+                        if chip_button(ui, "Save", true).clicked() {
+                            *commit = Some((pid, rename_buf.clone()));
+                        }
+                        if chip_button(ui, "Cancel", false).clicked() {
+                            *cancel = true;
+                        }
+                    });
+                    return;
+                }
+            }
+            let title_resp = if fits_inline {
+                ui.horizontal(|ui| {
+                    let r = if playlist_id.is_some() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(title).size(23.0).strong().color(ACCENT_WHITE),
+                            )
+                            .sense(Sense::click()),
+                        )
+                    } else {
+                        paint_nothing_text(ui, title, 18.0, ACCENT_WHITE);
+                        ui.allocate_response(vec2(0.0, 0.0), Sense::hover())
+                    };
+                    if let Some(pid) = playlist_id {
+                        let (ic_rect, ic_resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+                        let ic_resp = ic_resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Edit playlist title");
+                        let ic_col = if ic_resp.hovered() { ACCENT_WHITE } else { TEXT_MUTED };
+                        paint_edit_title_icon(ui.painter(), ic_rect.center(), 15.0, ic_col);
+                        if ic_resp.clicked() {
+                            *start = Some((pid, title.to_string()));
+                        }
+                    }
+                    r
+                })
+                .inner
+            } else {
+                ui.horizontal(|ui| {
+                    let r = ui.add(
+                        egui::Label::new(RichText::new(title).size(18.0).strong().color(ACCENT_WHITE))
+                            .sense(Sense::click())
+                            .truncate(),
+                    );
+                    if let Some(pid) = playlist_id {
+                        let (ic_rect, ic_resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                        let ic_resp = ic_resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Edit playlist title");
+                        let ic_col = if ic_resp.hovered() { ACCENT_WHITE } else { TEXT_MUTED };
+                        paint_edit_title_icon(ui.painter(), ic_rect.center(), 14.0, ic_col);
+                        if ic_resp.clicked() {
+                            *start = Some((pid, title.to_string()));
+                        }
+                    }
+                    r
+                })
+                .inner
+            };
+            if let Some(pid) = playlist_id {
+                title_resp.context_menu(|ui| {
+                    ui.horizontal(|ui| {
+                        let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                        paint_edit_title_icon(ui.painter(), ic_rect.center(), 14.0, TEXT_PRIMARY);
+                        if ui.button("Edit playlist title…").clicked() {
+                            *start = Some((pid, title.to_string()));
+                            ui.close_menu();
+                        }
+                    });
+                });
+            }
+        };
+
         if fits_inline {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    paint_nothing_text(ui, title, 18.0, ACCENT_WHITE);
+                    render_title(
+                        ui,
+                        &mut self.rename_playlist_buf,
+                        &mut self.rename_playlist_focus,
+                        &mut commit_rename,
+                        &mut cancel_rename,
+                        &mut start_rename,
+                    );
                     ui.label(RichText::new(subtitle).small().color(TEXT_SECONDARY));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -89,9 +198,13 @@ impl BeatsApp {
             });
         } else {
             ui.vertical(|ui| {
-                ui.add(
-                    egui::Label::new(RichText::new(title).size(18.0).strong().color(ACCENT_WHITE))
-                        .truncate(),
+                render_title(
+                    ui,
+                    &mut self.rename_playlist_buf,
+                    &mut self.rename_playlist_focus,
+                    &mut commit_rename,
+                    &mut cancel_rename,
+                    &mut start_rename,
                 );
                 ui.label(RichText::new(subtitle).small().color(TEXT_SECONDARY));
                 ui.add_space(6.0);
@@ -99,6 +212,35 @@ impl BeatsApp {
                     render_buttons(ui, &mut header_action);
                 });
             });
+        }
+
+        if let Some((pid, cur_name)) = start_rename {
+            self.rename_playlist_id = Some(pid);
+            self.rename_playlist_buf = cur_name;
+            self.rename_playlist_focus = true;
+        }
+        if cancel_rename {
+            self.rename_playlist_id = None;
+            self.rename_playlist_buf.clear();
+            self.rename_playlist_focus = false;
+        } else if let Some((pid, new_name)) = commit_rename {
+            let trimmed = new_name.trim();
+            if trimmed == title.trim() {
+                self.rename_playlist_id = None;
+                self.rename_playlist_buf.clear();
+                self.rename_playlist_focus = false;
+            } else {
+                match self.lib.rename_playlist(pid, trimmed) {
+                    Ok(()) => {
+                        self.playlists_cache = Arc::new(self.lib.list_playlists());
+                        self.rename_playlist_id = None;
+                        self.rename_playlist_buf.clear();
+                        self.rename_playlist_focus = false;
+                        self.toast("Playlist renamed");
+                    }
+                    Err(e) => self.toast(format!("Rename failed: {e}")),
+                }
+            }
         }
 
         if let Some(act) = header_action {
@@ -143,6 +285,11 @@ impl BeatsApp {
                     self.toast("Queued playlist for offline download");
                 }
                 HeaderBtnAction::Delete(pid) => {
+                    if self.rename_playlist_id == Some(pid) {
+                        self.rename_playlist_id = None;
+                        self.rename_playlist_buf.clear();
+                        self.rename_playlist_focus = false;
+                    }
                     self.lib.delete_playlist(pid);
                     self.refresh_caches();
                     self.navigate(Page::Home);
@@ -449,11 +596,12 @@ impl BeatsApp {
                 self.toast("Added to queue");
             }
             TrackMenuAction::ToggleFavorite(id) => {
-                self.player.toggle_favorite(Some(id));
-                if refresh_queue {
+                if let Some(fav) = self.player.toggle_favorite(Some(id)) {
+                    let _ = refresh_queue;
                     self.queue_cache_ids.clear();
+                    self.refresh_page_data();
+                    self.toast(if fav { "Added to Favorites" } else { "Removed from Favorites" });
                 }
-                self.refresh_page_data();
             }
             TrackMenuAction::EditTags(tr) => {
                 self.open_tag_editor(vec![tr], ctx);

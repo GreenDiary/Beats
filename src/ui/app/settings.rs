@@ -74,39 +74,59 @@ impl BeatsApp {
                     );
                     ui.add_space(8.0);
                     changed |= ui.checkbox(&mut self.settings.gapless, "Gapless playback").changed();
-                    ui.horizontal(|ui| {
-                        ui.label("Crossfade");
-                        changed |= beats_slider(ui, &mut self.settings.crossfade, 0.0..=12.0, 220.0).changed();
-                        ui.label(RichText::new(format!("{:.1} s", self.settings.crossfade)).monospace().small().color(TEXT_SECONDARY));
-                    });
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Loudness leveling");
-                        for (k, lbl) in [("off", "Off"), ("rg_track", "RG Track"), ("rg_album", "RG Album"), ("smart", "Smart LUFS")] {
-                            if chip_button(ui, lbl, self.settings.leveling == k).clicked() {
-                                self.settings.leveling = k.into();
-                                changed = true;
+                    if excl_on {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("Crossfade, fade-in/out, leveling, and DSP controls are bypassed in WASAPI Exclusive Mode for true bit-perfect output.")
+                                .small()
+                                .color(ACCENT_GREEN),
+                        );
+                    }
+                    ui.add_enabled_ui(!excl_on, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Crossfade");
+                            changed |= beats_slider(ui, &mut self.settings.crossfade, 0.0..=12.0, 220.0).changed();
+                            ui.label(RichText::new(format!("{:.1} s", self.settings.crossfade)).monospace().small().color(TEXT_SECONDARY));
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label("Loudness leveling");
+                            for (k, lbl) in [("off", "Off"), ("rg_track", "RG Track"), ("rg_album", "RG Album"), ("smart", "Smart LUFS")] {
+                                if chip_button(ui, lbl, self.settings.leveling == k).clicked() {
+                                    self.settings.leveling = k.into();
+                                    changed = true;
+                                }
                             }
-                        }
-                    });
-                    ui.add_space(8.0);
-                    changed |= ui.checkbox(&mut self.settings.limiter, "Soft limiter (prevent clipping)").changed();
-                    changed |= ui.checkbox(&mut self.settings.mono, "Downmix to Mono").changed();
-                    changed |= ui.checkbox(&mut self.settings.swap_channels, "Swap L / R channels").changed();
-                    ui.horizontal(|ui| {
-                        ui.label("Stereo width");
-                        changed |= beats_slider(ui, &mut self.settings.stereo_width, 0.0..=2.0, 220.0).changed();
-                        ui.label(RichText::new(format!("{:.0}%", self.settings.stereo_width * 100.0)).monospace().small().color(TEXT_SECONDARY));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Balance");
-                        changed |= beats_slider(ui, &mut self.settings.balance, -1.0..=1.0, 220.0).changed();
-                        ui.label(RichText::new(format!("{:+.2}", self.settings.balance)).monospace().small().color(TEXT_SECONDARY));
+                        });
+                        ui.add_space(8.0);
+                        changed |= ui.checkbox(&mut self.settings.limiter, "Soft limiter (prevent clipping)").changed();
+                        changed |= ui.checkbox(&mut self.settings.mono, "Downmix to Mono").changed();
+                        changed |= ui.checkbox(&mut self.settings.swap_channels, "Swap L / R channels").changed();
+                        ui.horizontal(|ui| {
+                            ui.label("Stereo width");
+                            changed |= beats_slider(ui, &mut self.settings.stereo_width, 0.0..=2.0, 220.0).changed();
+                            ui.label(RichText::new(format!("{:.0}%", self.settings.stereo_width * 100.0)).monospace().small().color(TEXT_SECONDARY));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Balance");
+                            changed |= beats_slider(ui, &mut self.settings.balance, -1.0..=1.0, 220.0).changed();
+                            ui.label(RichText::new(format!("{:+.2}", self.settings.balance)).monospace().small().color(TEXT_SECONDARY));
+                        });
                     });
                 });
             }
             SettingsTab::Eq => {
+                let excl_on = self.player.engine.is_exclusive_active();
+                if excl_on {
+                    ui.label(
+                        RichText::new("Equalizer bypassed while WASAPI Exclusive Mode (Bit-Perfect) is active.")
+                            .small()
+                            .color(ACCENT_GREEN),
+                    );
+                    ui.add_space(6.0);
+                }
                 card_frame().show(ui, |ui| {
+                    ui.add_enabled_ui(!excl_on, |ui| {
                     let is_flat = self.settings.eq_gains.iter().all(|g| g.abs() < 0.05)
                         && self.settings.eq_preamp.abs() < 0.05
                         && self.settings.bass_boost.abs() < 0.05;
@@ -174,6 +194,7 @@ impl BeatsApp {
                         ui.label("Bass Boost");
                         changed |= beats_slider(ui, &mut self.settings.bass_boost, 0.0..=12.0, 170.0).changed();
                         ui.label(RichText::new(format!("{:+.1} dB", self.settings.bass_boost)).monospace().small().color(TEXT_SECONDARY));
+                    });
                     });
                 });
             }

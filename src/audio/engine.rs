@@ -267,6 +267,7 @@ pub struct BeatsAudioSource {
     analyzer: Arc<SharedAnalyzer>,
     sample_rate: u32,
     paused: Arc<AtomicBool>,
+    exclusive_active: Arc<AtomicBool>,
     volume_bits: Arc<AtomicU32>,
     muted: Arc<AtomicBool>,
     consumer_ticks: Arc<AtomicU64>,
@@ -287,6 +288,7 @@ impl BeatsAudioSource {
         analyzer: Arc<SharedAnalyzer>,
         sample_rate: u32,
         paused: Arc<AtomicBool>,
+        exclusive_active: Arc<AtomicBool>,
         volume_bits: Arc<AtomicU32>,
         muted: Arc<AtomicBool>,
         consumer_ticks: Arc<AtomicU64>,
@@ -301,6 +303,7 @@ impl BeatsAudioSource {
             analyzer,
             sample_rate,
             paused,
+            exclusive_active,
             volume_bits,
             muted,
             consumer_ticks,
@@ -348,15 +351,26 @@ impl Iterator for BeatsAudioSource {
             f32::from_bits(self.volume_bits.load(Ordering::Relaxed))
         };
 
+        let bit_perfect = self.exclusive_active.load(Ordering::Relaxed);
         let mut frame = [0.0_f32, 0.0_f32];
         if is_paused {
             self.ring.sync_flush(&mut self.local_buf, &mut self.local_pos, &mut self.local_gen);
-            self.fade_gain = (self.fade_gain - self.fade_step).max(0.0);
-            if self.fade_gain > 0.0 {
-                if let Some(f) = self.pop_frame() {
-                    frame = [f[0] * self.fade_gain, f[1] * self.fade_gain];
-                    self.played_frames.fetch_add(1, Ordering::Relaxed);
+            if bit_perfect {
+                self.fade_gain = 0.0;
+            } else {
+                self.fade_gain = (self.fade_gain - self.fade_step).max(0.0);
+                if self.fade_gain > 0.0 {
+                    if let Some(f) = self.pop_frame() {
+                        frame = [f[0] * self.fade_gain, f[1] * self.fade_gain];
+                        self.played_frames.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
+            }
+        } else if bit_perfect {
+            self.fade_gain = 1.0;
+            if let Some(f) = self.pop_frame() {
+                frame = f;
+                self.played_frames.fetch_add(1, Ordering::Relaxed);
             }
         } else {
             self.fade_gain = (self.fade_gain + self.fade_step).min(1.0);
@@ -682,6 +696,7 @@ fn producer_loop(
             Arc::clone(&analyzer),
             sr,
             Arc::clone(&paused),
+            Arc::clone(&exclusive_active),
             Arc::clone(&volume_bits),
             Arc::clone(&muted),
             Arc::clone(&consumer_ticks),

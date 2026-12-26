@@ -33,7 +33,7 @@ pub(super) use crate::ui::style::{
     fmt_time, fullscreen_icon_button, header_action_button, home_circle_button, install_system_fallback_fonts,
     nav_arrow_button, new_playlist_plus_button, nothing_nav_button, paint_action_icon,
     paint_nothing_text, paint_panel_crossfade,
-    action_icon_button, is_offline_error, paint_offline_icon, paint_playing_bars, paint_search_icon,
+    action_icon_button, is_offline_error, paint_edit_title_icon, paint_offline_icon, paint_playing_bars, paint_search_icon,
     panel_frame, pill_button, play_pause_icon_button, OFFLINE_MSG,
     repeat_icon_button, shuffle_icon_button, sidebar_collapse_button, transport_icon_button,
     queue_icon_button, sleep_timer_icon_button, volume_icon_button, window_ctrl_button, ActionIcon, SidebarIcon, WindowCtrlKind, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE, AMBIENT_GLOW_TOP,
@@ -214,6 +214,9 @@ pub struct BeatsApp {
     // New playlist input
     pub new_playlist_open: bool,
     pub new_playlist_name: String,
+    rename_playlist_id: Option<i64>,
+    rename_playlist_buf: String,
+    rename_playlist_focus: bool,
 
     // Output devices list
     pub output_devices: Vec<String>,
@@ -372,6 +375,9 @@ impl BeatsApp {
             deno_downloading: false,
             new_playlist_open: false,
             new_playlist_name: String::new(),
+            rename_playlist_id: None,
+            rename_playlist_buf: String::new(),
+            rename_playlist_focus: false,
             output_devices: list_output_devices(),
             scan_status: None,
             active_download_title: None,

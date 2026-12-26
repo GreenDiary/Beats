@@ -288,6 +288,7 @@ impl BeatsApp {
         let compact = self.settings.sidebar_compact || auto_compact;
         let panel_w = if compact { 66.0 } else { 222.0 };
         egui::SidePanel::left("beats_sidebar")
+            .default_width(panel_w)
             .exact_width(panel_w)
             .resizable(false)
             .show_separator_line(false)
@@ -298,8 +299,12 @@ impl BeatsApp {
                 bottom: 8.0,
             }))
             .show(ctx, |ui| {
+                let inner_max = ui.available_size();
                 panel_frame(if compact { 6.0 } else { 10.0 }, 10.0).show(ui, |ui| {
-                    ui.set_min_size(ui.available_size());
+                    let content_w = (inner_max.x - if compact { 12.0 } else { 20.0 }).max(24.0);
+                    let content_h = (inner_max.y - 20.0).max(24.0);
+                    ui.set_min_size(vec2(content_w, content_h));
+                    ui.set_max_width(content_w);
                     // Top collapse / expand toggle row
                     if compact {
                         ui.vertical_centered(|ui| {
@@ -495,53 +500,11 @@ impl BeatsApp {
                         }
 
                         let pls = Arc::clone(&self.playlists_cache);
-                        let mut del_pl_id: Option<i64> = None;
                         for pl in pls.iter() {
                             let lbl = format!("{} ({})", pl.name, pl.count);
-                            if compact {
-                                if let Some(p) = nav_item(ui, &lbl, Page::Playlist(pl.id), None) {
-                                    next_page = Some(p);
-                                }
-                            } else {
-                                let pl_row_rect = ui.available_rect_before_wrap();
-                                let pl_row_rect = Rect::from_min_size(
-                                    pl_row_rect.min,
-                                    vec2(pl_row_rect.width(), 34.0),
-                                );
-                                let row_hovered = ui.rect_contains_pointer(pl_row_rect.intersect(ui.clip_rect()));
-                                ui.horizontal(|ui| {
-                                    let row_w = (ui.available_width() - 24.0).max(80.0);
-                                    ui.allocate_ui(vec2(row_w, 34.0), |ui| {
-                                        if let Some(p) = nav_item(ui, &lbl, Page::Playlist(pl.id), None) {
-                                            next_page = Some(p);
-                                        }
-                                    });
-                                    if row_hovered {
-                                        let (x_rect, x_resp) = ui.allocate_exact_size(vec2(20.0, 34.0), Sense::click());
-                                        let x_resp = x_resp
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .on_hover_text("Remove playlist");
-                                        let c = x_rect.center();
-                                        let d = 3.8;
-                                        let col = if x_resp.hovered() { ACCENT_RED } else { TEXT_MUTED };
-                                        ui.painter().line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], Stroke::new(1.4_f32, col));
-                                        ui.painter().line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], Stroke::new(1.4_f32, col));
-                                        if x_resp.clicked() {
-                                            del_pl_id = Some(pl.id);
-                                        }
-                                    } else {
-                                        ui.allocate_space(vec2(20.0, 34.0));
-                                    }
-                                });
+                            if let Some(p) = nav_item(ui, &lbl, Page::Playlist(pl.id), None) {
+                                next_page = Some(p);
                             }
-                        }
-                        if let Some(pid) = del_pl_id {
-                            self.lib.delete_playlist(pid);
-                            self.refresh_caches();
-                            if self.page == Page::Playlist(pid) {
-                                next_page = Some(Page::Home);
-                            }
-                            self.toast("Playlist removed");
                         }
 
                         ui.add_space(if compact { 10.0 } else { 14.0 });
@@ -848,7 +811,11 @@ impl BeatsApp {
                                 )
                                 .clicked()
                             {
-                                self.player.toggle_favorite(None);
+                                if let Some(fav) = self.player.toggle_favorite(None) {
+                                    self.queue_cache_ids.clear();
+                                    self.refresh_page_data();
+                                    self.toast(if fav { "Added to Favorites" } else { "Removed from Favorites" });
+                                }
                             }
                         });
                     });

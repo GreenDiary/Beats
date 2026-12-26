@@ -860,6 +860,27 @@ impl Library {
     }
 
 
+    pub fn rename_playlist(&self, id: i64, name: &str) -> Result<(), String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("playlist name cannot be empty".into());
+        }
+        let conn = self
+            .write_conn
+            .lock()
+            .map_err(|_| "database lock poisoned".to_string())?;
+        let updated = conn
+            .execute(
+                "UPDATE playlists SET name = ?1 WHERE id = ?2",
+                params![trimmed, id],
+            )
+            .map_err(|e| format!("rename playlist failed: {e}"))?;
+        if updated == 0 {
+            return Err("playlist not found".into());
+        }
+        Ok(())
+    }
+
     pub fn delete_playlist(&self, id: i64) {
         if let Ok(conn) = self.write_conn.lock() {
             let _ = conn.execute("DELETE FROM playlist_items WHERE playlist_id = ?1", params![id]);
