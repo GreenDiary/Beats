@@ -936,7 +936,10 @@ fn producer_loop(
                     preloaded_next = None;
                     preload_failed_for = None;
                     xf_total = 0;
-                    ring.clear();
+                    xf_pos = 0;
+                    awaiting_first_frames = false;
+                    paused.store(true, Ordering::Relaxed);
+                    ring.request_flush();
                     let _ = ack.send(());
                 }
                 EngineCmd::Stop => {
