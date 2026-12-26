@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/beats-core"]
+members = [".", "crates/beats-core", "crates/beats-android-ffi"]
 default-members = ["."]
 
 [package]
