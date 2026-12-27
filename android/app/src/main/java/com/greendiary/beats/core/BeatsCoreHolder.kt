@@ -242,21 +242,7 @@ object BeatsCoreHolder {
                 if (tid != lastLoadedTrackId) {
                     lastLoadedTrackId = tid
                     if (tid != null) {
-                        var localLyrics = core.getLyricsLocal(tid)
-                        if (localLyrics == null && track.path.isNotBlank()) {
-                            val safLrc = SafSidecarBridge.findSidecarLrcText(appContext, track.path)
-                            if (!safLrc.isNullOrBlank()) {
-                                localLyrics = core.parseLyricsText(safLrc)
-                            }
-                        }
-                        _lyrics.value = localLyrics
-                        if (localLyrics == null) {
-                            core.fetchLyricsAsync(tid)
-                        }
-                        scope.launch {
-                            updateAmbientForTrack(tid)
-                            _artVersion.value = _artVersion.value + 1L
-                        }
+                        loadTrackSidecars(track)
                     } else {
                         _lyrics.value = null
                         _ambientColor.value = Color(0xFF702256)
@@ -326,9 +312,9 @@ object BeatsCoreHolder {
         _positionSec.value = snap.positionSec
         _queue.value = core.getQueue()
         _queueIndex.value = snap.queueIndex?.toInt()
-        snap.currentTrack?.id?.let { tid ->
-            lastLoadedTrackId = tid
-            scope.launch { updateAmbientForTrack(tid) }
+        snap.currentTrack?.let { restoredTrack ->
+            lastLoadedTrackId = restoredTrack.id
+            loadTrackSidecars(restoredTrack)
         }
 
         // Smooth 100ms position ticker while playing (single atomic read in Rust)
@@ -359,6 +345,27 @@ object BeatsCoreHolder {
                 }
                 delay(1000)
             }
+        }
+    }
+
+    private fun loadTrackSidecars(track: FfiTrack) {
+        val tid = track.id
+        scope.launch {
+            var localLyrics = runCatching { core.getLyricsLocal(tid) }.getOrNull()
+            if (localLyrics == null && track.path.isNotBlank()) {
+                val safLrc = SafSidecarBridge.findSidecarLrcText(appContext, track.path)
+                if (!safLrc.isNullOrBlank()) {
+                    localLyrics = runCatching { core.parseLyricsText(safLrc) }.getOrNull()
+                }
+            }
+            if (_playback.value.currentTrack?.id == tid) {
+                _lyrics.value = localLyrics
+                if (localLyrics == null) {
+                    runCatching { core.fetchLyricsAsync(tid) }
+                }
+            }
+            updateAmbientForTrack(tid)
+            _artVersion.value = _artVersion.value + 1L
         }
     }
 
@@ -427,16 +434,61 @@ object BeatsCoreHolder {
         if (_playback.value.isPlaying) pause() else play()
     }
 
+    fun syncFromCore() {
+        if (!initialized) return
+        val snap = core.getSnapshot()
+        _playback.value = snap
+        if (SystemClock.elapsedRealtime() - lastSeekUptimeMs > 180L) {
+            _positionSec.value = snap.positionSec
+        }
+        _queue.value = core.getQueue()
+        _queueIndex.value = snap.queueIndex?.toInt()
+    }
+
     fun nextTrack() {
         if (!initialized) return
-        if (_playback.value.isPlaying) requestAudioFocusResult()
-        core.nextTrack()
+        val wasPlaying = _playback.value.isPlaying
+        when (requestAudioFocusResult()) {
+            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                resumeAfterFocusLoss = false
+                core.nextTrack()
+            }
+            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
+                resumeAfterFocusLoss = wasPlaying
+                core.nextTrack()
+                core.pause()
+                updateWakeLock(false)
+                _toast.tryEmit("Switched track — paused during call")
+            }
+            else -> {
+                core.nextTrack()
+                core.pause()
+                updateWakeLock(false)
+            }
+        }
     }
 
     fun prevTrack() {
         if (!initialized) return
-        if (_playback.value.isPlaying) requestAudioFocusResult()
-        core.prevTrack()
+        val wasPlaying = _playback.value.isPlaying
+        when (requestAudioFocusResult()) {
+            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                resumeAfterFocusLoss = false
+                core.prevTrack()
+            }
+            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
+                resumeAfterFocusLoss = wasPlaying
+                core.prevTrack()
+                core.pause()
+                updateWakeLock(false)
+                _toast.tryEmit("Switched track — paused during call")
+            }
+            else -> {
+                core.prevTrack()
+                core.pause()
+                updateWakeLock(false)
+            }
+        }
     }
 
     fun seekSec(sec: Double) {

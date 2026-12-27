@@ -19,8 +19,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -381,35 +379,3 @@ private fun EqBandColumn(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun EqualizerBottomSheet(onDismiss: () -> Unit) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = BeatsColors.SheetBg,
-        contentColor = BeatsColors.Chalk,
-        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 26.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "10-Band Parametric EQ",
-                    color = BeatsColors.Chalk,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                BeatsPill(label = "Done", small = true, onClick = onDismiss)
-            }
-            EqualizerContent()
-        }
-    }
-}

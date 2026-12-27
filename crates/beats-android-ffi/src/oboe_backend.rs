@@ -19,8 +19,8 @@ mod android_impl {
     use super::*;
     use oboe::{
         AudioOutputCallback, AudioOutputStreamSafe, AudioStream, AudioStreamAsync, AudioStreamBase,
-        AudioStreamBuilder, ContentType, DataCallbackResult, Error, Output, PerformanceMode,
-        SharingMode, Stereo, Usage,
+        AudioStreamBuilder, AudioStreamSafe, ContentType, DataCallbackResult, Error, Output,
+        PerformanceMode, SharingMode, Stereo, StreamState, Usage,
     };
 
     struct RingCallback {
@@ -114,6 +114,13 @@ mod android_impl {
         pub fn sample_rate(&self) -> u32 {
             self.sample_rate
         }
+
+        pub fn is_healthy(&self) -> bool {
+            matches!(
+                self.stream.get_state(),
+                StreamState::Open | StreamState::Starting | StreamState::Started
+            )
+        }
     }
 
     impl Drop for OboeOutput {
@@ -140,6 +147,10 @@ mod host_stub {
 
         pub fn sample_rate(&self) -> u32 {
             self.sample_rate
+        }
+
+        pub fn is_healthy(&self) -> bool {
+            true
         }
     }
 }

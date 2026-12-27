@@ -18,6 +18,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +51,16 @@ fun SearchScreen(
     val snapshot by BeatsCoreHolder.playback.collectAsState()
     val libVer by BeatsCoreHolder.libraryVersion.collectAsState()
     var query by remember { mutableStateOf("") }
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(Unit) {
+        delay(80)
+        runCatching {
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
+    }
 
     val trimmed = query.trim()
     val searchResults = remember(trimmed, libVer) {
@@ -74,6 +88,7 @@ fun SearchScreen(
                 onValueChange = { query = it },
                 placeholder = "What do you want to play?",
                 modifier = Modifier.padding(bottom = 14.dp),
+                focusRequester = focusRequester,
             )
         }
 

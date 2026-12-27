@@ -13,7 +13,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -47,7 +53,6 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -312,6 +317,7 @@ fun BeatsSearchBox(
     onValueChange: (String) -> Unit,
     placeholder: String,
     modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
 ) {
     Row(
         modifier = modifier
@@ -349,7 +355,9 @@ fun BeatsSearchBox(
                     fontWeight = FontWeight.Normal,
                 ),
                 cursorBrush = SolidColor(BeatsColors.SignalGreen),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
             )
         }
         if (value.isNotEmpty()) {
@@ -469,9 +477,10 @@ fun PlayingBarsIndicator(isPlaying: Boolean, modifier: Modifier = Modifier) {
 }
 
 /**
- * High-readability audiophile track row:
- * [01 / 3-bar] [46dp art] [title / artist · album] [codec badge] [duration] [⋮]
+ * High-readability audiophile track row (long-press opens track actions):
+ * [01 / 3-bar] [46dp art] [title / artist · album] [codec badge] [duration]
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TrackRow(
     track: FfiTrack,
@@ -483,13 +492,24 @@ fun TrackRow(
     onMoreClick: () -> Unit = {},
 ) {
     val rowBg = if (isCurrent) BeatsColors.PlayingRowBg else Color.Transparent
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(rowBg)
-            .clickable(onClick = onClick)
-            .padding(start = 8.dp, end = if (showMenu) 2.dp else 8.dp, top = 8.dp, bottom = 8.dp),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = if (showMenu) {
+                    {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onMoreClick()
+                    }
+                } else {
+                    null
+                },
+            )
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -548,22 +568,6 @@ fun TrackRow(
             textAlign = TextAlign.End,
             modifier = Modifier.width(38.dp),
         )
-        if (showMenu) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp, 38.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onMoreClick),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = "Track options",
-                    tint = BeatsColors.Ash,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
     }
 }
 
@@ -601,6 +605,7 @@ fun MiniPlayerBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .background(BeatsColors.VoidBlack)
             .background(
                 Brush.horizontalGradient(
                     colorStops = arrayOf(

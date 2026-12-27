@@ -1,10 +1,14 @@
 package com.greendiary.beats.ui.screens
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +32,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -51,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +62,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,9 +80,11 @@ import com.greendiary.beats.ui.components.TrackArtwork
 import com.greendiary.beats.ui.components.formatDuration
 import com.greendiary.beats.ui.components.trackSpecSummary
 import com.greendiary.beats.ui.theme.BeatsColors
+import kotlinx.coroutines.launch
 import uniffi.beats_android_ffi.FfiLyrics
 import uniffi.beats_android_ffi.FfiRepeatMode
 import uniffi.beats_android_ffi.FfiSleepMode
+import kotlin.math.abs
 
 /**
  * Legacy Windows Beats "Zz" Sleep Timer icon.
@@ -107,14 +119,12 @@ private fun LegacySleepZzIcon(
 fun NowPlayingSheet(
     onDismiss: () -> Unit,
     onOpenQueue: () -> Unit,
-    onOpenEq: () -> Unit,
 ) {
     val snapshot by BeatsCoreHolder.playback.collectAsState()
     val posSec by BeatsCoreHolder.positionSec.collectAsState()
     val liveSleepRem by BeatsCoreHolder.sleepRemainingSec.collectAsState()
     val ambient by BeatsCoreHolder.ambientColor.collectAsState()
     val lyrics by BeatsCoreHolder.lyrics.collectAsState()
-    val eq by BeatsCoreHolder.eqState.collectAsState()
     val audioSettings by BeatsCoreHolder.audioSettings.collectAsState()
 
     val track = snapshot.currentTrack ?: return
@@ -133,10 +143,19 @@ fun NowPlayingSheet(
     )
 
     val sleepActive = snapshot.sleepMode != FfiSleepMode.Off
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val swipeThresholdPx = with(density) { 84.dp.toPx() }
+    val maxSwipeDragPx = with(density) { 148.dp.toPx() }
+    val artOffsetX = remember(track.id) { Animatable(0f) }
 
+    // Solid opaque VoidBlack base under ambient wash + full-screen pointer barrier
+    // so lower screens are never visible and touches/scrolls never pass through.
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .background(BeatsColors.VoidBlack)
             .background(
                 Brush.verticalGradient(
                     colorStops = arrayOf(
@@ -146,6 +165,14 @@ fun NowPlayingSheet(
                     )
                 )
             )
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        // Intercept hit-testing for the lower sibling without consuming child events
+                        awaitPointerEvent(PointerEventPass.Final)
+                    }
+                }
+            }
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -155,7 +182,7 @@ fun NowPlayingSheet(
                 .padding(horizontal = 22.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Top bar: Chevron down | Playing from / Album | Legacy "Zz" Sleep Timer
+            // Top bar: Chevron down | Playing from / Album | Balanced spacer
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -190,45 +217,38 @@ fun NowPlayingSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .clickable { showSleepDialog = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    LegacySleepZzIcon(
-                        tint = if (sleepActive) BeatsColors.SignalGreen else Color(0xD6FFFFFF),
-                    )
-                    if (sleepActive) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 4.dp, end = 4.dp)
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(BeatsColors.SignalGreen),
-                        )
-                    }
-                }
+                Spacer(Modifier.size(38.dp))
             }
 
             Spacer(Modifier.height(10.dp))
 
-            // Moved UP directly below top header & above artwork (Annotated Screenshot 1):
-            // [EQ / 3-bar] | [Artwork / Lyrics Segmented Pill] | [Queue]
+            // Action bar below top header & above artwork:
+            // [Sleep Timer (Zz)] | [Artwork / Lyrics Segmented Pill] | [Queue]
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                IconButton(onClick = onOpenEq, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Equalizer,
-                        contentDescription = "Equalizer",
-                        tint = if (eq?.enabled == true) BeatsColors.SignalGreen else Color(0xCCFFFFFF),
-                        modifier = Modifier.size(23.dp),
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable { showSleepDialog = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LegacySleepZzIcon(
+                        tint = if (sleepActive) BeatsColors.SignalGreen else Color(0xCCFFFFFF),
                     )
+                    if (sleepActive) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 5.dp, end = 5.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(BeatsColors.SignalGreen),
+                        )
+                    }
                 }
 
                 // Segmented Artwork / Lyrics pill
@@ -281,7 +301,7 @@ fun NowPlayingSheet(
 
             Spacer(Modifier.height(14.dp))
 
-            // Central Stage: Artwork OR Karaoke Lyrics
+            // Central Stage: Swipeable Artwork (Right = Prev, Left = Next) OR Karaoke Lyrics
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -289,15 +309,68 @@ fun NowPlayingSheet(
                 contentAlignment = Alignment.Center,
             ) {
                 if (!showLyrics) {
-                    TrackArtwork(
-                        trackId = track.id,
-                        size = 304.dp,
-                        cornerRadius = 16.dp,
+                    val dragX = artOffsetX.value
+                    val dragAlpha = (1f - (abs(dragX) / (maxSwipeDragPx * 2.2f))).coerceIn(0.60f, 1f)
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth(0.90f)
                             .aspectRatio(1f)
-                            .shadow(24.dp, RoundedCornerShape(16.dp)),
-                    )
+                            .pointerInput(track.id) {
+                                detectHorizontalDragGestures(
+                                    onDragEnd = {
+                                        val finalX = artOffsetX.value
+                                        when {
+                                            finalX >= swipeThresholdPx -> {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                BeatsCoreHolder.prevTrack()
+                                            }
+                                            finalX <= -swipeThresholdPx -> {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                BeatsCoreHolder.nextTrack()
+                                            }
+                                        }
+                                        scope.launch {
+                                            artOffsetX.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = spring(
+                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                    stiffness = Spring.StiffnessMedium,
+                                                ),
+                                            )
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        scope.launch {
+                                            artOffsetX.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                                            )
+                                        }
+                                    },
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        scope.launch {
+                                            val nextX = (artOffsetX.value + dragAmount)
+                                                .coerceIn(-maxSwipeDragPx, maxSwipeDragPx)
+                                            artOffsetX.snapTo(nextX)
+                                        }
+                                    },
+                                )
+                            }
+                            .graphicsLayer {
+                                translationX = dragX
+                                alpha = dragAlpha
+                            },
+                    ) {
+                        TrackArtwork(
+                            trackId = track.id,
+                            size = 304.dp,
+                            cornerRadius = 16.dp,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .shadow(24.dp, RoundedCornerShape(16.dp)),
+                        )
+                    }
                 } else {
                     LyricsStage(
                         lyrics = lyrics,

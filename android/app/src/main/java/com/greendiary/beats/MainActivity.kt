@@ -53,7 +53,6 @@ import com.greendiary.beats.ui.components.BeatsRootTab
 import com.greendiary.beats.ui.components.MiniPlayerBar
 import com.greendiary.beats.ui.components.TrackActionSheet
 import com.greendiary.beats.ui.screens.DetailTarget
-import com.greendiary.beats.ui.screens.EqualizerBottomSheet
 import com.greendiary.beats.ui.screens.HomeScreen
 import com.greendiary.beats.ui.screens.LibraryScreen
 import com.greendiary.beats.ui.screens.LibrarySubTab
@@ -121,6 +120,13 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (BeatsCoreHolder.isReady) {
+            BeatsCoreHolder.syncFromCore()
+        }
+    }
+
     override fun onPause() {
         super.onPause()
         if (BeatsCoreHolder.isReady) {
@@ -156,7 +162,6 @@ private fun BeatsAppRoot() {
     var detailTarget by remember { mutableStateOf<DetailTarget?>(null) }
     var showNowPlaying by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
-    var showEq by remember { mutableStateOf(false) }
     var actionTrack by remember { mutableStateOf<FfiTrack?>(null) }
     var toastMsg by remember { mutableStateOf<String?>(null) }
 
@@ -196,9 +201,8 @@ private fun BeatsAppRoot() {
         }
     }
 
-    BackHandler(enabled = showNowPlaying || showQueue || showEq || detailTarget != null) {
+    BackHandler(enabled = showNowPlaying || showQueue || detailTarget != null) {
         when {
-            showEq -> showEq = false
             showQueue -> showQueue = false
             showNowPlaying -> showNowPlaying = false
             detailTarget != null -> detailTarget = null
@@ -285,7 +289,6 @@ private fun BeatsAppRoot() {
             NowPlayingSheet(
                 onDismiss = { showNowPlaying = false },
                 onOpenQueue = { showQueue = true },
-                onOpenEq = { showEq = true },
             )
         }
 
@@ -312,10 +315,6 @@ private fun BeatsAppRoot() {
 
     if (showQueue) {
         QueueSheet(onDismiss = { showQueue = false })
-    }
-
-    if (showEq) {
-        EqualizerBottomSheet(onDismiss = { showEq = false })
     }
 
     val trackForSheet = actionTrack

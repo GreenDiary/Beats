@@ -225,7 +225,11 @@ impl BeatsCoreHandle {
                     if st.sleep_mode == FfiSleepMode::EndOfTrack {
                         st.sleep_mode = FfiSleepMode::Off;
                         st.sleep_deadline = None;
-                        self.engine.set_paused(true);
+                        if let Some(idx) = st.index {
+                            self.load_index_locked(&mut st, idx, 0.0, false);
+                        } else {
+                            self.engine.set_paused(true);
+                        }
                         self.listener
                             .on_toast("Sleep timer paused playback".to_string());
                         should_emit = true;
@@ -242,7 +246,8 @@ impl BeatsCoreHandle {
                             self.load_index_locked(&mut st, 0, 0.0, true);
                             should_emit = true;
                         } else {
-                            self.engine.set_paused(true);
+                            // Keep current track cleanly loaded & paused at 0:00 so Play/Seek/Prev never freeze
+                            self.load_index_locked(&mut st, idx, 0.0, false);
                             should_emit = true;
                         }
                     }
@@ -343,7 +348,22 @@ impl BeatsCoreHandle {
 
     // --- Transport, Session & Android Focus ---
     pub fn play(&self) {
-        self.engine.set_paused(false);
+        let mut reloaded = false;
+        if let Ok(mut st) = self.state.lock() {
+            if let Some(idx) = st.index {
+                let dur = st.current.as_ref().map(|t| t.duration).unwrap_or(0.0);
+                let pos = self.engine.position_sec();
+                let at_eof = dur > 1.5 && pos >= dur - 1.0;
+                if !self.engine.has_active_decoder() || at_eof {
+                    let start = if at_eof { 0.0 } else { pos.max(0.0) };
+                    self.load_index_locked(&mut st, idx, start, true);
+                    reloaded = true;
+                }
+            }
+        }
+        if !reloaded {
+            self.engine.set_paused(false);
+        }
         self.emit_playback();
     }
 
@@ -353,9 +373,11 @@ impl BeatsCoreHandle {
     }
 
     pub fn toggle_play_pause(&self) {
-        let next = !self.engine.is_paused();
-        self.engine.set_paused(next);
-        self.emit_playback();
+        if self.engine.is_paused() || !self.engine.has_active_decoder() {
+            self.play();
+        } else {
+            self.pause();
+        }
     }
 
     pub fn next_track(&self) {
@@ -379,7 +401,15 @@ impl BeatsCoreHandle {
 
     pub fn prev_track(&self) {
         if self.engine.position_sec() > 3.0 {
-            self.engine.seek(0.0);
+            if !self.engine.has_active_decoder() {
+                if let Ok(mut st) = self.state.lock() {
+                    if let Some(idx) = st.index {
+                        self.load_index_locked(&mut st, idx, 0.0, true);
+                    }
+                }
+            } else {
+                self.engine.seek(0.0);
+            }
             self.emit_playback();
             return;
         }
@@ -400,7 +430,17 @@ impl BeatsCoreHandle {
     }
 
     pub fn seek_sec(&self, position_sec: f64) {
-        self.engine.seek(position_sec);
+        let target = position_sec.max(0.0);
+        if !self.engine.has_active_decoder() {
+            if let Ok(mut st) = self.state.lock() {
+                if let Some(idx) = st.index {
+                    let keep_playing = !self.engine.is_paused();
+                    self.load_index_locked(&mut st, idx, target, keep_playing);
+                }
+            }
+        } else {
+            self.engine.seek(target);
+        }
         self.emit_playback();
     }
 
@@ -493,10 +533,17 @@ impl BeatsCoreHandle {
     pub fn save_session(&self) {
         if let Ok(mut st) = self.state.lock() {
             if let Some(idx) = st.index {
+                let dur = st.current.as_ref().map(|t| t.duration).unwrap_or(0.0);
+                let raw_pos = self.engine.position_sec();
+                let safe_pos = if dur > 1.5 && raw_pos >= dur - 1.5 {
+                    0.0
+                } else {
+                    raw_pos.max(0.0)
+                };
                 st.settings.session = Some(SessionState {
                     queue: st.queue.clone(),
                     index: idx,
-                    position: self.engine.position_sec(),
+                    position: safe_pos,
                 });
                 st.settings.save();
             }
@@ -509,11 +556,38 @@ impl BeatsCoreHandle {
                 return false;
             }
             if let Some(sess) = st.settings.session.clone() {
-                if !sess.queue.is_empty() && sess.index < sess.queue.len() {
-                    st.queue = sess.queue.clone();
-                    st.orig_queue = sess.queue;
-                    self.load_index_locked(&mut st, sess.index, sess.position, false);
-                    true
+                if !sess.queue.is_empty() {
+                    let target_id = sess.queue.get(sess.index).copied();
+                    let valid_queue: Vec<i64> = sess
+                        .queue
+                        .iter()
+                        .copied()
+                        .filter(|&id| st.lib.get_track(id).is_some())
+                        .collect();
+                    if valid_queue.is_empty() {
+                        st.settings.session = None;
+                        st.settings.save();
+                        false
+                    } else {
+                        let new_idx = target_id
+                            .and_then(|tid| valid_queue.iter().position(|&id| id == tid))
+                            .unwrap_or(0);
+                        st.queue = valid_queue.clone();
+                        st.orig_queue = valid_queue;
+                        let safe_pos = st
+                            .lib
+                            .get_track(st.queue[new_idx])
+                            .map(|t| {
+                                if t.duration > 1.5 && sess.position >= t.duration - 1.5 {
+                                    0.0
+                                } else {
+                                    sess.position.max(0.0)
+                                }
+                            })
+                            .unwrap_or(0.0);
+                        self.load_index_locked(&mut st, new_idx, safe_pos, false);
+                        true
+                    }
                 } else {
                     false
                 }

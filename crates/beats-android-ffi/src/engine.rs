@@ -47,6 +47,7 @@ enum EngineCmd {
 pub struct AndroidAudioEngine {
     cmd_tx: Sender<EngineCmd>,
     paused: Arc<AtomicBool>,
+    has_active: Arc<AtomicBool>,
     volume_bits: Arc<AtomicU32>,
     ducked: Arc<AtomicBool>,
     played_frames: Arc<AtomicU64>,
@@ -64,6 +65,7 @@ impl AndroidAudioEngine {
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let paused = Arc::new(AtomicBool::new(true));
+        let has_active = Arc::new(AtomicBool::new(false));
         let volume_bits = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
         let ducked = Arc::new(AtomicBool::new(false));
         let played_frames = Arc::new(AtomicU64::new(0));
@@ -72,6 +74,7 @@ impl AndroidAudioEngine {
         let ring = Arc::new(SpscAudioRing::new());
 
         let paused_c = Arc::clone(&paused);
+        let has_active_c = Arc::clone(&has_active);
         let vol_c = Arc::clone(&volume_bits);
         let duck_c = Arc::clone(&ducked);
         let played_c = Arc::clone(&played_frames);
@@ -88,6 +91,7 @@ impl AndroidAudioEngine {
                     gapless,
                     crossfade_sec,
                     paused_c,
+                    has_active_c,
                     vol_c,
                     duck_c,
                     played_c,
@@ -102,6 +106,7 @@ impl AndroidAudioEngine {
         Self {
             cmd_tx,
             paused,
+            has_active,
             volume_bits,
             ducked,
             played_frames,
@@ -112,9 +117,19 @@ impl AndroidAudioEngine {
     }
 
     pub fn load(&self, src: AndroidTrackSource, start_sec: f64, auto_play: bool) {
+        let safe_start = if src.duration > 1.5 && start_sec >= src.duration - 1.5 {
+            0.0
+        } else {
+            start_sec.max(0.0)
+        };
+        self.ring.request_flush();
+        self.base_pos_bits
+            .store(safe_start.to_bits(), Ordering::Relaxed);
+        self.played_frames.store(0, Ordering::Relaxed);
+        self.paused.store(!auto_play, Ordering::Release);
         let _ = self.cmd_tx.send(EngineCmd::Load {
             src,
-            start_sec,
+            start_sec: safe_start,
             auto_play,
         });
     }
@@ -131,6 +146,10 @@ impl AndroidAudioEngine {
         self.paused.load(Ordering::Acquire)
     }
 
+    pub fn has_active_decoder(&self) -> bool {
+        self.has_active.load(Ordering::Acquire)
+    }
+
     pub fn set_volume(&self, vol: f32) {
         self.volume_bits
             .store(vol.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
@@ -141,11 +160,16 @@ impl AndroidAudioEngine {
     }
 
     pub fn seek(&self, sec: f64) {
-        let _ = self.cmd_tx.send(EngineCmd::Seek(sec.max(0.0)));
+        let target = sec.max(0.0);
+        self.ring.request_flush();
+        self.base_pos_bits.store(target.to_bits(), Ordering::Relaxed);
+        self.played_frames.store(0, Ordering::Relaxed);
+        let _ = self.cmd_tx.send(EngineCmd::Seek(target));
     }
 
     pub fn stop(&self) {
         self.paused.store(true, Ordering::Release);
+        self.has_active.store(false, Ordering::Release);
         self.ring.request_flush();
         let _ = self.cmd_tx.send(EngineCmd::Stop);
     }
@@ -196,6 +220,7 @@ fn audio_worker(
     mut gapless: bool,
     mut crossfade_sec: f32,
     paused: Arc<AtomicBool>,
+    has_active: Arc<AtomicBool>,
     volume_bits: Arc<AtomicU32>,
     ducked: Arc<AtomicBool>,
     played_frames: Arc<AtomicU64>,
@@ -207,6 +232,7 @@ fn audio_worker(
     let mut dsp = DspChain::new(initial_dsp);
     let mut output: Option<OboeOutput> = None;
     let mut active: Option<ActiveDecoder> = None;
+    let mut last_src: Option<AndroidTrackSource> = None;
     let mut next_src: Option<AndroidTrackSource> = None;
     let mut next_dec: Option<ActiveDecoder> = None;
     let mut pending: Vec<[f32; 2]> = Vec::new();
@@ -241,9 +267,11 @@ fn audio_worker(
                 EngineCmd::Stop => {
                     pending_seek = None;
                     active = None;
+                    last_src = None;
                     next_dec = None;
                     pending.clear();
                     pending_pos = 0;
+                    has_active.store(false, Ordering::Release);
                     paused.store(true, Ordering::Release);
                     ring.request_flush();
                     played_frames.store(0, Ordering::Relaxed);
@@ -257,7 +285,10 @@ fn audio_worker(
                     next_dec = None;
                 }
                 EngineCmd::ReopenOutput => {
-                    let sr = { let sr = current_sr.load(Ordering::Relaxed); if sr >= 8_000 { sr } else { 48_000 } };
+                    let sr = {
+                        let sr = current_sr.load(Ordering::Relaxed);
+                        if sr >= 8_000 { sr } else { 48_000 }
+                    };
                     output = None;
                     match open_output(sr) {
                         Ok(o) => {
@@ -286,7 +317,13 @@ fn audio_worker(
                     pending_pos = 0;
                     dsp.reset();
                     next_dec = None;
-                    match open_decoder(&src.path, HashMap::new(), start_sec, src.duration) {
+                    last_src = Some(src.clone());
+                    let safe_start = if src.duration > 1.5 && start_sec >= src.duration - 1.5 {
+                        0.0
+                    } else {
+                        start_sec.max(0.0)
+                    };
+                    match open_decoder(&src.path, HashMap::new(), safe_start, src.duration) {
                         Ok(dec) => {
                             let fmt = dec.format();
                             let pref_sr = if fmt.sample_rate > 0 {
@@ -294,22 +331,28 @@ fn audio_worker(
                             } else {
                                 48_000
                             };
-                            if output.is_none() {
+                            let needs_open = output.as_ref().map(|o| !o.is_healthy()).unwrap_or(true);
+                            if needs_open {
+                                output = None;
                                 match open_output(pref_sr) {
                                     Ok(o) => {
                                         current_sr.store(o.sample_rate(), Ordering::Relaxed);
                                         output = Some(o);
                                     }
                                     Err(e) => {
+                                        has_active.store(false, Ordering::Release);
                                         on_event(AndroidEngineEvent::Error(e));
                                         continue;
                                     }
                                 }
                             }
-                            let out_sr = { let sr = current_sr.load(Ordering::Relaxed); if sr >= 8_000 { sr } else { 48_000 } };
+                            let out_sr = {
+                                let sr = current_sr.load(Ordering::Relaxed);
+                                if sr >= 8_000 { sr } else { 48_000 }
+                            };
                             let resampler = build_resampler(fmt.sample_rate, out_sr);
                             played_frames.store(0, Ordering::Relaxed);
-                            base_pos_bits.store(start_sec.to_bits(), Ordering::Relaxed);
+                            base_pos_bits.store(safe_start.to_bits(), Ordering::Relaxed);
                             paused.store(!auto_play, Ordering::Release);
                             active = Some(ActiveDecoder {
                                 src,
@@ -317,9 +360,11 @@ fn audio_worker(
                                 resampler,
                                 decoded_eof: false,
                             });
+                            has_active.store(true, Ordering::Release);
                         }
                         Err(e) => {
                             active = None;
+                            has_active.store(false, Ordering::Release);
                             paused.store(true, Ordering::Release);
                             on_event(AndroidEngineEvent::Error(e));
                         }
@@ -328,9 +373,35 @@ fn audio_worker(
             }
         }
 
+        // Auto-recover if Android AudioFlinger disconnected the Oboe stream while paused/backgrounded
+        if !paused.load(Ordering::Acquire) {
+            if let Some(ref o) = output {
+                if !o.is_healthy() {
+                    let sr = {
+                        let sr = current_sr.load(Ordering::Relaxed);
+                        if sr >= 8_000 { sr } else { 48_000 }
+                    };
+                    output = None;
+                    if let Ok(new_out) = open_output(sr) {
+                        let actual_sr = new_out.sample_rate();
+                        current_sr.store(actual_sr, Ordering::Relaxed);
+                        if let Some(ref mut a) = active {
+                            a.resampler = build_resampler(a.dec.format().sample_rate, actual_sr);
+                        }
+                        output = Some(new_out);
+                    }
+                }
+            }
+        }
+
         // Execute coalesced seek immediately before decoding the next chunk
-        if let Some(sec) = pending_seek {
+        if let Some(raw_sec) = pending_seek {
             if let Some(ref mut a) = active {
+                let sec = if a.src.duration > 1.0 {
+                    raw_sec.clamp(0.0, (a.src.duration - 0.5).max(0.0))
+                } else {
+                    raw_sec.max(0.0)
+                };
                 ring.request_flush();
                 pending.clear();
                 pending_pos = 0;
@@ -342,8 +413,35 @@ fn audio_worker(
                     on_event(AndroidEngineEvent::Error(e));
                 } else {
                     a.decoded_eof = false;
-                    played_frames.store(0, Ordering::Relaxed);
                     base_pos_bits.store(sec.to_bits(), Ordering::Relaxed);
+                    played_frames.store(0, Ordering::Relaxed);
+                }
+            } else if let Some(ref src) = last_src {
+                // Recover cleanly if user seeks after a track previously reached EOF
+                let sec = if src.duration > 1.0 {
+                    raw_sec.clamp(0.0, (src.duration - 0.5).max(0.0))
+                } else {
+                    raw_sec.max(0.0)
+                };
+                ring.request_flush();
+                pending.clear();
+                pending_pos = 0;
+                dsp.reset();
+                if let Ok(dec) = open_decoder(&src.path, HashMap::new(), sec, src.duration) {
+                    let out_sr = {
+                        let sr = current_sr.load(Ordering::Relaxed);
+                        if sr >= 8_000 { sr } else { 48_000 }
+                    };
+                    let resampler = build_resampler(dec.format().sample_rate, out_sr);
+                    base_pos_bits.store(sec.to_bits(), Ordering::Relaxed);
+                    played_frames.store(0, Ordering::Relaxed);
+                    active = Some(ActiveDecoder {
+                        src: src.clone(),
+                        dec,
+                        resampler,
+                        decoded_eof: false,
+                    });
+                    has_active.store(true, Ordering::Release);
                 }
             }
         }
@@ -371,7 +469,10 @@ fn audio_worker(
         if (gapless || crossfade_sec > 0.05) && next_dec.is_none() {
             if let Some(ref ns) = next_src {
                 if let Ok(dec) = open_decoder(&ns.path, HashMap::new(), 0.0, ns.duration) {
-                    let out_sr = { let sr = current_sr.load(Ordering::Relaxed); if sr >= 8_000 { sr } else { 48_000 } };
+                    let out_sr = {
+                        let sr = current_sr.load(Ordering::Relaxed);
+                        if sr >= 8_000 { sr } else { 48_000 }
+                    };
                     let resampler = build_resampler(dec.format().sample_rate, out_sr);
                     next_dec = Some(ActiveDecoder {
                         src: ns.clone(),
@@ -383,7 +484,10 @@ fn audio_worker(
             }
         }
 
-        let out_sr = { let sr = current_sr.load(Ordering::Relaxed); if sr >= 8_000 { sr } else { 48_000 } };
+        let out_sr = {
+            let sr = current_sr.load(Ordering::Relaxed);
+            if sr >= 8_000 { sr } else { 48_000 }
+        };
         let mut finished_id: Option<i64> = None;
 
         if let Some(ref mut a) = active {
@@ -415,12 +519,13 @@ fn audio_worker(
                 // Seamless gapless handoff while ring buffer continues draining uninterrupted
                 let next_active = next_dec.take().unwrap();
                 let next_id = next_active.src.track_id;
+                last_src = Some(next_active.src.clone());
                 next_src = None;
                 active = Some(next_active);
                 played_frames.store(0, Ordering::Relaxed);
                 base_pos_bits.store(0.0_f64.to_bits(), Ordering::Relaxed);
                 on_event(AndroidEngineEvent::GaplessAdvanced(next_id));
-            } else if ring.is_empty() {
+            } else if ring.is_empty() && !paused.load(Ordering::Acquire) {
                 finished_id = Some(a.src.track_id);
             } else {
                 thread::sleep(Duration::from_millis(5));
@@ -429,6 +534,7 @@ fn audio_worker(
 
         if let Some(ended_id) = finished_id {
             active = None;
+            has_active.store(false, Ordering::Release);
             on_event(AndroidEngineEvent::TrackEnded(ended_id));
         }
     }
