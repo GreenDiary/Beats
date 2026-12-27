@@ -1,6 +1,4 @@
-pub mod db;
+pub use beats_core::library::{db, lyrics, scanner, tags};
+
 pub mod downloader;
-pub mod lyrics;
-pub mod scanner;
 pub mod streaming;
-pub mod tags;

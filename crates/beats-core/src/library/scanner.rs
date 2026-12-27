@@ -2,6 +2,7 @@
 use crate::config::is_audio_ext;
 use crate::library::db::Library;
 use crate::library::tags::read_tags;
+#[cfg(feature = "desktop-watch")]
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashSet;
 use std::path::Path;
@@ -25,6 +26,7 @@ pub struct Scanner {
     rx: Receiver<ScanEvent>,
     running: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
+    #[cfg(feature = "desktop-watch")]
     _watcher: Option<RecommendedWatcher>,
     fs_dirty: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
@@ -39,6 +41,7 @@ impl Scanner {
             rx,
             running: Arc::new(AtomicBool::new(false)),
             cancel: Arc::new(AtomicBool::new(false)),
+            #[cfg(feature = "desktop-watch")]
             _watcher: None,
             fs_dirty: Arc::new(AtomicBool::new(false)),
             paused: Arc::new(AtomicBool::new(false)),
@@ -108,6 +111,7 @@ impl Scanner {
         });
     }
 
+    #[cfg(feature = "desktop-watch")]
     pub fn refresh_watch(&mut self, enabled: bool) {
         self._watcher = None;
         if !enabled {
@@ -136,6 +140,9 @@ impl Scanner {
         }
         self._watcher = Some(watcher);
     }
+
+    #[cfg(not(feature = "desktop-watch"))]
+    pub fn refresh_watch(&mut self, _enabled: bool) {}
 
     pub fn scan_all(&mut self) {
         if self.running.swap(true, Ordering::SeqCst) {

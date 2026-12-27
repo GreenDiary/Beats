@@ -8,6 +8,7 @@
 
 [![Release](https://img.shields.io/github/v/release/GreenDiary/Beats?style=for-the-badge&color=1ED760&labelColor=121212)](https://github.com/GreenDiary/Beats/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows%2011-x64-0078D4?style=for-the-badge&labelColor=121212)](https://github.com/GreenDiary/Beats/releases/latest)
+[![Android](https://img.shields.io/badge/Android%2013--15%2B-arm64--v8a-1ED760?style=for-the-badge&logo=android&logoColor=white&labelColor=121212)](android/README.md)
 [![Built with Rust](https://img.shields.io/badge/Rust-Native-DEA584?style=for-the-badge&logo=rust&logoColor=white&labelColor=121212)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-FFFFFF?style=for-the-badge&labelColor=121212)](LICENSE)
 
@@ -139,6 +140,21 @@ src/ (26 files · 14,479 LOC)
 - **Windows Integration**: `windows`, `windows-sys`, `souvlaki`, `tray-icon`, `global-hotkey`
 
 > **For Future Contributors & Maintainers:** Read the exhaustive engineering reference in [**ARCHITECTURE.md**](ARCHITECTURE.md) — covering the complete 26-file function map, threading & lock-free concurrency invariants, WASAPI Exclusive bit-perfect signal chain, SQLite schema, Windows 11 APIs, onboarding workflows, and known pitfalls.
+
+---
+
+## 📱 Beats for Android (`Android 13–15+ · arm64-v8a`)
+
+Beats also ships a native **Android** companion app powered by the exact same Rust `beats-core` audio engine via **UniFFI** and **Oboe / AAudio**, wrapped in a borderless **Jetpack Compose** AMOLED UI with Liquid Glass navigation.
+
+| Layer | Technology & Details |
+| :--- | :--- |
+| **Audio Engine** | Shared Rust `beats-core` (`symphonia` + `opus-pure`) → lock-free `SpscAudioRing` → **Oboe / AAudio** low-latency output (`FLAC, ALAC, WAV, AIFF, MP3, AAC/M4A, OGG/Vorbis, Opus`). |
+| **DSP & Playback** | 10-Band RBJ Biquad Parametric EQ, Preamp, Bass Boost, ReplayGain / Smart LUFS leveling, gapless playback, crossfade (0–12 s), coalesced zero-lag seeking, and Doze-proof Sleep Timer. |
+| **OS & Media3** | Jetpack Media3 `MediaSessionService` with live notification/lock-screen seek bar, Bluetooth AVRCP & headset recovery, delayed AudioFocus for phone calls, and SAF sidecar cover art / `.lrc` lyrics. |
+| **Targets & Security** | `minSdk 33` (Android 13) · `targetSdk 35` (Android 15) · `arm64-v8a` · `allowBackup=false`, HTTPS-only `network_security_config`, pinned GitHub Releases updater, and R8/ProGuard hardening. |
+
+> Full Android module map, audio pipeline, and build instructions are documented in [**android/README.md**](android/README.md).
 
 ---
 
