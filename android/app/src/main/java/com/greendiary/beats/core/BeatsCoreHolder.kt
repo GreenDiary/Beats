@@ -11,6 +11,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.util.LruCache
 import androidx.compose.ui.graphics.Color
+import androidx.core.content.ContextCompat
 import androidx.palette.graphics.Palette
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,7 +47,16 @@ object BeatsCoreHolder {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
-    private var initialized = false
+    var isReady = false
+        private set
+
+    @Volatile
+    var initError: String? = null
+        private set
+
+    private var initialized: Boolean
+        get() = isReady
+        set(v) { isReady = v }
     private lateinit var appContext: Context
     private lateinit var audioManager: AudioManager
     private var focusRequest: AudioFocusRequest? = null
@@ -200,13 +210,21 @@ object BeatsCoreHolder {
             }
         }
 
-        core = BeatsCoreHandle(appContext.filesDir.absolutePath, listener)
-        initialized = true
+        try {
+            core = BeatsCoreHandle(appContext.filesDir.absolutePath, listener)
+            initError = null
+            initialized = true
+        } catch (t: Throwable) {
+            initError = t.stackTraceToString()
+            return
+        }
 
         runCatching {
-            appContext.registerReceiver(
+            ContextCompat.registerReceiver(
+                appContext,
                 noisyReceiver,
-                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
             )
         }
 

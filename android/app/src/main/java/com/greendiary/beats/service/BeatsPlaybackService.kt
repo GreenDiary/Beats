@@ -65,7 +65,7 @@ class BeatsPlaybackService : MediaSessionService() {
         mediaSession
 
     override fun onDestroy() {
-        BeatsCoreHolder.core.saveSession()
+        if (BeatsCoreHolder.isReady) runCatching { BeatsCoreHolder.core.saveSession() }
         serviceScope.cancel()
         mediaSession?.release()
         mediaSession = null

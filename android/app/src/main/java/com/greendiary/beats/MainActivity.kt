@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.os.Environment
 import android.provider.DocumentsContract
 import androidx.activity.ComponentActivity
@@ -15,7 +17,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Explore
@@ -65,7 +74,7 @@ class MainActivity : ComponentActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
-        BeatsCoreHolder.core.startRescan()
+        if (BeatsCoreHolder.isReady) BeatsCoreHolder.core.startRescan()
     }
 
     private val folderPickerLauncher = registerForActivityResult(
@@ -116,11 +125,35 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         BeatsCoreHolder.ensureInit(this)
-        startService(Intent(this, BeatsPlaybackService::class.java))
-        requestRuntimePermissions()
+        if (BeatsCoreHolder.isReady) {
+            runCatching { startService(Intent(this, BeatsPlaybackService::class.java)) }
+            requestRuntimePermissions()
+        }
 
         setContent {
             BeatsTheme {
+                val startupErr = BeatsCoreHolder.initError
+                if (startupErr != null || !BeatsCoreHolder.isReady) {
+                    val errText = startupErr ?: "Unknown startup error"
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(BeatsColors.Canvas)
+                            .verticalScroll(rememberScrollState())
+                            .padding(20.dp),
+                    ) {
+                        Spacer(Modifier.height(36.dp))
+                        Text("Beats Startup Diagnostic", color = BeatsColors.RoseCancel, fontSize = 20.sp)
+                        Spacer(Modifier.height(10.dp))
+                        Button(onClick = {
+                            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("Beats Crash", errText))
+                        }) { Text("Copy Error Log") }
+                        Spacer(Modifier.height(12.dp))
+                        Text(errText, color = Color.White, fontSize = 11.sp)
+                    }
+                    return@BeatsTheme
+                }
                 var activeTab by remember { mutableStateOf(RootTab.Library) }
                 var detailTarget by remember { mutableStateOf<DetailTarget?>(null) }
                 var showNowPlaying by remember { mutableStateOf(false) }
@@ -243,7 +276,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        BeatsCoreHolder.core.saveSession()
+        if (BeatsCoreHolder.isReady) runCatching { BeatsCoreHolder.core.saveSession() }
     }
 
     private fun requestRuntimePermissions() {

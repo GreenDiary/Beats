@@ -49,6 +49,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -72,6 +75,6 @@ dependencies {
     implementation("androidx.media3:media3-common:1.5.0")
     implementation("androidx.palette:palette-ktx:1.0.0")
 
-    implementation("net.java.dev.jna:jna:5.14.0@aar")
+    implementation("net.java.dev.jna:jna:5.17.0@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 }
