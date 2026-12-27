@@ -211,6 +211,7 @@ object BeatsCoreHolder {
         }
 
         try {
+            runCatching { System.loadLibrary("c++_shared") }
             core = BeatsCoreHandle(appContext.filesDir.absolutePath, listener)
             initError = null
             initialized = true
