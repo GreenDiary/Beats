@@ -3,7 +3,6 @@ package com.greendiary.beats.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -59,22 +58,22 @@ fun SearchScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
     ) {
         item {
             Text(
                 text = "Search",
                 color = BeatsColors.Chalk,
-                fontSize = 21.sp,
+                fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.4).sp,
-                modifier = Modifier.padding(bottom = 10.dp),
+                modifier = Modifier.padding(bottom = 12.dp),
             )
             BeatsSearchBox(
                 value = query,
                 onValueChange = { query = it },
                 placeholder = "What do you want to play?",
-                modifier = Modifier.padding(bottom = 12.dp),
+                modifier = Modifier.padding(bottom = 14.dp),
             )
         }
 
@@ -84,7 +83,7 @@ fun SearchScreen(
                     Text(
                         text = "Playlists (${searchResults.playlists.size})",
                         color = BeatsColors.Chalk,
-                        fontSize = 15.sp,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
                     )
@@ -101,16 +100,16 @@ fun SearchScreen(
                             .background(BeatsColors.RowDarkBg)
                             .border(1.dp, Color(0x0FFFFFFF), RoundedCornerShape(12.dp))
                             .clickable { onOpenDetail(DetailTarget.Playlist(pl.id, pl.name)) }
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TrackArtwork(trackId = firstId, size = 38.dp, cornerRadius = 8.dp)
-                        Spacer(Modifier.width(10.dp))
+                        TrackArtwork(trackId = firstId, size = 44.dp, cornerRadius = 8.dp)
+                        Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = pl.name,
                                 color = BeatsColors.Chalk,
-                                fontSize = 13.sp,
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -118,7 +117,7 @@ fun SearchScreen(
                             Text(
                                 text = "${pl.trackCount} tracks",
                                 color = BeatsColors.Ash,
-                                fontSize = 11.sp,
+                                fontSize = 13.sp,
                             )
                         }
                     }
@@ -130,7 +129,7 @@ fun SearchScreen(
                     Text(
                         text = "Albums (${searchResults.albums.size})",
                         color = BeatsColors.Chalk,
-                        fontSize = 15.sp,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
                     )
@@ -144,16 +143,16 @@ fun SearchScreen(
                             .background(BeatsColors.RowDarkBg)
                             .border(1.dp, Color(0x0FFFFFFF), RoundedCornerShape(12.dp))
                             .clickable { onOpenDetail(DetailTarget.Album(alb.album, alb.albumArtist)) }
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TrackArtwork(trackId = alb.sampleTrackId, size = 38.dp, cornerRadius = 8.dp)
-                        Spacer(Modifier.width(10.dp))
+                        TrackArtwork(trackId = alb.sampleTrackId, size = 44.dp, cornerRadius = 8.dp)
+                        Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = alb.album.ifBlank { "Unknown Album" },
                                 color = BeatsColors.Chalk,
-                                fontSize = 13.sp,
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -161,7 +160,7 @@ fun SearchScreen(
                             Text(
                                 text = "${alb.albumArtist.ifBlank { "Unknown Artist" }} · ${alb.trackCount} tracks",
                                 color = BeatsColors.Ash,
-                                fontSize = 11.sp,
+                                fontSize = 13.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -174,7 +173,7 @@ fun SearchScreen(
                 Text(
                     text = "Songs (${searchResults.tracks.size})",
                     color = BeatsColors.Chalk,
-                    fontSize = 15.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(top = 6.dp, bottom = 8.dp),
                 )
@@ -184,7 +183,7 @@ fun SearchScreen(
                     Text(
                         text = "No local tracks match \"$trimmed\".",
                         color = BeatsColors.Ash,
-                        fontSize = 12.5.sp,
+                        fontSize = 14.sp,
                         modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp),
                     )
                 }
@@ -211,7 +210,7 @@ fun SearchScreen(
                 Text(
                     text = "Quick suggestions",
                     color = BeatsColors.Chalk,
-                    fontSize = 15.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(top = 6.dp, bottom = 8.dp),
                 )

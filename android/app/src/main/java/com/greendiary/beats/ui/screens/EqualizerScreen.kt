@@ -54,18 +54,20 @@ import kotlin.math.roundToInt
 private val EqFreqLabels = listOf("31", "62", "125", "250", "500", "1K", "2K", "4K", "8K", "16K")
 
 /**
- * 10-Band Parametric EQ matching `renderEqContent()` in Beats_for_Android_UI_Design_Kit.html:
+ * 10-Band Parametric EQ:
  * - Enable toggle + Reset Flat pill
  * - Pinned smooth Cubic Bezier frequency response curve (#08080A box)
- * - 14 Preset pills
- * - Horizontally scrollable 46dp per-band vertical fader columns (zero clipping!)
- * - Side-by-side Preamp & Bass Boost cards with sleek white sliders
+ * - Preset pills (duplicate "Flat" removed per Annotated Screenshot 8)
+ * - Horizontally scrollable 48dp per-band vertical fader columns
+ * - Side-by-side Preamp & Bass Boost cards
  */
 @Composable
 fun EqualizerContent(modifier: Modifier = Modifier) {
     val eq by BeatsCoreHolder.eqState.collectAsState()
     val state = eq ?: return
-    val presets = remember { BeatsCoreHolder.core.listEqPresets() }
+    val presets = remember {
+        BeatsCoreHolder.core.listEqPresets().filterNot { it.equals("Flat", ignoreCase = true) }
+    }
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -75,7 +77,7 @@ fun EqualizerContent(modifier: Modifier = Modifier) {
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 BeatsTogglePill(
                     checked = state.enabled,
@@ -87,7 +89,7 @@ fun EqualizerContent(modifier: Modifier = Modifier) {
                 Text(
                     text = "Enable 10-Band EQ",
                     color = BeatsColors.Chalk,
-                    fontSize = 13.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
@@ -112,17 +114,17 @@ fun EqualizerContent(modifier: Modifier = Modifier) {
                 .border(1.dp, BeatsColors.Hairline, RoundedCornerShape(12.dp))
                 .padding(10.dp),
         ) {
-            Box(modifier = Modifier.fillMaxWidth().height(82.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().height(84.dp)) {
                 Text(
                     text = "+12 dB",
                     color = Color(0xFF777777),
-                    fontSize = 8.sp,
+                    fontSize = 9.5.sp,
                     modifier = Modifier.align(Alignment.TopStart),
                 )
                 Text(
                     text = "-12 dB",
                     color = Color(0xFF777777),
-                    fontSize = 8.sp,
+                    fontSize = 9.5.sp,
                     modifier = Modifier.align(Alignment.BottomStart),
                 )
                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -181,7 +183,7 @@ fun EqualizerContent(modifier: Modifier = Modifier) {
 
         Spacer(Modifier.height(10.dp))
 
-        // 14 Preset pills
+        // Preset pills (excluding duplicate "Flat")
         LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             items(presets) { preset ->
                 BeatsPill(
@@ -196,18 +198,10 @@ fun EqualizerContent(modifier: Modifier = Modifier) {
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
 
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("46dp per-band touch columns", color = BeatsColors.AshDim, fontSize = 10.5.sp)
-            Text("Swipe bands ↔", color = BeatsColors.AshDim, fontSize = 10.5.sp)
-        }
-
-        // Horizontally scrollable 46dp vertical band columns (ALL 10 bands!)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Horizontally scrollable vertical band columns (ALL 10 bands)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             itemsIndexed(state.gainsDb) { idx, db ->
                 EqBandColumn(
                     freqLabel = EqFreqLabels.getOrElse(idx) { "${idx + 1}" },
@@ -221,7 +215,7 @@ fun EqualizerContent(modifier: Modifier = Modifier) {
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
 
         // Compact 2-column Preamp & Bass Boost cards
         Row(
@@ -233,17 +227,17 @@ fun EqualizerContent(modifier: Modifier = Modifier) {
                     .weight(1f)
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color(0x0AFFFFFF))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Preamp", color = BeatsColors.Ash, fontSize = 11.sp)
+                    Text("Preamp", color = BeatsColors.Ash, fontSize = 12.5.sp)
                     Text(
                         text = "${if (state.preampDb >= 0f) "+" else ""}${state.preampDb.roundToInt()} dB",
                         color = BeatsColors.ChalkSoft,
-                        fontSize = 11.sp,
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -261,17 +255,17 @@ fun EqualizerContent(modifier: Modifier = Modifier) {
                     .weight(1f)
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color(0x0AFFFFFF))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Bass Boost", color = BeatsColors.Ash, fontSize = 11.sp)
+                    Text("Bass Boost", color = BeatsColors.Ash, fontSize = 12.5.sp)
                     Text(
                         text = "${state.bassBoostPct.roundToInt()}%",
                         color = BeatsColors.ChalkSoft,
-                        fontSize = 11.sp,
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -301,7 +295,7 @@ private fun EqBandColumn(
 
     Column(
         modifier = Modifier
-            .width(46.dp)
+            .width(48.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(Color(0x09FFFFFF))
             .border(1.dp, BeatsColors.SurfaceBorder, RoundedCornerShape(10.dp))
@@ -312,13 +306,13 @@ private fun EqBandColumn(
         Text(
             text = dbLabel,
             color = BeatsColors.ChalkSoft,
-            fontSize = 10.sp,
+            fontSize = 11.5.sp,
             fontWeight = FontWeight.SemiBold,
         )
         Box(
             modifier = Modifier
-                .width(42.dp)
-                .height(102.dp)
+                .width(44.dp)
+                .height(104.dp)
                 .onSizeChanged { heightPx = it.height.toFloat().coerceAtLeast(1f) }
                 .pointerInput(enabled) {
                     detectTapGestures { offset ->
@@ -382,7 +376,7 @@ private fun EqBandColumn(
         Text(
             text = freqLabel,
             color = BeatsColors.Ash,
-            fontSize = 10.sp,
+            fontSize = 11.5.sp,
         )
     }
 }
@@ -410,7 +404,7 @@ fun EqualizerBottomSheet(onDismiss: () -> Unit) {
                 Text(
                     text = "10-Band Parametric EQ",
                     color = BeatsColors.Chalk,
-                    fontSize = 15.sp,
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 BeatsPill(label = "Done", small = true, onClick = onDismiss)

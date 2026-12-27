@@ -16,6 +16,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -60,6 +62,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -120,8 +123,8 @@ fun trackSpecSummary(t: FfiTrack): String {
 }
 
 /**
- * Floating Obsidian #121212 main surface with 6dp horizontal margin, 18dp corner radius,
- * subtle 1dp hairline border, and smooth radial cover-art ambient wash at the top.
+ * True borderless full-screen Obsidian #121212 surface with smooth radial cover-art ambient wash
+ * extending edge-to-edge behind the status bar (zero top, bottom, or lateral card borders).
  */
 @Composable
 fun AmbientObsidianSurface(
@@ -137,8 +140,6 @@ fun AmbientObsidianSurface(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 6.dp)
-            .clip(RoundedCornerShape(18.dp))
             .background(BeatsColors.Obsidian)
             .background(
                 Brush.radialGradient(
@@ -150,15 +151,19 @@ fun AmbientObsidianSurface(
                     center = Offset(540f, 0f),
                     radius = 960f,
                 )
-            )
-            .border(1.dp, BeatsColors.SurfaceBorder, RoundedCornerShape(18.dp)),
-        content = content,
-    )
+            ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+            content = content,
+        )
+    }
 }
 
 /**
- * High-contrast pill button matching `.pill` / `.pill.active` / `.pill-sm` from the UI kit.
- * Active state is Chalk White (#FFFFFF) with Void Black (#000000) text.
+ * High-contrast pill button. Active state is Chalk White (#FFFFFF) with Void Black (#000000) text.
  */
 @Composable
 fun BeatsPill(
@@ -177,15 +182,15 @@ fun BeatsPill(
             .background(bg)
             .clickable(onClick = onClick)
             .padding(
-                horizontal = if (small) 10.dp else 13.dp,
-                vertical = if (small) 5.dp else 6.dp,
+                horizontal = if (small) 12.dp else 15.dp,
+                vertical = if (small) 6.dp else 7.dp,
             ),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             color = fg,
-            fontSize = if (small) 11.5.sp else 12.sp,
+            fontSize = if (small) 12.5.sp else 13.5.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
         )
@@ -193,7 +198,7 @@ fun BeatsPill(
 }
 
 /**
- * Sleek 40x22dp toggle pill matching `.toggle-pill` in the UI kit.
+ * Sleek 44x24dp toggle pill.
  */
 @Composable
 fun BeatsTogglePill(
@@ -207,14 +212,14 @@ fun BeatsTogglePill(
         label = "toggleBg",
     )
     val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 21.dp else 3.dp,
+        targetValue = if (checked) 23.dp else 3.dp,
         animationSpec = tween(150),
         label = "toggleThumb",
     )
     Box(
         modifier = modifier
-            .width(40.dp)
-            .height(22.dp)
+            .width(44.dp)
+            .height(24.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(bg)
             .clickable { onCheckedChange(!checked) },
@@ -222,7 +227,7 @@ fun BeatsTogglePill(
         Box(
             modifier = Modifier
                 .offset(x = thumbOffset, y = 3.dp)
-                .size(16.dp)
+                .size(18.dp)
                 .clip(CircleShape)
                 .background(BeatsColors.Chalk),
         )
@@ -230,7 +235,7 @@ fun BeatsTogglePill(
 }
 
 /**
- * Sleek 4dp thin scrubber / slider matching `.np-range` (white active fill + 12dp white circle thumb).
+ * Sleek 4dp thin scrubber / slider with 14dp circular thumb and smooth drag/tap response.
  */
 @Composable
 fun BeatsSlimSlider(
@@ -248,7 +253,7 @@ fun BeatsSlimSlider(
 
     Box(
         modifier = modifier
-            .height(28.dp)
+            .height(32.dp)
             .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(valueRange) {
                 detectTapGestures { offset ->
@@ -270,10 +275,10 @@ fun BeatsSlimSlider(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.fillMaxWidth().height(16.dp)) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(18.dp)) {
             val cy = size.height / 2f
             val trackH = 4.dp.toPx()
-            val thumbR = 6.dp.toPx()
+            val thumbR = 6.5.dp.toPx()
             val usableW = (size.width - thumbR * 2f).coerceAtLeast(1f)
             val thumbX = thumbR + fraction * usableW
 
@@ -299,7 +304,7 @@ fun BeatsSlimSlider(
 }
 
 /**
- * Pill-shaped dark translucent search box matching `.search-box`.
+ * Pill-shaped dark translucent search box.
  */
 @Composable
 fun BeatsSearchBox(
@@ -314,22 +319,22 @@ fun BeatsSearchBox(
             .clip(RoundedCornerShape(999.dp))
             .background(BeatsColors.SearchBoxBg)
             .border(1.dp, Color(0x17FFFFFF), RoundedCornerShape(999.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             imageVector = Icons.Rounded.Search,
             contentDescription = null,
             tint = BeatsColors.Ash,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(18.dp),
         )
-        Spacer(Modifier.width(9.dp))
+        Spacer(Modifier.width(10.dp))
         Box(modifier = Modifier.weight(1f)) {
             if (value.isEmpty()) {
                 Text(
                     text = placeholder,
                     color = BeatsColors.Ash,
-                    fontSize = 13.sp,
+                    fontSize = 15.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -340,7 +345,7 @@ fun BeatsSearchBox(
                 singleLine = true,
                 textStyle = TextStyle(
                     color = BeatsColors.Chalk,
-                    fontSize = 13.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Normal,
                 ),
                 cursorBrush = SolidColor(BeatsColors.SignalGreen),
@@ -353,7 +358,7 @@ fun BeatsSearchBox(
                 contentDescription = "Clear",
                 tint = BeatsColors.Ash,
                 modifier = Modifier
-                    .size(16.dp)
+                    .size(18.dp)
                     .clickable { onValueChange("") },
             )
         }
@@ -368,8 +373,9 @@ fun TrackArtwork(
     circle: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val artVer by BeatsCoreHolder.artVersion.collectAsState()
     var bitmap by remember(trackId) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(trackId) {
+    LaunchedEffect(trackId, artVer) {
         bitmap = if (trackId != null) BeatsCoreHolder.loadCoverBitmap(trackId) else null
     }
     val shape = if (circle) CircleShape else RoundedCornerShape(cornerRadius)
@@ -401,18 +407,18 @@ fun TrackArtwork(
 
 @Composable
 fun QualityBadge(badge: String, isHiRes: Boolean) {
-    val bg = if (isHiRes) BeatsColors.HiResGoldBg else Color(0x0FFFFFFF)
+    val bg = if (isHiRes) BeatsColors.HiResGoldBg else Color(0x14FFFFFF)
     val fg = if (isHiRes) BeatsColors.HiResGold else BeatsColors.Ash
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(4.dp))
             .background(bg)
-            .padding(horizontal = 5.dp, vertical = 2.dp),
+            .padding(horizontal = 6.dp, vertical = 2.5.dp),
     ) {
         Text(
             text = badge.uppercase(Locale.US),
             color = fg,
-            fontSize = 9.sp,
+            fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.4.sp,
             maxLines = 1,
@@ -420,6 +426,9 @@ fun QualityBadge(badge: String, isHiRes: Boolean) {
     }
 }
 
+/**
+ * Animated 3-bar Signal Green audio equalizer indicator shown on every currently playing track.
+ */
 @Composable
 fun PlayingBarsIndicator(isPlaying: Boolean, modifier: Modifier = Modifier) {
     val inf = rememberInfiniteTransition(label = "bars")
@@ -443,15 +452,15 @@ fun PlayingBarsIndicator(isPlaying: Boolean, modifier: Modifier = Modifier) {
     )
     val heights = if (isPlaying) listOf(b1, b2, b3) else listOf(0.32f, 0.32f, 0.32f)
     Row(
-        modifier = modifier.height(13.dp).width(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
+        modifier = modifier.height(16.dp).width(18.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.5.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.Bottom,
     ) {
         heights.forEach { frac ->
             Box(
                 modifier = Modifier
-                    .width(3.dp)
-                    .height(13.dp * frac)
+                    .width(3.5.dp)
+                    .height(16.dp * frac)
                     .clip(RoundedCornerShape(2.dp))
                     .background(BeatsColors.SignalGreen),
             )
@@ -460,8 +469,8 @@ fun PlayingBarsIndicator(isPlaying: Boolean, modifier: Modifier = Modifier) {
 }
 
 /**
- * High-density audiophile track row matching `.track-row-wrap`:
- * [01 / 3-bar] [40dp art] [title / artist · album] [codec badge] [duration] [⋮]
+ * High-readability audiophile track row:
+ * [01 / 3-bar] [46dp art] [title / artist · album] [codec badge] [duration] [⋮]
  */
 @Composable
 fun TrackRow(
@@ -480,11 +489,11 @@ fun TrackRow(
             .clip(RoundedCornerShape(10.dp))
             .background(rowBg)
             .clickable(onClick = onClick)
-            .padding(start = 8.dp, end = if (showMenu) 2.dp else 8.dp, top = 7.dp, bottom = 7.dp),
+            .padding(start = 8.dp, end = if (showMenu) 2.dp else 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier.width(22.dp),
+            modifier = Modifier.width(24.dp),
             contentAlignment = Alignment.Center,
         ) {
             if (isCurrent) {
@@ -493,19 +502,19 @@ fun TrackRow(
                 Text(
                     text = String.format(Locale.US, "%02d", index + 1),
                     color = BeatsColors.AshDim,
-                    fontSize = 11.5.sp,
+                    fontSize = 13.sp,
                     textAlign = TextAlign.Center,
                 )
             }
         }
         Spacer(Modifier.width(8.dp))
-        TrackArtwork(trackId = track.id, size = 40.dp, cornerRadius = 6.dp)
-        Spacer(Modifier.width(9.dp))
+        TrackArtwork(trackId = track.id, size = 46.dp, cornerRadius = 7.dp)
+        Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = track.title.ifBlank { "Untitled" },
                 color = if (isCurrent) BeatsColors.SignalGreen else BeatsColors.Chalk,
-                fontSize = 13.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -520,9 +529,10 @@ fun TrackRow(
             Text(
                 text = sub,
                 color = BeatsColors.Ash,
-                fontSize = 11.sp,
+                fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 1.dp),
             )
         }
         val badgeLabel = track.qualityBadge?.takeIf { it.isNotBlank() } ?: track.codec.takeIf { it.isNotBlank() }
@@ -534,14 +544,14 @@ fun TrackRow(
         Text(
             text = formatDuration(track.durationSec),
             color = BeatsColors.Ash,
-            fontSize = 11.sp,
+            fontSize = 12.5.sp,
             textAlign = TextAlign.End,
-            modifier = Modifier.width(32.dp),
+            modifier = Modifier.width(38.dp),
         )
         if (showMenu) {
             Box(
                 modifier = Modifier
-                    .size(30.dp, 36.dp)
+                    .size(32.dp, 38.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(onClick = onMoreClick),
                 contentAlignment = Alignment.Center,
@@ -550,7 +560,7 @@ fun TrackRow(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = "Track options",
                     tint = BeatsColors.Ash,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }
@@ -558,9 +568,8 @@ fun TrackRow(
 }
 
 /**
- * Floating Mini-Player matching `.mini-player`:
- * 6dp horizontal margin, 14dp radius, 2dp white progress hairline along top edge,
- * ambient gradient wash, 40dp cover, title + artist · badge, heart + play/pause.
+ * Full-width borderless Mini-Player with interactive seamless seek bar along the top edge,
+ * ambient gradient wash, 44dp cover, title + artist · badge, heart + play/pause.
  */
 @Composable
 fun MiniPlayerBar(
@@ -572,9 +581,17 @@ fun MiniPlayerBar(
     onToggleFavorite: (Long) -> Unit,
 ) {
     val track = snapshot.currentTrack ?: return
-    val progress = if (snapshot.durationSec > 0.0) {
-        (positionSec / snapshot.durationSec).toFloat().coerceIn(0f, 1f)
+    val duration = snapshot.durationSec.coerceAtLeast(0.0)
+    var barWidthPx by remember { mutableFloatStateOf(1f) }
+    var scrubFrac by remember { mutableFloatStateOf(0f) }
+    var scrubbing by remember { mutableStateOf(false) }
+
+    val progress = if (scrubbing) {
+        scrubFrac
+    } else if (duration > 0.0) {
+        (positionSec / duration).toFloat().coerceIn(0f, 1f)
     } else 0f
+
     val animatedAmbient by animateColorAsState(
         targetValue = ambientColor,
         animationSpec = tween(360),
@@ -584,47 +601,77 @@ fun MiniPlayerBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 6.dp, end = 6.dp, top = 6.dp)
-            .clip(RoundedCornerShape(14.dp))
             .background(
                 Brush.horizontalGradient(
                     colorStops = arrayOf(
-                        0.0f to animatedAmbient.copy(alpha = 0.36f),
-                        0.70f to Color(0xF5181818),
-                        1.0f to Color(0xF5181818),
+                        0.0f to animatedAmbient.copy(alpha = 0.42f),
+                        0.72f to Color(0xFA161616),
+                        1.0f to Color(0xFA161616),
                     )
                 )
             )
-            .border(1.dp, Color(0x17FFFFFF), RoundedCornerShape(14.dp))
             .clickable(onClick = onOpenNowPlaying),
     ) {
-        // 2dp top progress hairline
+        // Interactive top progress hairline (seamless seek by tap or drag)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(2.dp)
-                .background(Color(0x24FFFFFF)),
+                .height(6.dp)
+                .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+                .pointerInput(duration) {
+                    if (duration <= 0.0) return@pointerInput
+                    detectTapGestures { offset ->
+                        val f = (offset.x / barWidthPx).coerceIn(0f, 1f)
+                        BeatsCoreHolder.seekSec(f * duration)
+                    }
+                }
+                .pointerInput(duration) {
+                    if (duration <= 0.0) return@pointerInput
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            scrubbing = true
+                            scrubFrac = (offset.x / barWidthPx).coerceIn(0f, 1f)
+                        },
+                        onDragEnd = {
+                            BeatsCoreHolder.seekSec(scrubFrac * duration)
+                            scrubbing = false
+                        },
+                        onDragCancel = { scrubbing = false },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            scrubFrac = (change.position.x / barWidthPx).coerceIn(0f, 1f)
+                        },
+                    )
+                },
+            contentAlignment = Alignment.TopStart,
         ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(progress)
-                    .height(2.dp)
-                    .background(BeatsColors.Chalk),
-            )
+                    .fillMaxWidth()
+                    .height(if (scrubbing) 4.dp else 2.5.dp)
+                    .background(Color(0x28FFFFFF)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress)
+                        .height(if (scrubbing) 4.dp else 2.5.dp)
+                        .background(BeatsColors.Chalk),
+                )
+            }
         }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TrackArtwork(trackId = track.id, size = 40.dp, cornerRadius = 7.dp)
+            TrackArtwork(trackId = track.id, size = 44.dp, cornerRadius = 8.dp)
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = track.title.ifBlank { "Untitled" },
                     color = BeatsColors.Chalk,
-                    fontSize = 12.5.sp,
+                    fontSize = 14.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -640,32 +687,32 @@ fun MiniPlayerBar(
                 Text(
                     text = sub,
                     color = BeatsColors.Ash,
-                    fontSize = 11.sp,
+                    fontSize = 12.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             IconButton(
                 onClick = { onToggleFavorite(track.id) },
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(38.dp),
             ) {
                 Icon(
                     imageVector = if (track.favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = "Favorite",
                     tint = if (track.favorite) BeatsColors.SignalGreen else BeatsColors.ChalkSoft,
-                    modifier = Modifier.size(19.dp),
+                    modifier = Modifier.size(21.dp),
                 )
             }
             Spacer(Modifier.width(2.dp))
             IconButton(
                 onClick = onTogglePlay,
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(38.dp),
             ) {
                 Icon(
                     imageVector = if (snapshot.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     contentDescription = if (snapshot.isPlaying) "Pause" else "Play",
                     tint = BeatsColors.Chalk,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(26.dp),
                 )
             }
         }
@@ -680,8 +727,8 @@ enum class BeatsRootTab(val label: String, val icon: ImageVector) {
 }
 
 /**
- * 4-destination bottom navigation matching `.bottom-nav`:
- * Pure Void Black #000000, active item white with an 18x2.5dp Signal Green top bar indicator.
+ * 4-destination Liquid Glass bottom navigation bar:
+ * Active destination glows inside a translucent frosted liquid-glass capsule with luminous specular rim.
  */
 @Composable
 fun BeatsBottomNav(
@@ -691,41 +738,74 @@ fun BeatsBottomNav(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(BeatsColors.VoidBlack)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xF50B0B0D), BeatsColors.VoidBlack)
+                )
+            )
             .navigationBarsPadding()
-            .height(60.dp)
-            .padding(horizontal = 10.dp),
+            .height(68.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         BeatsRootTab.entries.forEach { tab ->
             val selected = tab == activeTab
-            Column(
-                modifier = Modifier
+            val interactionSource = remember { MutableInteractionSource() }
+            val capsuleShape = RoundedCornerShape(999.dp)
+
+            val pillModifier = if (selected) {
+                Modifier
                     .weight(1f)
-                    .clickable { onSelectTab(tab) }
-                    .padding(vertical = 4.dp),
+                    .clip(capsuleShape)
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color(0x36FFFFFF),
+                                0.48f to Color(0x18FFFFFF),
+                                1.0f to Color(0x24FFFFFF),
+                            )
+                        )
+                    )
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color(0x66FFFFFF),
+                                0.55f to Color(0x1CFFFFFF),
+                                1.0f to Color(0x3DFFFFFF),
+                            )
+                        ),
+                        shape = capsuleShape,
+                    )
+            } else {
+                Modifier
+                    .weight(1f)
+                    .clip(capsuleShape)
+            }
+
+            Column(
+                modifier = pillModifier
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = { onSelectTab(tab) },
+                    )
+                    .padding(vertical = 6.dp, horizontal = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .width(18.dp)
-                        .height(2.5.dp)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(if (selected) BeatsColors.SignalGreen else Color.Transparent),
-                )
-                Spacer(Modifier.height(5.dp))
                 Icon(
                     imageVector = tab.icon,
                     contentDescription = tab.label,
                     tint = if (selected) BeatsColors.Chalk else BeatsColors.Ash,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(22.dp),
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = tab.label,
                     color = if (selected) BeatsColors.Chalk else BeatsColors.Ash,
-                    fontSize = 10.5.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                 )
@@ -770,13 +850,13 @@ fun TrackActionSheet(
                         .padding(bottom = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TrackArtwork(trackId = track.id, size = 44.dp, cornerRadius = 8.dp)
-                    Spacer(Modifier.width(10.dp))
+                    TrackArtwork(trackId = track.id, size = 48.dp, cornerRadius = 8.dp)
+                    Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = track.title.ifBlank { "Untitled" },
                             color = BeatsColors.Chalk,
-                            fontSize = 14.sp,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -784,7 +864,7 @@ fun TrackActionSheet(
                         Text(
                             text = "${track.artist.ifBlank { "Unknown Artist" }} · ${trackSpecSummary(track)}",
                             color = BeatsColors.Ash,
-                            fontSize = 11.5.sp,
+                            fontSize = 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -837,7 +917,7 @@ fun TrackActionSheet(
                     Text(
                         text = "Add \"${track.title}\" to...",
                         color = BeatsColors.Chalk,
-                        fontSize = 15.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -850,7 +930,7 @@ fun TrackActionSheet(
                     Text(
                         text = "No playlists yet. Create one in Library → Playlists.",
                         color = BeatsColors.Ash,
-                        fontSize = 13.sp,
+                        fontSize = 14.sp,
                         modifier = Modifier.padding(vertical = 16.dp),
                     )
                 } else {
@@ -874,8 +954,8 @@ fun TrackActionSheet(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(pl.name, color = BeatsColors.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                    Text("${pl.trackCount} tracks", color = BeatsColors.Ash, fontSize = 11.sp)
+                                    Text(pl.name, color = BeatsColors.Chalk, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("${pl.trackCount} tracks", color = BeatsColors.Ash, fontSize = 13.sp)
                                 }
                                 BeatsPill(label = "+ Add", small = true, onClick = {
                                     onAddToPlaylist(pl.id)
@@ -902,15 +982,15 @@ private fun ActionSheetRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 11.dp),
+            .padding(horizontal = 10.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(21.dp))
         Spacer(Modifier.width(12.dp))
         Text(
             text = label,
             color = tint,
-            fontSize = 13.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

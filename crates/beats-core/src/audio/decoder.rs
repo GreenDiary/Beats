@@ -350,7 +350,7 @@ impl AudioDecoder for SymphoniaDecoder {
         match &mut self.decoder {
             InnerDecoder::Symphonia(sym_dec) => sym_dec.reset(),
             InnerDecoder::Opus { dec, skip_remaining, .. } => {
-                dec.reset_state();
+                let _ = dec.reset_state();
                 *skip_remaining = 0;
             }
         }

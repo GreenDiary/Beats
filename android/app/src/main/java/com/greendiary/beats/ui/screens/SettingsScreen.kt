@@ -2,6 +2,7 @@ package com.greendiary.beats.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,15 +22,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -38,14 +35,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.greendiary.beats.BuildConfig
+import com.greendiary.beats.R
 import com.greendiary.beats.core.BeatsCoreHolder
-import com.greendiary.beats.core.ReleaseUpdateInfo
 import com.greendiary.beats.core.UpdateChecker
+import com.greendiary.beats.core.UpdateInfo
 import com.greendiary.beats.ui.components.BeatsPill
 import com.greendiary.beats.ui.components.BeatsSlimSlider
 import com.greendiary.beats.ui.components.BeatsTogglePill
@@ -60,12 +61,12 @@ private val SettingsSubTabs = listOf("Audio", "Equalizer", "Library", "Lyrics", 
 @Composable
 fun SettingsScreen(
     onPickFolder: () -> Unit,
-    onOpenEqSheet: () -> Unit,
+    onShowToast: (String) -> Unit,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val settingsState by BeatsCoreHolder.audioSettings.collectAsState()
-    val eqState by BeatsCoreHolder.eqState.collectAsState()
+    val libVer by BeatsCoreHolder.libraryVersion.collectAsState()
     val s = settingsState ?: return
 
     var activeTab by remember { mutableStateOf("Audio") }
@@ -73,24 +74,24 @@ fun SettingsScreen(
     val lyricAlignCenter = s.lyricsAlignCenter
     val lyricOffsetSec = s.lyricsOffsetSec
     var checkingUpdate by remember { mutableStateOf(false) }
-    var updateInfo by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
+    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
     ) {
         item {
             Text(
                 text = "Settings",
                 color = BeatsColors.Chalk,
-                fontSize = 21.sp,
+                fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.4).sp,
-                modifier = Modifier.padding(bottom = 10.dp),
+                modifier = Modifier.padding(bottom = 12.dp),
             )
             LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                modifier = Modifier.padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(bottom = 14.dp),
             ) {
                 items(SettingsSubTabs) { tab ->
                     BeatsPill(
@@ -106,9 +107,9 @@ fun SettingsScreen(
         when (activeTab) {
             "Audio" -> {
                 item {
+                    // Annotated Screenshot 7: removed descriptive subtitles & removed 10-Band EQ shortcut row
                     SettingToggleRow(
                         label = "Gapless playback",
-                        desc = "Preload next track into Oboe ring buffer",
                         checked = s.gapless,
                         onCheckedChange = {
                             BeatsCoreHolder.core.updateAudioSettings(s.copy(gapless = it))
@@ -118,7 +119,6 @@ fun SettingsScreen(
                     val levelingOn = s.loudnessMode != FfiLoudnessMode.OFF
                     SettingToggleRow(
                         label = "Loudness leveling",
-                        desc = "ReplayGain + Smart LUFS normalization",
                         checked = levelingOn,
                         onCheckedChange = { on ->
                             BeatsCoreHolder.core.updateAudioSettings(
@@ -129,8 +129,8 @@ fun SettingsScreen(
                     )
                     if (levelingOn) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
                             listOf(
                                 FfiLoudnessMode.REPLAY_GAIN_TRACK to "RG Track",
@@ -151,16 +151,16 @@ fun SettingsScreen(
                     }
                     // Crossfade duration row
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 11.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Crossfade duration", color = BeatsColors.ChalkSoft, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text("Crossfade duration", color = BeatsColors.ChalkSoft, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                             Text(
                                 text = "${s.crossfadeSec.roundToInt()} seconds (0–12 s)",
                                 color = BeatsColors.Ash,
-                                fontSize = 11.sp,
+                                fontSize = 13.sp,
                                 modifier = Modifier.padding(top = 2.dp),
                             )
                         }
@@ -171,30 +171,7 @@ fun SettingsScreen(
                                 BeatsCoreHolder.core.updateAudioSettings(s.copy(crossfadeSec = it.roundToInt().toFloat()))
                                 BeatsCoreHolder.refreshEqAndSettings()
                             },
-                            modifier = Modifier.width(116.dp),
-                        )
-                    }
-                    HorizontalDivider(color = Color(0x0FFFFFFF))
-                    // 10-Band EQ shortcut row
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("10-Band Parametric EQ", color = BeatsColors.ChalkSoft, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text(
-                                text = if (eqState?.enabled == true) "${eqState?.presetName ?: "Custom"} preset active" else "Bypassed",
-                                color = BeatsColors.Ash,
-                                fontSize = 11.sp,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                        }
-                        BeatsPill(
-                            label = "Open EQ",
-                            selected = true,
-                            small = true,
-                            onClick = onOpenEqSheet,
+                            modifier = Modifier.width(124.dp),
                         )
                     }
                 }
@@ -207,10 +184,11 @@ fun SettingsScreen(
             }
 
             "Library" -> {
+                val folders = remember(libVer) { BeatsCoreHolder.core.listFolders() }
                 item {
+                    // Annotated Screenshot 9: removed "Restore last track and timestamp" subtitle
                     SettingToggleRow(
                         label = "Resume playback queue on startup",
-                        desc = "Restore last track and timestamp",
                         checked = s.resumeSessionOnStart,
                         onCheckedChange = {
                             BeatsCoreHolder.core.updateAudioSettings(s.copy(resumeSessionOnStart = it))
@@ -229,14 +207,68 @@ fun SettingsScreen(
                             onClick = onPickFolder,
                         )
                     }
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        text = "Watched Folders (${folders.size})",
+                        color = BeatsColors.Chalk,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(bottom = 10.dp),
+                    )
+                    if (folders.isEmpty()) {
+                        Text(
+                            text = "No folders added yet. Tap + Add Folder to scan your music.",
+                            color = BeatsColors.Ash,
+                            fontSize = 13.5.sp,
+                        )
+                    }
+                }
+                items(folders, key = { it.path }) { f ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(BeatsColors.RowDarkBg)
+                            .border(1.dp, Color(0x0FFFFFFF), RoundedCornerShape(12.dp))
+                            .padding(13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(
+                                text = f.path,
+                                color = BeatsColors.Chalk,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "${f.trackCount} tracks",
+                                color = BeatsColors.Ash,
+                                fontSize = 12.5.sp,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                        BeatsPill(
+                            label = "Remove",
+                            small = true,
+                            textColorOverride = BeatsColors.MutedRose,
+                            onClick = {
+                                BeatsCoreHolder.unregisterSafFolder(f.path)
+                                runCatching { BeatsCoreHolder.core.removeFolder(f.path) }
+                                BeatsCoreHolder.refreshLibrary()
+                            },
+                        )
+                    }
                 }
             }
 
             "Lyrics" -> {
                 item {
+                    // Annotated Screenshot 10: removed "LRCLIB with Unison fallback", "Synced lyrics layout",
+                    // and "Scoped Storage safe (no All Files Access required)"
                     SettingToggleRow(
                         label = "Auto-fetch synced lyrics",
-                        desc = "LRCLIB with Unison fallback",
                         checked = s.autoFetchLyrics,
                         onCheckedChange = {
                             BeatsCoreHolder.core.updateAudioSettings(s.copy(autoFetchLyrics = it))
@@ -245,13 +277,13 @@ fun SettingsScreen(
                     )
                     // Font size
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 11.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Font size", color = BeatsColors.ChalkSoft, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text("$lyricFontSp sp", color = BeatsColors.Ash, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
+                            Text("Font size", color = BeatsColors.ChalkSoft, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text("$lyricFontSp sp", color = BeatsColors.Ash, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
                         }
                         BeatsSlimSlider(
                             value = lyricFontSp.toFloat(),
@@ -260,26 +292,29 @@ fun SettingsScreen(
                                 BeatsCoreHolder.core.updateAudioSettings(s.copy(lyricsFontSp = it.roundToInt().toFloat()))
                                 BeatsCoreHolder.refreshEqAndSettings()
                             },
-                            modifier = Modifier.width(116.dp),
+                            modifier = Modifier.width(124.dp),
                         )
                     }
                     HorizontalDivider(color = Color(0x0FFFFFFF))
                     // Alignment
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 11.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Text alignment", color = BeatsColors.ChalkSoft, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text("Synced lyrics layout", color = BeatsColors.Ash, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
-                        }
+                        Text(
+                            text = "Text alignment",
+                            color = BeatsColors.ChalkSoft,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(7.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(BeatsColors.TileBg)
-                                .padding(2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
                             AlignOption("Left", !lyricAlignCenter) {
                                 BeatsCoreHolder.core.updateAudioSettings(s.copy(lyricsAlignCenter = false))
@@ -294,20 +329,20 @@ fun SettingsScreen(
                     HorizontalDivider(color = Color(0x0FFFFFFF))
                     // Default sync offset
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 11.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Default sync offset", color = BeatsColors.ChalkSoft, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text("Default sync offset", color = BeatsColors.ChalkSoft, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                             Text(
                                 text = String.format(Locale.US, "%+.1f s", lyricOffsetSec),
                                 color = BeatsColors.Ash,
-                                fontSize = 11.sp,
+                                fontSize = 13.sp,
                                 modifier = Modifier.padding(top = 2.dp),
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             OffsetBtn("-0.5s") {
                                 BeatsCoreHolder.core.setLyricsOffsetSec((lyricOffsetSec - 0.5f).coerceIn(-5f, 5f))
                                 BeatsCoreHolder.refreshEqAndSettings()
@@ -324,15 +359,15 @@ fun SettingsScreen(
                     }
                     HorizontalDivider(color = Color(0x0FFFFFFF))
                     // Save mode
-                    Column(modifier = Modifier.padding(top = 12.dp)) {
-                        Text("Save mode", color = BeatsColors.ChalkSoft, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Column(modifier = Modifier.padding(top = 13.dp)) {
                         Text(
-                            text = "Scoped Storage safe (no All Files Access required)",
-                            color = BeatsColors.Ash,
-                            fontSize = 11.sp,
-                            modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+                            text = "Save mode",
+                            color = BeatsColors.ChalkSoft,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(bottom = 10.dp),
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             BeatsPill(
                                 label = ".lrc Sidecar",
                                 selected = s.lyricsSaveSidecar,
@@ -359,62 +394,80 @@ fun SettingsScreen(
             "About" -> {
                 item {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Box(
+                        // Legacy Windows Beats app icon (Annotated Screenshot 11)
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_beats_logo),
+                            contentDescription = "Beats Logo",
+                            contentScale = ContentScale.Fit,
                             modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(BeatsColors.Chalk),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MusicNote,
-                                contentDescription = null,
-                                tint = BeatsColors.VoidBlack,
-                                modifier = Modifier.size(26.dp),
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Text("Beats for Android", color = BeatsColors.Chalk, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                .size(64.dp)
+                                .clip(RoundedCornerShape(16.dp)),
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text("Beats for Android", color = BeatsColors.Chalk, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        // "· Rust beats-core + Jetpack Compose" removed per Annotated Screenshot 11
                         Text(
-                            text = "v2.0.5-android-v1 · Rust beats-core + Jetpack Compose",
+                            text = "v${BuildConfig.VERSION_NAME}",
                             color = BeatsColors.Ash,
-                            fontSize = 12.sp,
+                            fontSize = 14.sp,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(top = 3.dp),
                         )
-                        Spacer(Modifier.height(12.dp))
-                        BeatsPill(
-                            label = if (checkingUpdate) "Checking..." else "Check for Updates",
-                            selected = true,
-                            small = true,
-                            onClick = {
-                                if (!checkingUpdate) {
-                                    checkingUpdate = true
-                                    scope.launch {
-                                        updateInfo = UpdateChecker.checkLatest("2.0.5").getOrNull()
-                                        checkingUpdate = false
+                        Spacer(Modifier.height(14.dp))
+                        // Check for Updates + Open GitHub side-by-side
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            BeatsPill(
+                                label = if (checkingUpdate) "Checking..." else "Check for Updates",
+                                selected = true,
+                                small = true,
+                                onClick = {
+                                    if (!checkingUpdate) {
+                                        checkingUpdate = true
+                                        scope.launch {
+                                            val res = UpdateChecker.checkLatest()
+                                            updateInfo = res.getOrNull()
+                                            if (res.isFailure) {
+                                                onShowToast("Could not check for updates")
+                                            }
+                                            checkingUpdate = false
+                                        }
                                     }
-                                }
-                            },
-                        )
+                                },
+                            )
+                            BeatsPill(
+                                label = "Open GitHub",
+                                small = true,
+                                onClick = {
+                                    runCatching {
+                                        ctx.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(UpdateChecker.GITHUB_REPO_URL))
+                                        )
+                                    }
+                                },
+                            )
+                        }
                         updateInfo?.let { info ->
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                text = if (info.hasUpdate) "Update available: ${info.latestTag}" else "You're up to date (${info.latestTag})",
-                                color = if (info.hasUpdate) BeatsColors.SignalGreen else BeatsColors.Ash,
-                                fontSize = 12.sp,
+                                text = if (info.isNewer) "Update available: ${info.latestTag}" else "You're up to date (${info.latestTag})",
+                                color = if (info.isNewer) BeatsColors.SignalGreen else BeatsColors.Ash,
+                                fontSize = 13.5.sp,
                             )
-                            val url = info.apkDownloadUrl ?: info.releaseUrl
-                            if (info.hasUpdate && url != null) {
-                                Spacer(Modifier.height(6.dp))
+                            if (info.isNewer) {
+                                Spacer(Modifier.height(8.dp))
                                 BeatsPill(
-                                    label = "Download APK",
+                                    label = "View Release",
                                     small = true,
                                     onClick = {
-                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                        runCatching {
+                                            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.htmlUrl)))
+                                        }
                                     },
                                 )
                             }
@@ -429,24 +482,24 @@ fun SettingsScreen(
                             .clip(RoundedCornerShape(12.dp))
                             .background(BeatsColors.RowDarkBg)
                             .border(1.dp, Color(0x0FFFFFFF), RoundedCornerShape(12.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Legal & Licensing", color = BeatsColors.Chalk, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Legal & Licensing", color = BeatsColors.Chalk, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
                         Text(
                             text = "MIT License — free and open-source software distributed without warranty.",
                             color = BeatsColors.Ash,
-                            fontSize = 11.sp,
+                            fontSize = 13.sp,
                         )
                         Text(
                             text = "Native Codecs: FLAC, ALAC, WAV, AIFF, MP3, AAC, Vorbis, Opus (Symphonia + Opus-Pure + Oboe/AAudio).",
                             color = BeatsColors.Ash,
-                            fontSize = 11.sp,
+                            fontSize = 13.sp,
                         )
                         Text(
                             text = "Privacy: Library index, history, and lyrics caches stay strictly on-device.",
                             color = BeatsColors.Ash,
-                            fontSize = 11.sp,
+                            fontSize = 13.sp,
                         )
                     }
                 }
@@ -460,18 +513,20 @@ fun SettingsScreen(
 @Composable
 private fun SettingToggleRow(
     label: String,
-    desc: String,
+    desc: String? = null,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 11.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(label, color = BeatsColors.ChalkSoft, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Text(desc, color = BeatsColors.Ash, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
+            Text(label, color = BeatsColors.ChalkSoft, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            if (!desc.isNullOrBlank()) {
+                Text(desc, color = BeatsColors.Ash, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
+            }
         }
         BeatsTogglePill(checked = checked, onCheckedChange = onCheckedChange)
     }
@@ -482,15 +537,15 @@ private fun SettingToggleRow(
 private fun AlignOption(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(5.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(if (selected) BeatsColors.Chalk else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 10.dp, vertical = 5.dp),
     ) {
         Text(
             text = label,
             color = if (selected) BeatsColors.VoidBlack else BeatsColors.Ash,
-            fontSize = 10.5.sp,
+            fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,
         )
     }
@@ -500,11 +555,11 @@ private fun AlignOption(label: String, selected: Boolean, onClick: () -> Unit) {
 private fun OffsetBtn(label: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(7.dp))
             .background(BeatsColors.PillInactive)
             .clickable(onClick = onClick)
-            .padding(horizontal = 7.dp, vertical = 4.dp),
+            .padding(horizontal = 9.dp, vertical = 5.dp),
     ) {
-        Text(label, color = BeatsColors.ChalkSoft, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = BeatsColors.ChalkSoft, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
     }
 }

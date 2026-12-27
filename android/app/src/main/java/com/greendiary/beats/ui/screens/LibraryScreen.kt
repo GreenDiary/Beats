@@ -108,15 +108,12 @@ fun LibraryScreen(
     onOpenDetail: (DetailTarget) -> Unit,
     onCloseDetail: () -> Unit,
     onPickFolder: () -> Unit,
-    onImportM3u: () -> Unit,
-    onExportM3u: (Long, String) -> Unit,
     onTrackMore: (FfiTrack) -> Unit,
 ) {
     if (detailTarget != null) {
         DetailScreen(
             target = detailTarget,
             onBack = onCloseDetail,
-            onExportM3u = onExportM3u,
             onTrackMore = onTrackMore,
         )
         return
@@ -146,7 +143,7 @@ fun LibraryScreen(
                 Text(
                     text = "Scanning library (${scan.scanned}/${scan.total})...",
                     color = BeatsColors.SignalGreen,
-                    fontSize = 11.5.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
@@ -158,10 +155,10 @@ fun LibraryScreen(
             )
         }
 
-        // 7 Library sub-tab pills (exact order from Design Kit v2)
+        // 7 Library sub-tab pills
         LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            modifier = Modifier.padding(bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(bottom = 14.dp),
         ) {
             items(LibrarySubTab.entries) { tab ->
                 BeatsPill(
@@ -183,8 +180,8 @@ fun LibraryScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column {
-                        Text("Songs", color = BeatsColors.Chalk, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                        Text("${tracks.size} tracks", color = BeatsColors.Ash, fontSize = 12.sp)
+                        Text("Songs", color = BeatsColors.Chalk, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        Text("${tracks.size} tracks", color = BeatsColors.Ash, fontSize = 13.5.sp)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         BeatsPill(
@@ -265,26 +262,25 @@ fun LibraryScreen(
             LibrarySubTab.Playlists -> {
                 val playlists = remember(libVer) { BeatsCoreHolder.core.listPlaylists() }
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column {
-                        Text("Playlists", color = BeatsColors.Chalk, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                        Text("${playlists.size} saved · M3U/M3U8", color = BeatsColors.Ash, fontSize = 12.sp)
+                        Text("Playlists", color = BeatsColors.Chalk, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        // "· M3U/M3U8" removed per Annotated Screenshot 5
+                        Text("${playlists.size} saved", color = BeatsColors.Ash, fontSize = 13.5.sp)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        BeatsPill(label = "Import M3U", small = true, onClick = onImportM3u)
-                        BeatsPill(
-                            label = "+ New",
-                            selected = true,
-                            small = true,
-                            onClick = {
-                                creatingPlaylist = true
-                                newPlaylistDraft = ""
-                            },
-                        )
-                    }
+                    // "Import M3U" button removed per Annotated Screenshot 5
+                    BeatsPill(
+                        label = "+ New",
+                        selected = true,
+                        small = true,
+                        onClick = {
+                            creatingPlaylist = true
+                            newPlaylistDraft = ""
+                        },
+                    )
                 }
 
                 if (creatingPlaylist) {
@@ -321,16 +317,16 @@ fun LibraryScreen(
                                 .background(BeatsColors.RowDarkBg)
                                 .border(1.dp, Color(0x0FFFFFFF), RoundedCornerShape(12.dp))
                                 .clickable { onOpenDetail(DetailTarget.Playlist(pl.id, pl.name)) }
-                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            TrackArtwork(trackId = firstId, size = 46.dp, cornerRadius = 8.dp)
-                            Spacer(Modifier.width(10.dp))
+                            TrackArtwork(trackId = firstId, size = 48.dp, cornerRadius = 8.dp)
+                            Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = pl.name,
                                     color = BeatsColors.Chalk,
-                                    fontSize = 13.sp,
+                                    fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -338,7 +334,7 @@ fun LibraryScreen(
                                 Text(
                                     text = "${pl.trackCount} tracks",
                                     color = BeatsColors.Ash,
-                                    fontSize = 11.sp,
+                                    fontSize = 13.sp,
                                     modifier = Modifier.padding(top = 2.dp),
                                 )
                             }
@@ -346,7 +342,7 @@ fun LibraryScreen(
                                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                 contentDescription = "Open",
                                 tint = BeatsColors.Ash,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }
@@ -358,9 +354,9 @@ fun LibraryScreen(
                 Text(
                     text = "Albums",
                     color = BeatsColors.Chalk,
-                    fontSize = 21.sp,
+                    fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(bottom = 10.dp),
+                    modifier = Modifier.padding(bottom = 12.dp),
                 )
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
@@ -381,11 +377,11 @@ fun LibraryScreen(
                                 cornerRadius = 10.dp,
                                 modifier = Modifier.fillMaxWidth().aspectRatio(1f),
                             )
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(7.dp))
                             Text(
                                 text = alb.album.ifBlank { "Unknown Album" },
                                 color = BeatsColors.Chalk,
-                                fontSize = 12.5.sp,
+                                fontSize = 14.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -396,7 +392,7 @@ fun LibraryScreen(
                                     if (alb.year > 0) append(" · ${alb.year}")
                                 },
                                 color = BeatsColors.Ash,
-                                fontSize = 11.sp,
+                                fontSize = 12.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(top = 2.dp),
@@ -411,11 +407,10 @@ fun LibraryScreen(
                 Text(
                     text = "Artists",
                     color = BeatsColors.Chalk,
-                    fontSize = 21.sp,
+                    fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(bottom = 10.dp),
+                    modifier = Modifier.padding(bottom = 12.dp),
                 )
-                // 3-column circular avatar grid matching `.artist-grid`
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
                     modifier = Modifier.weight(1f),
@@ -446,7 +441,7 @@ fun LibraryScreen(
                             Text(
                                 text = art.name.ifBlank { "Unknown Artist" },
                                 color = BeatsColors.Chalk,
-                                fontSize = 11.5.sp,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
@@ -455,7 +450,7 @@ fun LibraryScreen(
                             Text(
                                 text = "${art.trackCount} tracks",
                                 color = BeatsColors.Ash,
-                                fontSize = 10.5.sp,
+                                fontSize = 12.sp,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
                             )
@@ -474,7 +469,7 @@ fun LibraryScreen(
                         Text(
                             text = "Genres",
                             color = BeatsColors.Chalk,
-                            fontSize = 21.sp,
+                            fontSize = 24.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(bottom = 12.dp),
                         )
@@ -488,12 +483,12 @@ fun LibraryScreen(
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(Color(0x17FFFFFF))
                                         .clickable { onOpenDetail(DetailTarget.Genre(g.name)) }
-                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
                                 ) {
                                     Text(
                                         text = "${g.name} (${g.trackCount})",
                                         color = BeatsColors.ChalkSoft,
-                                        fontSize = 12.sp,
+                                        fontSize = 13.5.sp,
                                         fontWeight = FontWeight.Medium,
                                     )
                                 }
@@ -506,11 +501,11 @@ fun LibraryScreen(
             LibrarySubTab.Folders -> {
                 val folders = remember(libVer) { BeatsCoreHolder.core.listFolders() }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Folders", color = BeatsColors.Chalk, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                    Text("Folders", color = BeatsColors.Chalk, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         BeatsPill(
                             label = "Rescan",
@@ -525,12 +520,6 @@ fun LibraryScreen(
                         )
                     }
                 }
-                Text(
-                    text = "Watched via Android Storage Access Framework",
-                    color = BeatsColors.Ash,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 3.dp, bottom = 10.dp),
-                )
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -543,7 +532,7 @@ fun LibraryScreen(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(BeatsColors.RowDarkBg)
                                 .border(1.dp, Color(0x0FFFFFFF), RoundedCornerShape(12.dp))
-                                .padding(12.dp),
+                                .padding(13.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -551,13 +540,13 @@ fun LibraryScreen(
                                 Text(
                                     text = f.path,
                                     color = BeatsColors.Chalk,
-                                    fontSize = 12.5.sp,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
                                     text = "${f.trackCount} tracks",
                                     color = BeatsColors.Ash,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.5.sp,
                                     modifier = Modifier.padding(top = 2.dp),
                                 )
                             }
@@ -566,6 +555,7 @@ fun LibraryScreen(
                                 small = true,
                                 textColorOverride = BeatsColors.MutedRose,
                                 onClick = {
+                                    BeatsCoreHolder.unregisterSafFolder(f.path)
                                     runCatching { BeatsCoreHolder.core.removeFolder(f.path) }
                                     BeatsCoreHolder.refreshLibrary()
                                 },
@@ -576,12 +566,13 @@ fun LibraryScreen(
             }
 
             LibrarySubTab.SmartLists -> {
-                Text("Smart Lists", color = BeatsColors.Chalk, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                // Subtitle "8 auto-updated collections from your local SQLite index" removed per Annotated Screenshot 6
                 Text(
-                    text = "8 auto-updated collections from your local SQLite index",
-                    color = BeatsColors.Ash,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 3.dp, bottom = 12.dp),
+                    text = "Smart Lists",
+                    color = BeatsColors.Chalk,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 12.dp),
                 )
                 LazyColumn(
                     modifier = Modifier.weight(1f),
@@ -599,7 +590,7 @@ fun LibraryScreen(
                                 .background(BeatsColors.RowDarkBg)
                                 .border(1.dp, Color(0x0FFFFFFF), RoundedCornerShape(12.dp))
                                 .clickable { onOpenDetail(DetailTarget.Smart(sl.kind, sl.title)) }
-                                .padding(12.dp),
+                                .padding(13.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -607,13 +598,13 @@ fun LibraryScreen(
                                 Text(
                                     text = sl.title,
                                     color = BeatsColors.Chalk,
-                                    fontSize = 13.sp,
+                                    fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
                                     text = sl.desc,
                                     color = BeatsColors.Ash,
-                                    fontSize = 11.sp,
+                                    fontSize = 13.sp,
                                     modifier = Modifier.padding(top = 2.dp),
                                 )
                             }
@@ -632,7 +623,6 @@ fun LibraryScreen(
 private fun DetailScreen(
     target: DetailTarget,
     onBack: () -> Unit,
-    onExportM3u: (Long, String) -> Unit,
     onTrackMore: (FfiTrack) -> Unit,
 ) {
     val snapshot by BeatsCoreHolder.playback.collectAsState()
@@ -687,36 +677,29 @@ private fun DetailScreen(
                         .clip(RoundedCornerShape(999.dp))
                         .background(BeatsColors.TileBg)
                         .clickable(onClick = onBack)
-                        .padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                        .padding(start = 8.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                         contentDescription = "Back",
                         tint = BeatsColors.ChalkSoft,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(20.dp),
                     )
-                    Text("Back", color = BeatsColors.ChalkSoft, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Back", color = BeatsColors.ChalkSoft, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
 
                 if (target is DetailTarget.Playlist) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        BeatsPill(
-                            label = "Export M3U8",
-                            small = true,
-                            onClick = { onExportM3u(target.playlistId, title) },
-                        )
-                        BeatsPill(
-                            label = "Delete",
-                            small = true,
-                            textColorOverride = BeatsColors.MutedRose,
-                            onClick = {
-                                runCatching { BeatsCoreHolder.core.deletePlaylist(target.playlistId) }
-                                BeatsCoreHolder.refreshLibrary()
-                                onBack()
-                            },
-                        )
-                    }
+                    BeatsPill(
+                        label = "Delete",
+                        small = true,
+                        textColorOverride = BeatsColors.MutedRose,
+                        onClick = {
+                            runCatching { BeatsCoreHolder.core.deletePlaylist(target.playlistId) }
+                            BeatsCoreHolder.refreshLibrary()
+                            onBack()
+                        },
+                    )
                 }
             }
         }
@@ -729,7 +712,7 @@ private fun DetailScreen(
             ) {
                 TrackArtwork(
                     trackId = tracks.firstOrNull()?.id,
-                    size = 152.dp,
+                    size = 160.dp,
                     cornerRadius = 14.dp,
                     circle = isArtist,
                 )
@@ -758,7 +741,7 @@ private fun DetailScreen(
                         Text(
                             text = title,
                             color = BeatsColors.Chalk,
-                            fontSize = 21.sp,
+                            fontSize = 23.sp,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center,
                             maxLines = 2,
@@ -771,13 +754,13 @@ private fun DetailScreen(
                                     renameDraft = title
                                     renaming = true
                                 },
-                                modifier = Modifier.size(28.dp),
+                                modifier = Modifier.size(30.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Edit,
                                     contentDescription = "Rename playlist",
                                     tint = BeatsColors.Ash,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(17.dp),
                                 )
                             }
                         }
@@ -786,7 +769,7 @@ private fun DetailScreen(
                 Text(
                     text = subtitle,
                     color = BeatsColors.Ash,
-                    fontSize = 12.sp,
+                    fontSize = 13.5.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = 3.dp),
                 )
@@ -818,7 +801,7 @@ private fun DetailScreen(
                 Text(
                     text = "No tracks in this collection yet. Use ⋮ on any song to add tracks here.",
                     color = BeatsColors.Ash,
-                    fontSize = 12.5.sp,
+                    fontSize = 14.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
                 )
@@ -856,27 +839,27 @@ private fun InlineEditRow(
             .clip(RoundedCornerShape(10.dp))
             .background(Color(0x7A000000))
             .border(1.dp, BeatsColors.HairlineStrong, RoundedCornerShape(10.dp))
-            .padding(start = 11.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(modifier = Modifier.weight(1f)) {
             if (value.isEmpty()) {
-                Text(placeholder, color = BeatsColors.Ash, fontSize = 13.sp)
+                Text(placeholder, color = BeatsColors.Ash, fontSize = 14.5.sp)
             }
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = true,
-                textStyle = TextStyle(color = BeatsColors.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                textStyle = TextStyle(color = BeatsColors.Chalk, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
                 cursorBrush = SolidColor(BeatsColors.SignalGreen),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        IconButton(onClick = onConfirm, modifier = Modifier.size(28.dp)) {
-            Icon(Icons.Rounded.CheckCircle, contentDescription = "Save", tint = BeatsColors.MutedSage, modifier = Modifier.size(18.dp))
+        IconButton(onClick = onConfirm, modifier = Modifier.size(30.dp)) {
+            Icon(Icons.Rounded.CheckCircle, contentDescription = "Save", tint = BeatsColors.MutedSage, modifier = Modifier.size(20.dp))
         }
-        IconButton(onClick = onCancel, modifier = Modifier.size(28.dp)) {
-            Icon(Icons.Rounded.Cancel, contentDescription = "Cancel", tint = BeatsColors.MutedRose, modifier = Modifier.size(18.dp))
+        IconButton(onClick = onCancel, modifier = Modifier.size(30.dp)) {
+            Icon(Icons.Rounded.Cancel, contentDescription = "Cancel", tint = BeatsColors.MutedRose, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -887,12 +870,12 @@ private fun EmptyLibraryHint(onPickFolder: () -> Unit) {
         modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("No music folders scanned yet", color = BeatsColors.Chalk, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text("No music folders scanned yet", color = BeatsColors.Chalk, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         Text(
             text = "Pick a folder on your device to index FLAC, Opus, MP3, AAC, WAV, and ALAC files.",
             color = BeatsColors.Ash,
-            fontSize = 12.sp,
+            fontSize = 13.5.sp,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(14.dp))

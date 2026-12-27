@@ -13,14 +13,14 @@ use crate::types::{
 use beats_core::audio::dsp::{DspParams, EQ_PRESETS};
 use beats_core::config::{set_data_dir, SessionState, Settings};
 use beats_core::library::db::{Library, Track};
-use beats_core::library::lyrics::{load_lyrics_with_status, save_lyrics};
+use beats_core::library::lyrics::{load_lyrics_with_status, save_lyrics, Lyrics};
 use beats_core::library::scanner::{ScanEvent, Scanner};
 use beats_core::library::tags::{find_folder_art, get_embedded_art};
 use rand::seq::SliceRandom;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 uniffi::setup_scaffolding!();
 
@@ -32,7 +32,7 @@ struct CoreState {
     index: Option<usize>,
     current: Option<Track>,
     sleep_mode: FfiSleepMode,
-    sleep_deadline: Option<Instant>,
+    sleep_deadline: Option<SystemTime>,
 }
 
 fn dsp_from_settings(s: &Settings) -> DspParams {
@@ -113,12 +113,9 @@ pub struct BeatsCoreHandle {
 impl BeatsCoreHandle {
     fn snapshot_locked(&self, st: &CoreState) -> FfiPlaybackSnapshot {
         let sleep_remaining_sec = st.sleep_deadline.map(|dl| {
-            let now = Instant::now();
-            if dl > now {
-                (dl - now).as_secs() as u32
-            } else {
-                0
-            }
+            dl.duration_since(SystemTime::now())
+                .map(|d| d.as_secs() as u32)
+                .unwrap_or(0)
         });
         FfiPlaybackSnapshot {
             is_playing: !self.engine.is_paused() && st.current.is_some(),
@@ -157,6 +154,12 @@ impl BeatsCoreHandle {
     }
 
     fn preload_next_locked(&self, st: &CoreState) {
+        // Never gaplessly preload the next track when Repeat One or Sleep EndOfTrack is active;
+        // let TrackEnded fire so Repeat One cleanly rewinds and EndOfTrack cleanly pauses.
+        if st.settings.repeat == "one" || matches!(st.sleep_mode, FfiSleepMode::EndOfTrack) {
+            self.engine.preload_next(None);
+            return;
+        }
         let next_idx = match st.index {
             Some(i) if i + 1 < st.queue.len() => Some(i + 1),
             Some(_) if st.settings.repeat == "all" && !st.queue.is_empty() => Some(0),
@@ -222,9 +225,9 @@ impl BeatsCoreHandle {
                     if st.sleep_mode == FfiSleepMode::EndOfTrack {
                         st.sleep_mode = FfiSleepMode::Off;
                         st.sleep_deadline = None;
-                        self.engine.stop();
+                        self.engine.set_paused(true);
                         self.listener
-                            .on_toast("Sleep timer stopped playback".to_string());
+                            .on_toast("Sleep timer paused playback".to_string());
                         should_emit = true;
                     } else if st.settings.repeat == "one" {
                         if let Some(idx) = st.index {
@@ -320,7 +323,7 @@ impl BeatsCoreHandle {
             let mut expired = false;
             if let Ok(mut st) = h.state.lock() {
                 if let Some(dl) = st.sleep_deadline {
-                    if Instant::now() >= dl {
+                    if SystemTime::now() >= dl {
                         st.sleep_deadline = None;
                         st.sleep_mode = FfiSleepMode::Off;
                         h.engine.set_paused(true);
@@ -470,10 +473,11 @@ impl BeatsCoreHandle {
             st.sleep_mode = mode;
             st.sleep_deadline = match mode {
                 FfiSleepMode::Minutes { mins } if mins > 0 => {
-                    Some(Instant::now() + Duration::from_secs(mins as u64 * 60))
+                    Some(SystemTime::now() + Duration::from_secs(mins as u64 * 60))
                 }
                 _ => None,
             };
+            self.preload_next_locked(&st);
         }
         self.emit_playback();
     }
@@ -1194,58 +1198,6 @@ impl BeatsCoreHandle {
         Ok(())
     }
 
-    pub fn import_m3u(
-        &self,
-        m3u_content: String,
-        fallback_name: String,
-    ) -> Result<i64, BeatsFfiError> {
-        let st = self
-            .state
-            .lock()
-            .map_err(|_| BeatsFfiError::Internal {
-                detail: "state lock poisoned".into(),
-            })?;
-        let pid = st
-            .lib
-            .create_playlist(fallback_name.trim(), None, None, None)
-            .map_err(BeatsFfiError::from)?;
-        let mut matched = Vec::new();
-        for line in m3u_content.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            if let Some(t) = st.lib.get_track_by_path(trimmed) {
-                matched.push(t.id);
-            }
-        }
-        if !matched.is_empty() {
-            st.lib.add_to_playlist(pid, &matched);
-        }
-        Ok(pid)
-    }
-
-    pub fn export_m3u8(&self, playlist_id: i64) -> Result<String, BeatsFfiError> {
-        let st = self
-            .state
-            .lock()
-            .map_err(|_| BeatsFfiError::Internal {
-                detail: "state lock poisoned".into(),
-            })?;
-        let tracks = st.lib.playlist_tracks(playlist_id);
-        let mut out = String::from("#EXTM3U\n");
-        for t in tracks {
-            out.push_str(&format!(
-                "#EXTINF:{},{} - {}\n{}\n",
-                t.duration.round() as i64,
-                t.artist,
-                t.title,
-                t.path
-            ));
-        }
-        Ok(out)
-    }
-
     // --- Lyrics (Embedded + .lrc + LRCLIB -> Unison async fetch) ---
     pub fn get_lyrics_local(&self, track_id: i64) -> Option<FfiLyrics> {
         let track = self.state.lock().ok()?.lib.get_track(track_id)?;
@@ -1302,6 +1254,20 @@ impl BeatsCoreHandle {
         if let Ok(mut st) = self.state.lock() {
             st.settings.lyrics_offset = offset_sec.clamp(-5.0, 5.0);
             st.settings.save();
+        }
+    }
+
+    pub fn get_track_path(&self, track_id: i64) -> Option<String> {
+        let st = self.state.lock().ok()?;
+        st.lib.get_track(track_id).map(|t| t.path)
+    }
+
+    pub fn parse_lyrics_text(&self, raw_text: String) -> Option<FfiLyrics> {
+        let lyr = Lyrics::from_text(&raw_text);
+        if lyr.is_empty() {
+            None
+        } else {
+            Some(FfiLyrics::from(&lyr))
         }
     }
 }

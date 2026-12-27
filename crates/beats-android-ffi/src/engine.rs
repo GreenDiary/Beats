@@ -234,10 +234,12 @@ fn audio_worker(
     };
 
     loop {
+        let mut pending_seek: Option<f64> = None;
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 EngineCmd::Shutdown => return,
                 EngineCmd::Stop => {
+                    pending_seek = None;
                     active = None;
                     next_dec = None;
                     pending.clear();
@@ -270,28 +272,15 @@ fn audio_worker(
                     }
                 }
                 EngineCmd::Seek(sec) => {
-                    if let Some(ref mut a) = active {
-                        ring.request_flush();
-                        pending.clear();
-                        pending_pos = 0;
-                        dsp.reset();
-                        if let Some(ref mut r) = a.resampler {
-                            r.reset();
-                        }
-                        if let Err(e) = a.dec.seek(sec) {
-                            on_event(AndroidEngineEvent::Error(e));
-                        } else {
-                            a.decoded_eof = false;
-                            played_frames.store(0, Ordering::Relaxed);
-                            base_pos_bits.store(sec.to_bits(), Ordering::Relaxed);
-                        }
-                    }
+                    // Coalesce rapid scrub seeks so only the latest target position is decoded.
+                    pending_seek = Some(sec.max(0.0));
                 }
                 EngineCmd::Load {
                     src,
                     start_sec,
                     auto_play,
                 } => {
+                    pending_seek = None;
                     ring.request_flush();
                     pending.clear();
                     pending_pos = 0;
@@ -339,6 +328,26 @@ fn audio_worker(
             }
         }
 
+        // Execute coalesced seek immediately before decoding the next chunk
+        if let Some(sec) = pending_seek {
+            if let Some(ref mut a) = active {
+                ring.request_flush();
+                pending.clear();
+                pending_pos = 0;
+                dsp.reset();
+                if let Some(ref mut r) = a.resampler {
+                    r.reset();
+                }
+                if let Err(e) = a.dec.seek(sec) {
+                    on_event(AndroidEngineEvent::Error(e));
+                } else {
+                    a.decoded_eof = false;
+                    played_frames.store(0, Ordering::Relaxed);
+                    base_pos_bits.store(sec.to_bits(), Ordering::Relaxed);
+                }
+            }
+        }
+
         // Flush any leftover pending frames into SpscAudioRing first
         if pending_pos < pending.len() {
             let pushed = ring.push_slice(&pending[pending_pos..]);
@@ -347,14 +356,14 @@ fn audio_worker(
                 pending.clear();
                 pending_pos = 0;
             } else {
-                thread::sleep(Duration::from_millis(8));
+                thread::sleep(Duration::from_millis(4));
                 continue;
             }
         }
 
         let target_fill = (RING_CAP / 2).min(current_sr.load(Ordering::Relaxed) as usize * 2);
         if active.is_none() || ring.len() >= target_fill {
-            thread::sleep(Duration::from_millis(12));
+            thread::sleep(Duration::from_millis(5));
             continue;
         }
 
@@ -414,7 +423,7 @@ fn audio_worker(
             } else if ring.is_empty() {
                 finished_id = Some(a.src.track_id);
             } else {
-                thread::sleep(Duration::from_millis(12));
+                thread::sleep(Duration::from_millis(5));
             }
         }
 

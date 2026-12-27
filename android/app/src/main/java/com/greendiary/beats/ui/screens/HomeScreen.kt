@@ -138,12 +138,12 @@ fun HomeScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
     ) {
         // Filter pills row
         item {
             LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(bottom = 14.dp),
             ) {
                 items(HomeChips) { chip ->
@@ -179,16 +179,16 @@ fun HomeScreen(
                             ) {
                                 TrackArtwork(
                                     trackId = tile.coverTrackId,
-                                    size = 46.dp,
+                                    size = 50.dp,
                                     cornerRadius = 0.dp,
                                 )
-                                Spacer(Modifier.width(9.dp))
+                                Spacer(Modifier.width(10.dp))
                                 Text(
                                     text = tile.title,
                                     color = BeatsColors.Chalk,
-                                    fontSize = 12.sp,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    lineHeight = 15.sp,
+                                    lineHeight = 17.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -200,42 +200,37 @@ fun HomeScreen(
             }
         }
 
-        // Greeting + Horizontal Artwork Carousel
+        // Greeting + Horizontal Artwork Carousel ("To get you started" removed per Annotated Screenshot 3)
         item {
             Text(
                 text = greeting,
                 color = BeatsColors.Chalk,
-                fontSize = 24.sp,
+                fontSize = 26.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.6).sp,
-            )
-            Text(
-                text = "To get you started",
-                color = BeatsColors.Ash,
-                fontSize = 12.5.sp,
-                modifier = Modifier.padding(top = 3.dp, bottom = 10.dp),
+                modifier = Modifier.padding(bottom = 12.dp),
             )
             if (carouselItems.isNotEmpty()) {
                 LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(11.dp),
-                    modifier = Modifier.padding(bottom = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(bottom = 18.dp),
                 ) {
                     items(carouselItems) { card ->
                         Column(
                             modifier = Modifier
-                                .width(124.dp)
+                                .width(136.dp)
                                 .clickable { onOpenDetail(card.target) },
                         ) {
                             TrackArtwork(
                                 trackId = card.coverTrackId,
-                                size = 124.dp,
+                                size = 136.dp,
                                 cornerRadius = 10.dp,
                             )
                             Spacer(Modifier.height(7.dp))
                             Text(
                                 text = card.title,
                                 color = BeatsColors.Chalk,
-                                fontSize = 12.5.sp,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -243,7 +238,7 @@ fun HomeScreen(
                             Text(
                                 text = card.subtitle,
                                 color = BeatsColors.Ash,
-                                fontSize = 11.sp,
+                                fontSize = 12.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(top = 2.dp),
@@ -264,14 +259,14 @@ fun HomeScreen(
                 Text(
                     text = if (activeChip == "All") "Recently played" else activeChip,
                     color = BeatsColors.Chalk,
-                    fontSize = 15.sp,
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.2).sp,
                 )
                 Text(
                     text = "See all",
                     color = BeatsColors.Ash,
-                    fontSize = 11.5.sp,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.clickable(onClick = onSeeAllSongs),
                 )
@@ -283,7 +278,7 @@ fun HomeScreen(
                 Text(
                     text = "No tracks match \"$activeChip\" yet. Add a music folder in Library → Folders.",
                     color = BeatsColors.Ash,
-                    fontSize = 12.5.sp,
+                    fontSize = 14.sp,
                     modifier = Modifier.padding(vertical = 16.dp),
                 )
             }

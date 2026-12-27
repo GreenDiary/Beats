@@ -57,8 +57,8 @@ fun QueueSheet(onDismiss: () -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Queue", color = BeatsColors.Chalk, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    Text(" (${queue.size})", color = BeatsColors.Ash, fontSize = 14.sp)
+                    Text("Queue", color = BeatsColors.Chalk, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(" (${queue.size})", color = BeatsColors.Ash, fontSize = 15.sp)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     BeatsPill(
@@ -83,7 +83,7 @@ fun QueueSheet(onDismiss: () -> Unit) {
                 Text(
                     text = "Queue is empty. Tap any track to start playing.",
                     color = BeatsColors.Ash,
-                    fontSize = 13.sp,
+                    fontSize = 14.sp,
                     modifier = Modifier.padding(vertical = 24.dp),
                 )
             } else {
@@ -102,13 +102,13 @@ fun QueueSheet(onDismiss: () -> Unit) {
                                         BeatsCoreHolder.core.reorderQueue(idx.toUInt(), (idx - 1).toUInt())
                                     }
                                 },
-                                modifier = Modifier.size(26.dp),
+                                modifier = Modifier.size(28.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.DragHandle,
                                     contentDescription = "Move up",
                                     tint = BeatsColors.AshDim,
-                                    modifier = Modifier.size(16.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                             androidx.compose.foundation.layout.Box(modifier = Modifier.weight(1f)) {
@@ -125,13 +125,13 @@ fun QueueSheet(onDismiss: () -> Unit) {
                             }
                             IconButton(
                                 onClick = { BeatsCoreHolder.core.removeFromQueue(idx.toUInt()) },
-                                modifier = Modifier.size(26.dp),
+                                modifier = Modifier.size(28.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = "Remove",
                                     tint = BeatsColors.AshDim,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(17.dp),
                                 )
                             }
                         }
