@@ -67,6 +67,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val settingsState by BeatsCoreHolder.audioSettings.collectAsState()
     val libVer by BeatsCoreHolder.libraryVersion.collectAsState()
+    val folders = remember(libVer) { BeatsCoreHolder.core.listFolders() }
     val s = settingsState ?: return
 
     var activeTab by remember { mutableStateOf("Audio") }
@@ -184,7 +185,6 @@ fun SettingsScreen(
             }
 
             "Library" -> {
-                val folders = remember(libVer) { BeatsCoreHolder.core.listFolders() }
                 item {
                     // Annotated Screenshot 9: removed "Restore last track and timestamp" subtitle
                     SettingToggleRow(
