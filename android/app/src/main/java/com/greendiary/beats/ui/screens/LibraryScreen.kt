@@ -1,11 +1,13 @@
 package com.greendiary.beats.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,42 +19,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CreateNewFolder
-import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.FileDownload
-import androidx.compose.material.icons.rounded.FileUpload
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -63,37 +48,63 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.greendiary.beats.core.BeatsCoreHolder
+import com.greendiary.beats.ui.components.BeatsPill
+import com.greendiary.beats.ui.components.BeatsSearchBox
 import com.greendiary.beats.ui.components.TrackArtwork
 import com.greendiary.beats.ui.components.TrackRow
 import com.greendiary.beats.ui.theme.BeatsColors
+import uniffi.beats_android_ffi.FfiSmartList
 import uniffi.beats_android_ffi.FfiSongSort
 import uniffi.beats_android_ffi.FfiTrack
 
 sealed class DetailTarget {
-    data class Album(val album: String, val artist: String, val sampleId: Long) : DetailTarget()
-    data class Artist(val name: String, val sampleId: Long) : DetailTarget()
-    data class Genre(val name: String) : DetailTarget()
-    data class Playlist(val id: Long, val name: String, val sampleId: Long?) : DetailTarget()
-    data class Smart(val title: String, val tracks: List<FfiTrack>) : DetailTarget()
+    data class Album(val album: String, val albumArtist: String) : DetailTarget()
+    data class Artist(val artist: String) : DetailTarget()
+    data class Genre(val genre: String) : DetailTarget()
+    data class Playlist(val playlistId: Long, val name: String) : DetailTarget()
+    data class Smart(val kind: FfiSmartList, val title: String) : DetailTarget()
 }
 
-private enum class LibraryTab(val label: String) {
+enum class LibrarySubTab(val label: String) {
     Songs("Songs"),
+    Playlists("Playlists"),
     Albums("Albums"),
     Artists("Artists"),
-    Playlists("Playlists"),
     Genres("Genres"),
     Folders("Folders"),
+    SmartLists("Smart Lists"),
 }
 
+private data class SmartListMeta(
+    val kind: FfiSmartList,
+    val title: String,
+    val desc: String,
+)
+
+private val AllSmartLists = listOf(
+    SmartListMeta(FfiSmartList.RECENTLY_PLAYED, "Recently Played", "Ordered by latest session"),
+    SmartListMeta(FfiSmartList.MOST_PLAYED, "Most Played", "Top rotation tracks"),
+    SmartListMeta(FfiSmartList.RECENTLY_ADDED, "Recently Added", "Newest files from watched folders"),
+    SmartListMeta(FfiSmartList.FAVORITES, "Favorites", "Hearted tracks across library"),
+    SmartListMeta(FfiSmartList.NEVER_PLAYED, "Never Played", "Unheard albums and tracks"),
+    SmartListMeta(FfiSmartList.RANDOM_DISCOVERY, "Random Discovery", "Fresh daily shuffle mix"),
+    SmartListMeta(FfiSmartList.LOSSLESS, "Lossless", "FLAC / WAV / ALAC 16-bit+"),
+    SmartListMeta(FfiSmartList.HI_RES, "Hi-Res Audio", "24-bit or 48 kHz+ master files"),
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreen(
     detailTarget: DetailTarget?,
+    initialSubTab: LibrarySubTab = LibrarySubTab.Songs,
     onOpenDetail: (DetailTarget) -> Unit,
     onCloseDetail: () -> Unit,
     onPickFolder: () -> Unit,
@@ -101,17 +112,9 @@ fun LibraryScreen(
     onExportM3u: (Long, String) -> Unit,
     onTrackMore: (FfiTrack) -> Unit,
 ) {
-    val snapshot by BeatsCoreHolder.playback.collectAsState()
-    val scan by BeatsCoreHolder.scanProgress.collectAsState()
-    val stats by BeatsCoreHolder.libraryStats.collectAsState()
-    val libVer by BeatsCoreHolder.libraryVersion.collectAsState()
-
     if (detailTarget != null) {
-        CollectionDetailView(
+        DetailScreen(
             target = detailTarget,
-            libVer = libVer,
-            currentTrackId = snapshot.currentTrack?.id,
-            isPlaying = snapshot.isPlaying,
             onBack = onCloseDetail,
             onExportM3u = onExportM3u,
             onTrackMore = onTrackMore,
@@ -119,108 +122,139 @@ fun LibraryScreen(
         return
     }
 
-    var activeTab by remember { mutableStateOf(LibraryTab.Songs) }
-    var songSort by remember { mutableStateOf(FfiSongSort.ARTIST) }
-    var showCreatePlaylist by remember { mutableStateOf(false) }
-    var newPlaylistName by remember { mutableStateOf("") }
+    val snapshot by BeatsCoreHolder.playback.collectAsState()
+    val scan by BeatsCoreHolder.scanProgress.collectAsState()
+    val libVer by BeatsCoreHolder.libraryVersion.collectAsState()
 
-    Column(modifier = Modifier.fillMaxSize().background(BeatsColors.Canvas)) {
-        // Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column {
-                Text("Library", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                val countText = stats?.let { "${it.totalTracks} tracks · ${it.totalAlbums} albums · ${it.losslessCount} lossless" } ?: "Local Audio"
-                Text(countText, color = BeatsColors.TextSecondary, fontSize = 12.sp)
-            }
-            Row {
-                IconButton(onClick = onPickFolder) {
-                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = "Add Folder", tint = Color.White)
-                }
-                IconButton(onClick = { BeatsCoreHolder.core.startRescan() }) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Rescan", tint = BeatsColors.Green)
-                }
-            }
-        }
+    var subTab by remember(initialSubTab) { mutableStateOf(initialSubTab) }
+    var songSort by remember { mutableStateOf(FfiSongSort.ADDED) }
+    var songFilter by remember { mutableStateOf("") }
+    var creatingPlaylist by remember { mutableStateOf(false) }
+    var newPlaylistDraft by remember { mutableStateOf("") }
 
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+    ) {
         if (scan.running) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Scanning library (${scan.scanned}/${scan.total})...",
+                    color = BeatsColors.SignalGreen,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
             LinearProgressIndicator(
-                progress = { if (scan.total > 0) (scan.scanned.toFloat() / scan.total.toFloat()).coerceIn(0f, 1f) else 0f },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(3.dp),
-                color = BeatsColors.Green,
+                progress = { if (scan.total > 0) scan.scanned.toFloat() / scan.total.toFloat() else 0f },
+                color = BeatsColors.SignalGreen,
                 trackColor = BeatsColors.Hairline,
-            )
-            Text(
-                text = "Scanning library: ${scan.scanned} / ${scan.total}",
-                color = BeatsColors.Green,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().height(2.dp).padding(bottom = 8.dp),
             )
         }
 
-        // Sub-tab pills
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        // 7 Library sub-tab pills (exact order from Design Kit v2)
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            modifier = Modifier.padding(bottom = 12.dp),
         ) {
-            LibraryTab.entries.forEach { tab ->
-                FilterChip(
-                    selected = activeTab == tab,
-                    onClick = { activeTab = tab },
-                    label = { Text(tab.label, fontSize = 13.sp) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = BeatsColors.Green,
-                        selectedLabelColor = Color.Black,
-                    ),
+            items(LibrarySubTab.entries) { tab ->
+                BeatsPill(
+                    label = tab.label,
+                    selected = subTab == tab,
+                    onClick = { subTab = tab },
                 )
             }
         }
 
-        when (activeTab) {
-            LibraryTab.Songs -> {
-                val tracks = remember(libVer, songSort) {
-                    BeatsCoreHolder.core.listTracks(songSort, null)
+        when (subTab) {
+            LibrarySubTab.Songs -> {
+                val tracks = remember(songSort, songFilter, libVer) {
+                    BeatsCoreHolder.core.listTracks(songSort, songFilter.trim().ifEmpty { null })
                 }
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    listOf(
-                        "Artist" to FfiSongSort.ARTIST,
-                        "Title" to FfiSongSort.TITLE,
-                        "Album" to FfiSongSort.ALBUM,
-                        "Added" to FfiSongSort.ADDED,
-                        "Plays" to FfiSongSort.PLAYS,
-                        "Year" to FfiSongSort.YEAR,
-                    ).forEach { (lbl, sort) ->
-                        FilterChip(
-                            selected = songSort == sort,
-                            onClick = { songSort = sort },
-                            label = { Text(lbl, fontSize = 11.sp) },
+                    Column {
+                        Text("Songs", color = BeatsColors.Chalk, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                        Text("${tracks.size} tracks", color = BeatsColors.Ash, fontSize = 12.sp)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        BeatsPill(
+                            label = "Shuffle",
+                            small = true,
+                            onClick = {
+                                if (tracks.isNotEmpty()) {
+                                    BeatsCoreHolder.playTrackList(tracks.map { it.id }, 0, shuffle = true)
+                                }
+                            },
+                        )
+                        BeatsPill(
+                            label = "Play All",
+                            selected = true,
+                            small = true,
+                            onClick = {
+                                if (tracks.isNotEmpty()) {
+                                    BeatsCoreHolder.playTrackList(tracks.map { it.id }, 0, shuffle = false)
+                                }
+                            },
                         )
                     }
                 }
+
+                BeatsSearchBox(
+                    value = songFilter,
+                    onValueChange = { songFilter = it },
+                    placeholder = "Filter tracks...",
+                    modifier = Modifier.padding(bottom = 10.dp),
+                )
+
+                val sorts = listOf(
+                    FfiSongSort.ARTIST to "Artist",
+                    FfiSongSort.TITLE to "Title",
+                    FfiSongSort.ALBUM to "Album",
+                    FfiSongSort.ADDED to "Added",
+                    FfiSongSort.PLAYS to "Plays",
+                    FfiSongSort.YEAR to "Year",
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(bottom = 10.dp),
+                ) {
+                    items(sorts) { (s, label) ->
+                        BeatsPill(
+                            label = label,
+                            selected = songSort == s,
+                            small = true,
+                            onClick = { songSort = s },
+                        )
+                    }
+                }
+
                 if (tracks.isEmpty()) {
-                    EmptyLibraryCard(onPickFolder = onPickFolder)
+                    EmptyLibraryHint(onPickFolder = onPickFolder)
                 } else {
-                    LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        contentPadding = PaddingValues(bottom = 14.dp),
+                    ) {
                         itemsIndexed(tracks, key = { _, t -> t.id }) { idx, track ->
                             TrackRow(
                                 track = track,
+                                index = idx,
                                 isCurrent = snapshot.currentTrack?.id == track.id,
                                 isPlaying = snapshot.isPlaying,
-                                onClick = { BeatsCoreHolder.playTrackList(tracks.map { it.id }, idx, false) },
+                                onClick = {
+                                    BeatsCoreHolder.playTrackList(tracks.map { it.id }, idx, shuffle = false)
+                                },
                                 onMoreClick = { onTrackMore(track) },
                             )
                         }
@@ -228,359 +262,640 @@ fun LibraryScreen(
                 }
             }
 
-            LibraryTab.Albums -> {
-                val albums = remember(libVer) { BeatsCoreHolder.core.listAlbums() }
-                if (albums.isEmpty()) {
-                    EmptyLibraryCard(onPickFolder = onPickFolder)
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 110.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        items(albums) { alb ->
-                            Column(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(BeatsColors.Card)
-                                    .clickable {
-                                        onOpenDetail(DetailTarget.Album(alb.album, alb.albumArtist, alb.sampleTrackId))
-                                    }
-                                    .padding(10.dp),
-                            ) {
-                                TrackArtwork(
-                                    trackId = alb.sampleTrackId,
-                                    size = 150.dp,
-                                    cornerRadius = 8.dp,
-                                    modifier = Modifier.fillMaxWidth().aspectRatio(1f),
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                Text(alb.album.ifBlank { "Unknown Album" }, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${alb.albumArtist} · ${alb.trackCount} tracks", color = BeatsColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            }
-
-            LibraryTab.Artists -> {
-                val artists = remember(libVer) { BeatsCoreHolder.core.listArtists() }
-                LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
-                    items(artists) { art ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenDetail(DetailTarget.Artist(art.name, art.sampleTrackId)) }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TrackArtwork(trackId = art.sampleTrackId, size = 46.dp, cornerRadius = 23.dp)
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(art.name.ifBlank { "Unknown Artist" }, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                                Text("${art.albumCount} albums · ${art.trackCount} tracks", color = BeatsColors.TextSecondary, fontSize = 12.sp)
-                            }
-                            Icon(Icons.Rounded.Person, contentDescription = null, tint = BeatsColors.TextTertiary, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
-            }
-
-            LibraryTab.Playlists -> {
+            LibrarySubTab.Playlists -> {
                 val playlists = remember(libVer) { BeatsCoreHolder.core.listPlaylists() }
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Button(
-                        onClick = { showCreatePlaylist = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = BeatsColors.Green, contentColor = Color.Black),
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("New Playlist", fontWeight = FontWeight.SemiBold)
+                    Column {
+                        Text("Playlists", color = BeatsColors.Chalk, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                        Text("${playlists.size} saved · M3U/M3U8", color = BeatsColors.Ash, fontSize = 12.sp)
                     }
-                    OutlinedButton(onClick = onImportM3u) {
-                        Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Import M3U")
-                    }
-                }
-                LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
-                    items(playlists, key = { it.id }) { pl ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenDetail(DetailTarget.Playlist(pl.id, pl.name, pl.sampleTrackId)) }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TrackArtwork(trackId = pl.sampleTrackId, size = 48.dp, cornerRadius = 8.dp)
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(pl.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Text("${pl.trackCount} tracks", color = BeatsColors.TextSecondary, fontSize = 12.sp)
-                            }
-                            Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, contentDescription = null, tint = BeatsColors.Green)
-                        }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        BeatsPill(label = "Import M3U", small = true, onClick = onImportM3u)
+                        BeatsPill(
+                            label = "+ New",
+                            selected = true,
+                            small = true,
+                            onClick = {
+                                creatingPlaylist = true
+                                newPlaylistDraft = ""
+                            },
+                        )
                     }
                 }
-            }
 
-            LibraryTab.Genres -> {
-                val genres = remember(libVer) { BeatsCoreHolder.core.listGenres() }
-                LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
-                    items(genres) { g ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenDetail(DetailTarget.Genre(g.name)) }
-                                .padding(horizontal = 16.dp, vertical = 13.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = BeatsColors.Green)
-                            Spacer(Modifier.width(12.dp))
-                            Text(g.name.ifBlank { "Unknown Genre" }, color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                            Text("${g.trackCount}", color = BeatsColors.TextSecondary, fontSize = 13.sp)
-                        }
-                    }
-                }
-            }
-
-            LibraryTab.Folders -> {
-                val folders = remember(libVer) { BeatsCoreHolder.core.listFolders() }
-                Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Button(
-                        onClick = onPickFolder,
-                        colors = ButtonDefaults.buttonColors(containerColor = BeatsColors.Green, contentColor = Color.Black),
-                    ) {
-                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Add Music Folder", fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
-                    items(folders) { f ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Rounded.Folder, contentDescription = null, tint = BeatsColors.Green)
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(f.path, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${f.trackCount} tracks", color = BeatsColors.TextSecondary, fontSize = 11.sp)
-                            }
-                            IconButton(onClick = {
-                                BeatsCoreHolder.core.removeFolder(f.path)
+                if (creatingPlaylist) {
+                    InlineEditRow(
+                        value = newPlaylistDraft,
+                        onValueChange = { newPlaylistDraft = it },
+                        placeholder = "New playlist name...",
+                        onConfirm = {
+                            val name = newPlaylistDraft.trim()
+                            if (name.isNotEmpty()) {
+                                runCatching { BeatsCoreHolder.core.createPlaylist(name) }
                                 BeatsCoreHolder.refreshLibrary()
-                            }) {
-                                Icon(Icons.Rounded.Delete, contentDescription = "Remove Folder", tint = BeatsColors.RoseCancel)
                             }
+                            creatingPlaylist = false
+                        },
+                        onCancel = { creatingPlaylist = false },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 14.dp),
+                ) {
+                    items(playlists, key = { it.id }) { pl ->
+                        val firstId = remember(pl.id, libVer) {
+                            runCatching { BeatsCoreHolder.core.getPlaylistTracks(pl.id).firstOrNull()?.id }.getOrNull()
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(BeatsColors.RowDarkBg)
+                                .border(1.dp, Color(0x0FFFFFFF), RoundedCornerShape(12.dp))
+                                .clickable { onOpenDetail(DetailTarget.Playlist(pl.id, pl.name)) }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TrackArtwork(trackId = firstId, size = 46.dp, cornerRadius = 8.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = pl.name,
+                                    color = BeatsColors.Chalk,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${pl.trackCount} tracks",
+                                    color = BeatsColors.Ash,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = "Open",
+                                tint = BeatsColors.Ash,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            LibrarySubTab.Albums -> {
+                val albums = remember(libVer) { BeatsCoreHolder.core.listAlbums() }
+                Text(
+                    text = "Albums",
+                    color = BeatsColors.Chalk,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 10.dp),
+                )
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(bottom = 14.dp),
+                ) {
+                    items(albums, key = { "${it.album}|${it.albumArtist}" }) { alb ->
+                        Column(
+                            modifier = Modifier.clickable {
+                                onOpenDetail(DetailTarget.Album(alb.album, alb.albumArtist))
+                            },
+                        ) {
+                            TrackArtwork(
+                                trackId = alb.sampleTrackId,
+                                size = 160.dp,
+                                cornerRadius = 10.dp,
+                                modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = alb.album.ifBlank { "Unknown Album" },
+                                color = BeatsColors.Chalk,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = buildString {
+                                    append(alb.albumArtist.ifBlank { "Unknown Artist" })
+                                    if (alb.year != null && alb.year > 0u) append(" · ${alb.year}")
+                                },
+                                color = BeatsColors.Ash,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            LibrarySubTab.Artists -> {
+                val artists = remember(libVer) { BeatsCoreHolder.core.listArtists() }
+                Text(
+                    text = "Artists",
+                    color = BeatsColors.Chalk,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 10.dp),
+                )
+                // 3-column circular avatar grid matching `.artist-grid`
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(bottom = 14.dp),
+                ) {
+                    items(artists, key = { it.name }) { art ->
+                        Column(
+                            modifier = Modifier.clickable { onOpenDetail(DetailTarget.Artist(art.name)) },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f)
+                                    .clip(CircleShape)
+                                    .border(1.dp, BeatsColors.Hairline, CircleShape),
+                            ) {
+                                TrackArtwork(
+                                    trackId = art.sampleTrackId,
+                                    size = 110.dp,
+                                    circle = true,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = art.name.ifBlank { "Unknown Artist" },
+                                color = BeatsColors.Chalk,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${art.trackCount} tracks",
+                                color = BeatsColors.Ash,
+                                fontSize = 10.5.sp,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
+            LibrarySubTab.Genres -> {
+                val genres = remember(libVer) { BeatsCoreHolder.core.listGenres() }
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(bottom = 14.dp),
+                ) {
+                    item {
+                        Text(
+                            text = "Genres",
+                            color = BeatsColors.Chalk,
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(bottom = 12.dp),
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            genres.forEach { g ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color(0x17FFFFFF))
+                                        .clickable { onOpenDetail(DetailTarget.Genre(g.name)) }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                ) {
+                                    Text(
+                                        text = "${g.name} (${g.trackCount})",
+                                        color = BeatsColors.ChalkSoft,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            LibrarySubTab.Folders -> {
+                val folders = remember(libVer) { BeatsCoreHolder.core.listFolders() }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Folders", color = BeatsColors.Chalk, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        BeatsPill(
+                            label = "Rescan",
+                            small = true,
+                            onClick = { BeatsCoreHolder.core.startRescan() },
+                        )
+                        BeatsPill(
+                            label = "+ Add Folder",
+                            selected = true,
+                            small = true,
+                            onClick = onPickFolder,
+                        )
+                    }
+                }
+                Text(
+                    text = "Watched via Android Storage Access Framework",
+                    color = BeatsColors.Ash,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 3.dp, bottom = 10.dp),
+                )
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 14.dp),
+                ) {
+                    items(folders, key = { it.path }) { f ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(BeatsColors.RowDarkBg)
+                                .border(1.dp, Color(0x0FFFFFFF), RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text(
+                                    text = f.path,
+                                    color = BeatsColors.Chalk,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "${f.trackCount} tracks",
+                                    color = BeatsColors.Ash,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            BeatsPill(
+                                label = "Remove",
+                                small = true,
+                                textColorOverride = BeatsColors.MutedRose,
+                                onClick = {
+                                    runCatching { BeatsCoreHolder.core.removeFolder(f.path) }
+                                    BeatsCoreHolder.refreshLibrary()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            LibrarySubTab.SmartLists -> {
+                Text("Smart Lists", color = BeatsColors.Chalk, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "8 auto-updated collections from your local SQLite index",
+                    color = BeatsColors.Ash,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 3.dp, bottom = 12.dp),
+                )
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 14.dp),
+                ) {
+                    items(AllSmartLists, key = { it.kind.name }) { sl ->
+                        val count = remember(libVer, sl.kind) {
+                            BeatsCoreHolder.core.listSmartList(sl.kind).size
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(BeatsColors.RowDarkBg)
+                                .border(1.dp, Color(0x0FFFFFFF), RoundedCornerShape(12.dp))
+                                .clickable { onOpenDetail(DetailTarget.Smart(sl.kind, sl.title)) }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text(
+                                    text = sl.title,
+                                    color = BeatsColors.Chalk,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = sl.desc,
+                                    color = BeatsColors.Ash,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            BeatsPill(label = "$count", small = true, onClick = {
+                                onOpenDetail(DetailTarget.Smart(sl.kind, sl.title))
+                            })
                         }
                     }
                 }
             }
         }
     }
-
-    if (showCreatePlaylist) {
-        AlertDialog(
-            onDismissRequest = { showCreatePlaylist = false },
-            containerColor = BeatsColors.Surface,
-            title = { Text("Create Playlist", color = Color.White) },
-            text = {
-                OutlinedTextField(
-                    value = newPlaylistName,
-                    onValueChange = { newPlaylistName = it },
-                    label = { Text("Playlist name") },
-                    singleLine = true,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val trimmed = newPlaylistName.trim()
-                    if (trimmed.isNotEmpty()) {
-                        runCatching { BeatsCoreHolder.core.createPlaylist(trimmed) }
-                        BeatsCoreHolder.refreshLibrary()
-                        newPlaylistName = ""
-                        showCreatePlaylist = false
-                    }
-                }) { Text("Create", color = BeatsColors.Green) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreatePlaylist = false }) { Text("Cancel", color = BeatsColors.TextSecondary) }
-            },
-        )
-    }
 }
 
 @Composable
-private fun EmptyLibraryCard(onPickFolder: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(24.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(BeatsColors.Card)
-            .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(Icons.Rounded.Folder, contentDescription = null, tint = BeatsColors.Green, modifier = Modifier.size(44.dp))
-        Spacer(Modifier.height(10.dp))
-        Text("No local music scanned yet", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(4.dp))
-        Text("Pick a music folder on your phone to scan FLAC, ALAC, MP3, Opus, WAV, and synced .lrc files.", color = BeatsColors.TextSecondary, fontSize = 13.sp)
-        Spacer(Modifier.height(14.dp))
-        Button(
-            onClick = onPickFolder,
-            colors = ButtonDefaults.buttonColors(containerColor = BeatsColors.Green, contentColor = Color.Black),
-        ) {
-            Text("Add Music Folder", fontWeight = FontWeight.Bold)
-        }
-    }
-}
-
-@Composable
-private fun CollectionDetailView(
+private fun DetailScreen(
     target: DetailTarget,
-    libVer: Long,
-    currentTrackId: Long?,
-    isPlaying: Boolean,
     onBack: () -> Unit,
     onExportM3u: (Long, String) -> Unit,
     onTrackMore: (FfiTrack) -> Unit,
 ) {
+    val snapshot by BeatsCoreHolder.playback.collectAsState()
+    val libVer by BeatsCoreHolder.libraryVersion.collectAsState()
+
+    var playlistName by remember(target) {
+        mutableStateOf(if (target is DetailTarget.Playlist) target.name else "")
+    }
+    var renaming by remember(target) { mutableStateOf(false) }
+    var renameDraft by remember(target) { mutableStateOf(playlistName) }
+
     val tracks = remember(target, libVer) {
         when (target) {
-            is DetailTarget.Album -> BeatsCoreHolder.core.listAlbumTracks(target.album, target.artist)
-            is DetailTarget.Artist -> BeatsCoreHolder.core.listArtistTracks(target.name)
-            is DetailTarget.Genre -> BeatsCoreHolder.core.listGenreTracks(target.name)
-            is DetailTarget.Playlist -> BeatsCoreHolder.core.getPlaylistTracks(target.id)
-            is DetailTarget.Smart -> target.tracks
+            is DetailTarget.Album -> BeatsCoreHolder.core.listAlbumTracks(target.album, target.albumArtist)
+            is DetailTarget.Artist -> BeatsCoreHolder.core.listArtistTracks(target.artist)
+            is DetailTarget.Genre -> BeatsCoreHolder.core.listGenreTracks(target.genre)
+            is DetailTarget.Playlist -> BeatsCoreHolder.core.getPlaylistTracks(target.playlistId)
+            is DetailTarget.Smart -> BeatsCoreHolder.core.listSmartList(target.kind)
         }
     }
-    var title by remember(target) {
-        mutableStateOf(
-            when (target) {
-                is DetailTarget.Album -> target.album
-                is DetailTarget.Artist -> target.name
-                is DetailTarget.Genre -> target.name
-                is DetailTarget.Playlist -> target.name
-                is DetailTarget.Smart -> target.title
-            }
-        )
-    }
-    var editingName by remember { mutableStateOf(false) }
-    var draftName by remember(title) { mutableStateOf(title) }
 
-    val artId: Long? = when (target) {
-        is DetailTarget.Album -> target.sampleId
-        is DetailTarget.Artist -> target.sampleId
-        is DetailTarget.Playlist -> target.sampleId ?: tracks.firstOrNull()?.id
-        else -> tracks.firstOrNull()?.id
+    val title = when (target) {
+        is DetailTarget.Album -> target.album.ifBlank { "Unknown Album" }
+        is DetailTarget.Artist -> target.artist.ifBlank { "Unknown Artist" }
+        is DetailTarget.Genre -> target.genre
+        is DetailTarget.Playlist -> playlistName.ifBlank { target.name }
+        is DetailTarget.Smart -> target.title
     }
+    val totalMins = (tracks.sumOf { it.durationSec } / 60.0).toInt()
+    val subtitle = when (target) {
+        is DetailTarget.Album -> "${target.albumArtist.ifBlank { "Unknown Artist" }} · ${tracks.size} tracks"
+        is DetailTarget.Artist -> "Artist · ${tracks.size} tracks in library"
+        is DetailTarget.Genre -> "Genre · ${tracks.size} tracks"
+        is DetailTarget.Playlist -> "Saved Playlist · ${tracks.size} tracks · $totalMins min"
+        is DetailTarget.Smart -> "Smart List · ${tracks.size} tracks · $totalMins min"
+    }
+    val isArtist = target is DetailTarget.Artist
 
-    Column(modifier = Modifier.fillMaxSize().background(BeatsColors.Canvas)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
-            }
-            if (target is DetailTarget.Playlist && editingName) {
-                OutlinedTextField(
-                    value = draftName,
-                    onValueChange = { draftName = it },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = {
-                    val trimmed = draftName.trim()
-                    if (trimmed.isNotEmpty()) {
-                        runCatching { BeatsCoreHolder.core.renamePlaylist(target.id, trimmed) }
-                        title = trimmed
-                        BeatsCoreHolder.refreshLibrary()
-                    }
-                    editingName = false
-                }) {
-                    Icon(Icons.Rounded.Check, contentDescription = "Save name", tint = BeatsColors.SageConfirm)
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+    ) {
+        // Detail Top Bar
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(BeatsColors.TileBg)
+                        .clickable(onClick = onBack)
+                        .padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                        contentDescription = "Back",
+                        tint = BeatsColors.ChalkSoft,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text("Back", color = BeatsColors.ChalkSoft, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                 }
-                IconButton(onClick = {
-                    draftName = title
-                    editingName = false
-                }) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = BeatsColors.RoseCancel)
-                }
-            } else {
-                Text(
-                    text = title.ifBlank { "Collection" },
-                    color = Color.White,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+
                 if (target is DetailTarget.Playlist) {
-                    IconButton(onClick = { editingName = true }) {
-                        Icon(Icons.Rounded.Edit, contentDescription = "Rename", tint = BeatsColors.TextSecondary)
-                    }
-                    IconButton(onClick = { onExportM3u(target.id, title) }) {
-                        Icon(Icons.Rounded.FileDownload, contentDescription = "Export M3U8", tint = BeatsColors.TextSecondary)
-                    }
-                    IconButton(onClick = {
-                        BeatsCoreHolder.core.deletePlaylist(target.id)
-                        BeatsCoreHolder.refreshLibrary()
-                        onBack()
-                    }) {
-                        Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = BeatsColors.RoseCancel)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        BeatsPill(
+                            label = "Export M3U8",
+                            small = true,
+                            onClick = { onExportM3u(target.playlistId, title) },
+                        )
+                        BeatsPill(
+                            label = "Delete",
+                            small = true,
+                            textColorOverride = BeatsColors.MutedRose,
+                            onClick = {
+                                runCatching { BeatsCoreHolder.core.deletePlaylist(target.playlistId) }
+                                BeatsCoreHolder.refreshLibrary()
+                                onBack()
+                            },
+                        )
                     }
                 }
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TrackArtwork(trackId = artId, size = 84.dp, cornerRadius = 12.dp)
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text("${tracks.size} tracks", color = BeatsColors.TextSecondary, fontSize = 13.sp)
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = { BeatsCoreHolder.playTrackList(tracks.map { it.id }, 0, false) },
-                        colors = ButtonDefaults.buttonColors(containerColor = BeatsColors.Green, contentColor = Color.Black),
+        // Centered Hero Art + Title + Actions
+        item {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                TrackArtwork(
+                    trackId = tracks.firstOrNull()?.id,
+                    size = 152.dp,
+                    cornerRadius = 14.dp,
+                    circle = isArtist,
+                )
+                Spacer(Modifier.height(12.dp))
+                if (target is DetailTarget.Playlist && renaming) {
+                    InlineEditRow(
+                        value = renameDraft,
+                        onValueChange = { renameDraft = it },
+                        placeholder = "Playlist title...",
+                        onConfirm = {
+                            val newName = renameDraft.trim()
+                            if (newName.isNotEmpty()) {
+                                runCatching { BeatsCoreHolder.core.renamePlaylist(target.playlistId, newName) }
+                                playlistName = newName
+                                BeatsCoreHolder.refreshLibrary()
+                            }
+                            renaming = false
+                        },
+                        onCancel = { renaming = false },
+                    )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
                     ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Play", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = title,
+                            color = BeatsColors.Chalk,
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (target is DetailTarget.Playlist) {
+                            Spacer(Modifier.width(4.dp))
+                            IconButton(
+                                onClick = {
+                                    renameDraft = title
+                                    renaming = true
+                                },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "Rename playlist",
+                                    tint = BeatsColors.Ash,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                        }
                     }
-                    OutlinedButton(onClick = { BeatsCoreHolder.playTrackList(tracks.map { it.id }, 0, true) }) {
-                        Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Shuffle")
-                    }
+                }
+                Text(
+                    text = subtitle,
+                    color = BeatsColors.Ash,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BeatsPill(
+                        label = "Play All",
+                        selected = true,
+                        onClick = {
+                            if (tracks.isNotEmpty()) {
+                                BeatsCoreHolder.playTrackList(tracks.map { it.id }, 0, shuffle = false)
+                            }
+                        },
+                    )
+                    BeatsPill(
+                        label = "Shuffle",
+                        onClick = {
+                            if (tracks.isNotEmpty()) {
+                                BeatsCoreHolder.playTrackList(tracks.map { it.id }, 0, shuffle = true)
+                            }
+                        },
+                    )
                 }
             }
         }
 
-        LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
-            itemsIndexed(tracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
+        if (tracks.isEmpty()) {
+            item {
+                Text(
+                    text = "No tracks in this collection yet. Use ⋮ on any song to add tracks here.",
+                    color = BeatsColors.Ash,
+                    fontSize = 12.5.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                )
+            }
+        } else {
+            itemsIndexed(tracks, key = { _, t -> t.id }) { idx, track ->
                 TrackRow(
                     track = track,
-                    isCurrent = currentTrackId == track.id,
-                    isPlaying = isPlaying,
-                    onClick = { BeatsCoreHolder.playTrackList(tracks.map { it.id }, idx, false) },
+                    index = idx,
+                    isCurrent = snapshot.currentTrack?.id == track.id,
+                    isPlaying = snapshot.isPlaying,
+                    onClick = {
+                        BeatsCoreHolder.playTrackList(tracks.map { it.id }, idx, shuffle = false)
+                    },
                     onMoreClick = { onTrackMore(track) },
                 )
             }
         }
+
+        item { Spacer(Modifier.height(14.dp)) }
+    }
+}
+
+@Composable
+private fun InlineEditRow(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0x7A000000))
+            .border(1.dp, BeatsColors.HairlineStrong, RoundedCornerShape(10.dp))
+            .padding(start = 11.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(modifier = Modifier.weight(1f)) {
+            if (value.isEmpty()) {
+                Text(placeholder, color = BeatsColors.Ash, fontSize = 13.sp)
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = TextStyle(color = BeatsColors.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                cursorBrush = SolidColor(BeatsColors.SignalGreen),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        IconButton(onClick = onConfirm, modifier = Modifier.size(28.dp)) {
+            Icon(Icons.Rounded.CheckCircle, contentDescription = "Save", tint = BeatsColors.MutedSage, modifier = Modifier.size(18.dp))
+        }
+        IconButton(onClick = onCancel, modifier = Modifier.size(28.dp)) {
+            Icon(Icons.Rounded.Cancel, contentDescription = "Cancel", tint = BeatsColors.MutedRose, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun EmptyLibraryHint(onPickFolder: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("No music folders scanned yet", color = BeatsColors.Chalk, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Pick a folder on your device to index FLAC, Opus, MP3, AAC, WAV, and ALAC files.",
+            color = BeatsColors.Ash,
+            fontSize = 12.sp,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(14.dp))
+        BeatsPill(label = "+ Add Folder", selected = true, onClick = onPickFolder)
     }
 }

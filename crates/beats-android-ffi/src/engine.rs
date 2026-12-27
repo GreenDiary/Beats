@@ -255,7 +255,7 @@ fn audio_worker(
                     next_dec = None;
                 }
                 EngineCmd::ReopenOutput => {
-                    let sr = current_sr.load(Ordering::Relaxed).max(48_000);
+                    let sr = { let sr = current_sr.load(Ordering::Relaxed); if sr >= 8_000 { sr } else { 48_000 } };
                     output = None;
                     match open_output(sr) {
                         Ok(o) => {
@@ -317,7 +317,7 @@ fn audio_worker(
                                     }
                                 }
                             }
-                            let out_sr = current_sr.load(Ordering::Relaxed).max(48_000);
+                            let out_sr = { let sr = current_sr.load(Ordering::Relaxed); if sr >= 8_000 { sr } else { 48_000 } };
                             let resampler = build_resampler(fmt.sample_rate, out_sr);
                             played_frames.store(0, Ordering::Relaxed);
                             base_pos_bits.store(start_sec.to_bits(), Ordering::Relaxed);
@@ -362,7 +362,7 @@ fn audio_worker(
         if (gapless || crossfade_sec > 0.05) && next_dec.is_none() {
             if let Some(ref ns) = next_src {
                 if let Ok(dec) = open_decoder(&ns.path, HashMap::new(), 0.0, ns.duration) {
-                    let out_sr = current_sr.load(Ordering::Relaxed).max(48_000);
+                    let out_sr = { let sr = current_sr.load(Ordering::Relaxed); if sr >= 8_000 { sr } else { 48_000 } };
                     let resampler = build_resampler(dec.format().sample_rate, out_sr);
                     next_dec = Some(ActiveDecoder {
                         src: ns.clone(),
@@ -374,7 +374,7 @@ fn audio_worker(
             }
         }
 
-        let out_sr = current_sr.load(Ordering::Relaxed).max(48_000);
+        let out_sr = { let sr = current_sr.load(Ordering::Relaxed); if sr >= 8_000 { sr } else { 48_000 } };
         let mut finished_id: Option<i64> = None;
 
         if let Some(ref mut a) = active {
@@ -402,7 +402,7 @@ fn audio_worker(
                         pending_pos = pushed;
                     }
                 }
-            } else if gapless && next_dec.is_some() {
+            } else if (gapless || crossfade_sec > 0.05) && next_dec.is_some() {
                 // Seamless gapless handoff while ring buffer continues draining uninterrupted
                 let next_active = next_dec.take().unwrap();
                 let next_id = next_active.src.track_id;

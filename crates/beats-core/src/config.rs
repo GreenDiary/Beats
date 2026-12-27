@@ -18,9 +18,19 @@ pub const APP_VERSION: &str = "2.0.5";
 pub const APP_REPO: &str = "https://github.com/GreenDiary/Beats";
 pub const APP_ID: &str = "GreenDiary.Beats";
 
+/// Supported audio file extensions.
+/// Desktop builds with `desktop-subprocesses` also decode rare formats (WMA, APE, WavPack, DSF) via FFmpeg.
+/// Native-only builds (Android) scan strictly the 8 codec families decoded 100% natively in Rust.
+#[cfg(feature = "desktop-subprocesses")]
 pub const AUDIO_EXTS: &[&str] = &[
     "mp3", "flac", "wav", "ogg", "oga", "opus", "m4a", "mp4", "aac",
     "wma", "aif", "aiff", "ape", "wv", "alac", "dsf", "mka", "webm",
+];
+
+#[cfg(not(feature = "desktop-subprocesses"))]
+pub const AUDIO_EXTS: &[&str] = &[
+    "mp3", "flac", "wav", "ogg", "oga", "opus", "m4a", "mp4", "aac",
+    "aif", "aiff", "alac", "mka", "webm",
 ];
 
 pub fn is_audio_ext(ext: &str) -> bool {

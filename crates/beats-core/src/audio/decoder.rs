@@ -13,7 +13,7 @@ use std::thread;
 #[cfg(feature = "desktop-subprocesses")]
 use std::time::Duration;
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL, CODEC_TYPE_OPUS};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
@@ -44,9 +44,20 @@ pub trait AudioDecoder: Send {
     }
 }
 
+enum InnerDecoder {
+    Symphonia(Box<dyn Decoder>),
+    Opus {
+        dec: opus_pure::OpusDecoder,
+        channels: usize,
+        gain_lin: f32,
+        skip_remaining: usize,
+        pcm: Vec<f32>,
+    },
+}
+
 pub struct SymphoniaDecoder {
     reader: Box<dyn FormatReader>,
-    decoder: Box<dyn Decoder>,
+    decoder: InnerDecoder,
     track_id: u32,
     info: StreamFormat,
     pending: Vec<[f32; 2]>,
@@ -77,12 +88,44 @@ impl SymphoniaDecoder {
 
         let track_id = track.id;
         let cp = track.codec_params.clone();
-        let decoder = symphonia::default::get_codecs()
-            .make(&cp, &DecoderOptions::default())
-            .map_err(|e| format!("codec init failed: {e}"))?;
-
-        let sr = cp.sample_rate.unwrap_or(44100);
-        let ch = cp.channels.map(|c| c.count() as u16).unwrap_or(2);
+        let is_opus = cp.codec == CODEC_TYPE_OPUS;
+        let (decoder, sr, ch) = if is_opus {
+            let mut opus_ch = cp.channels.map(|c| c.count()).unwrap_or(2).clamp(1, 2);
+            let mut pre_skip = cp.delay.unwrap_or(0) as usize;
+            let mut gain_lin = 1.0_f32;
+            if let Some(extra) = cp.extra_data.as_deref() {
+                if extra.len() >= 19 && &extra[0..8] == b"OpusHead" {
+                    opus_ch = (extra[9] as usize).clamp(1, 2);
+                    pre_skip = u16::from_le_bytes([extra[10], extra[11]]) as usize;
+                    let gain_q78 = i16::from_le_bytes([extra[16], extra[17]]) as f32;
+                    if gain_q78 != 0.0 {
+                        gain_lin = 10.0_f32.powf(gain_q78 / (20.0 * 256.0));
+                    }
+                }
+            }
+            let dec = opus_pure::OpusDecoder::new(48_000, opus_ch)
+                .map_err(|e| format!("opus init failed: {e:?}"))?;
+            (
+                InnerDecoder::Opus {
+                    dec,
+                    channels: opus_ch,
+                    gain_lin,
+                    skip_remaining: pre_skip,
+                    pcm: vec![0.0_f32; opus_pure::MAX_PACKET_SAMPLES * opus_ch],
+                },
+                48_000_u32,
+                opus_ch as u16,
+            )
+        } else {
+            let dec = symphonia::default::get_codecs()
+                .make(&cp, &DecoderOptions::default())
+                .map_err(|e| format!("codec init failed: {e}"))?;
+            (
+                InnerDecoder::Symphonia(dec),
+                cp.sample_rate.unwrap_or(44100),
+                cp.channels.map(|c| c.count() as u16).unwrap_or(2),
+            )
+        };
         let bd = cp.bits_per_sample.unwrap_or(16);
         let duration = match (cp.n_frames, cp.time_base) {
             (Some(n), Some(tb)) => {
@@ -149,7 +192,45 @@ impl SymphoniaDecoder {
             if packet.track_id() != self.track_id {
                 continue;
             }
-            match self.decoder.decode(&packet) {
+            match &mut self.decoder {
+                InnerDecoder::Opus {
+                    dec,
+                    channels,
+                    gain_lin,
+                    skip_remaining,
+                    pcm,
+                } => {
+                    let buf = packet.buf();
+                    if buf.is_empty() || buf.starts_with(b"OpusHead") || buf.starts_with(b"OpusTags") {
+                        continue;
+                    }
+                    let ch = *channels;
+                    let gain = *gain_lin;
+                    match dec.decode(buf, opus_pure::MAX_PACKET_SAMPLES, pcm) {
+                        Ok(samples_per_ch) => {
+                            let skip = (*skip_remaining).min(samples_per_ch);
+                            *skip_remaining -= skip;
+                            self.pending.clear();
+                            self.pending_pos = 0;
+                            for i in skip..samples_per_ch {
+                                let base = i * ch;
+                                let (l, r) = if ch == 1 {
+                                    let s = pcm[base] * gain;
+                                    (s, s)
+                                } else {
+                                    (pcm[base] * gain, pcm[base + 1] * gain)
+                                };
+                                self.pending.push([l, r]);
+                            }
+                            if !self.pending.is_empty() {
+                                return true;
+                            }
+                            continue;
+                        }
+                        Err(_) => continue,
+                    }
+                }
+                InnerDecoder::Symphonia(sym_dec) => match sym_dec.decode(&packet) {
                 Ok(decoded) => {
                     let spec = *decoded.spec();
                     let ch = spec.channels.count().max(1);
@@ -228,6 +309,7 @@ impl SymphoniaDecoder {
                     self.eof = true;
                     return false;
                 }
+                }
             }
         }
     }
@@ -265,7 +347,13 @@ impl AudioDecoder for SymphoniaDecoder {
                 },
             )
             .map_err(|e| format!("seek failed: {e}"))?;
-        self.decoder.reset();
+        match &mut self.decoder {
+            InnerDecoder::Symphonia(sym_dec) => sym_dec.reset(),
+            InnerDecoder::Opus { dec, skip_remaining, .. } => {
+                dec.reset_state();
+                *skip_remaining = 0;
+            }
+        }
         self.pending.clear();
         self.pending_pos = 0;
         self.eof = false;
@@ -278,7 +366,6 @@ impl AudioDecoder for SymphoniaDecoder {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg(feature = "desktop-subprocesses")]
 mod desktop_subprocesses {
     use super::*;
@@ -1021,17 +1108,22 @@ pub fn open_decoder(
     start_sec: f64,
     known_duration: f64,
 ) -> Result<Box<dyn AudioDecoder>, String> {
+    let mut symphonia_err: Option<String> = None;
     if !path_or_url.starts_with("http://") && !path_or_url.starts_with("https://") {
         let p = Path::new(path_or_url);
-        if let Ok(mut dec) = SymphoniaDecoder::open(p) {
-            if start_sec > 0.05 {
-                let _ = dec.seek(start_sec);
+        match SymphoniaDecoder::open(p) {
+            Ok(mut dec) => {
+                if start_sec > 0.05 {
+                    let _ = dec.seek(start_sec);
+                }
+                return Ok(Box::new(dec));
             }
-            return Ok(Box::new(dec));
+            Err(e) => symphonia_err = Some(e),
         }
     }
     #[cfg(feature = "desktop-subprocesses")]
     {
+        let _ = symphonia_err;
         let ffmpeg = find_binary("ffmpeg")
             .ok_or_else(|| "FFmpeg not found (needed for streams or exotic codecs)".to_string())?;
         let dec = FfmpegPipeDecoder::open(
@@ -1046,7 +1138,10 @@ pub fn open_decoder(
     #[cfg(not(feature = "desktop-subprocesses"))]
     {
         let _ = (headers, known_duration);
-        Err("Unsupported audio format (Symphonia could not decode this file)".to_string())
+        Err(match symphonia_err {
+            Some(e) => format!("Unsupported audio format ({e})"),
+            None => "Unsupported audio format (Symphonia could not decode this file)".to_string(),
+        })
     }
 }
 

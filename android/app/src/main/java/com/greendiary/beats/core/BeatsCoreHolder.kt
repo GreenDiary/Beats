@@ -108,7 +108,7 @@ object BeatsCoreHolder {
     private val _libraryVersion = MutableStateFlow(0L)
     val libraryVersion: StateFlow<Long> = _libraryVersion.asStateFlow()
 
-    private val _ambientColor = MutableStateFlow(Color(0xFF1ED760))
+    private val _ambientColor = MutableStateFlow(Color(0xFF702256))
     val ambientColor: StateFlow<Color> = _ambientColor.asStateFlow()
 
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 16)
@@ -174,7 +174,7 @@ object BeatsCoreHolder {
                         scope.launch { updateAmbientForTrack(tid) }
                     } else {
                         _lyrics.value = null
-                        _ambientColor.value = Color(0xFF1ED760)
+                        _ambientColor.value = Color(0xFF702256)
                     }
                 }
             }
@@ -316,7 +316,7 @@ object BeatsCoreHolder {
     private suspend fun updateAmbientForTrack(trackId: Long) {
         val bmp = loadCoverBitmap(trackId)
         if (bmp == null) {
-            _ambientColor.value = Color(0xFF1ED760)
+            _ambientColor.value = Color(0xFF702256)
             return
         }
         val palette = runCatching { Palette.from(bmp).generate() }.getOrNull()
@@ -324,7 +324,7 @@ object BeatsCoreHolder {
             ?: palette?.lightVibrantSwatch
             ?: palette?.mutedSwatch
             ?: palette?.dominantSwatch
-        _ambientColor.value = swatch?.rgb?.let { Color(it) } ?: Color(0xFF1ED760)
+        _ambientColor.value = swatch?.rgb?.let { Color(it) } ?: Color(0xFF702256)
     }
 
     fun getCoverBytes(trackId: Long): ByteArray? =

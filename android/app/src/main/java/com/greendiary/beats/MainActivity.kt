@@ -1,40 +1,31 @@
 package com.greendiary.beats
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.os.Environment
 import android.provider.DocumentsContract
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Equalizer
-import androidx.compose.material.icons.rounded.Explore
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -44,29 +35,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.greendiary.beats.core.BeatsCoreHolder
 import com.greendiary.beats.service.BeatsPlaybackService
+import com.greendiary.beats.ui.components.AmbientObsidianSurface
+import com.greendiary.beats.ui.components.BeatsBottomNav
+import com.greendiary.beats.ui.components.BeatsRootTab
 import com.greendiary.beats.ui.components.MiniPlayerBar
 import com.greendiary.beats.ui.components.TrackActionSheet
 import com.greendiary.beats.ui.screens.DetailTarget
-import com.greendiary.beats.ui.screens.DiscoverScreen
-import com.greendiary.beats.ui.screens.EqualizerScreen
+import com.greendiary.beats.ui.screens.EqualizerBottomSheet
+import com.greendiary.beats.ui.screens.HomeScreen
 import com.greendiary.beats.ui.screens.LibraryScreen
+import com.greendiary.beats.ui.screens.LibrarySubTab
 import com.greendiary.beats.ui.screens.NowPlayingOverlay
 import com.greendiary.beats.ui.screens.QueueSheet
+import com.greendiary.beats.ui.screens.SearchScreen
 import com.greendiary.beats.ui.screens.SettingsScreen
 import com.greendiary.beats.ui.theme.BeatsColors
 import com.greendiary.beats.ui.theme.BeatsTheme
 import uniffi.beats_android_ffi.FfiTrack
-
-private enum class RootTab(val label: String) {
-    Library("Library"),
-    Discover("Discover"),
-    Eq("EQ"),
-    Settings("Settings"),
-}
 
 class MainActivity : ComponentActivity() {
     private var pendingExportPlaylistId: Long? = null
@@ -80,7 +72,7 @@ class MainActivity : ComponentActivity() {
     private val folderPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri: Uri? ->
-        if (uri != null) {
+        if (uri != null && BeatsCoreHolder.isReady) {
             runCatching {
                 contentResolver.takePersistableUriPermission(
                     uri,
@@ -98,7 +90,7 @@ class MainActivity : ComponentActivity() {
     private val m3uImportLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        if (uri != null) {
+        if (uri != null && BeatsCoreHolder.isReady) {
             runCatching {
                 val text = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: return@runCatching
                 val name = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Imported Playlist"
@@ -113,7 +105,7 @@ class MainActivity : ComponentActivity() {
     ) { uri: Uri? ->
         val pid = pendingExportPlaylistId
         pendingExportPlaylistId = null
-        if (uri != null && pid != null) {
+        if (uri != null && pid != null && BeatsCoreHolder.isReady) {
             runCatching {
                 val m3u = BeatsCoreHolder.core.exportM3u8(pid)
                 contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(m3u) }
@@ -138,12 +130,12 @@ class MainActivity : ComponentActivity() {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(BeatsColors.Canvas)
+                            .background(BeatsColors.VoidBlack)
                             .verticalScroll(rememberScrollState())
                             .padding(20.dp),
                     ) {
                         Spacer(Modifier.height(36.dp))
-                        Text("Beats Startup Diagnostic", color = BeatsColors.RoseCancel, fontSize = 20.sp)
+                        Text("Beats Startup Diagnostic", color = BeatsColors.MutedRose, fontSize = 20.sp)
                         Spacer(Modifier.height(10.dp))
                         Button(onClick = {
                             val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
@@ -154,14 +146,18 @@ class MainActivity : ComponentActivity() {
                     }
                     return@BeatsTheme
                 }
-                var activeTab by remember { mutableStateOf(RootTab.Library) }
+
+                var activeTab by remember { mutableStateOf(BeatsRootTab.Home) }
+                var librarySubTab by remember { mutableStateOf(LibrarySubTab.Songs) }
                 var detailTarget by remember { mutableStateOf<DetailTarget?>(null) }
                 var showNowPlaying by remember { mutableStateOf(false) }
                 var showQueue by remember { mutableStateOf(false) }
+                var showEqSheet by remember { mutableStateOf(false) }
                 var actionTrack by remember { mutableStateOf<FfiTrack?>(null) }
 
                 val snapshot by BeatsCoreHolder.playback.collectAsState()
                 val posSec by BeatsCoreHolder.positionSec.collectAsState()
+                val ambientColor by BeatsCoreHolder.ambientColor.collectAsState()
                 val libVer by BeatsCoreHolder.libraryVersion.collectAsState()
                 val snackbarHostState = remember { SnackbarHostState() }
 
@@ -171,52 +167,42 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                Box(modifier = Modifier.fillMaxSize().background(BeatsColors.Canvas)) {
-                    Scaffold(
-                        containerColor = BeatsColors.Canvas,
-                        snackbarHost = { SnackbarHost(snackbarHostState) },
-                        bottomBar = {
-                            Column(modifier = Modifier.background(BeatsColors.Canvas)) {
-                                MiniPlayerBar(
-                                    snapshot = snapshot,
-                                    positionSec = posSec,
-                                    onOpenNowPlaying = { showNowPlaying = true },
-                                    onTogglePlay = { BeatsCoreHolder.togglePlayPause() },
-                                    onToggleFavorite = { BeatsCoreHolder.core.toggleFavorite(it) },
-                                )
-                                NavigationBar(containerColor = BeatsColors.Surface) {
-                                    val items = listOf(
-                                        Triple(RootTab.Library, Icons.Rounded.LibraryMusic, "Library"),
-                                        Triple(RootTab.Discover, Icons.Rounded.Explore, "Discover"),
-                                        Triple(RootTab.Eq, Icons.Rounded.Equalizer, "EQ"),
-                                        Triple(RootTab.Settings, Icons.Rounded.Settings, "Settings"),
-                                    )
-                                    items.forEach { (tab, icon, label) ->
-                                        NavigationBarItem(
-                                            selected = activeTab == tab,
-                                            onClick = {
-                                                activeTab = tab
-                                                if (tab != RootTab.Library) detailTarget = null
-                                            },
-                                            icon = { Icon(icon, contentDescription = label) },
-                                            label = { Text(label) },
-                                            colors = NavigationBarItemDefaults.colors(
-                                                selectedIconColor = BeatsColors.Green,
-                                                selectedTextColor = BeatsColors.Green,
-                                                indicatorColor = BeatsColors.Green.copy(alpha = 0.14f),
-                                                unselectedIconColor = BeatsColors.TextSecondary,
-                                                unselectedTextColor = BeatsColors.TextSecondary,
-                                            ),
-                                        )
-                                    }
-                                }
-                            }
-                        },
-                    ) { innerPadding ->
-                        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                BackHandler(enabled = showNowPlaying || detailTarget != null) {
+                    if (showNowPlaying) {
+                        showNowPlaying = false
+                    } else if (detailTarget != null) {
+                        detailTarget = null
+                    }
+                }
+
+                Box(modifier = Modifier.fillMaxSize().background(BeatsColors.VoidBlack)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding(),
+                    ) {
+                        // Floating Obsidian #121212 Surface with Dynamic Cover-Art Ambient Glow
+                        AmbientObsidianSurface(
+                            ambientColor = ambientColor,
+                            modifier = Modifier.weight(1f),
+                        ) {
                             when (activeTab) {
-                                RootTab.Library -> LibraryScreen(
+                                BeatsRootTab.Home -> HomeScreen(
+                                    onOpenDetail = {
+                                        detailTarget = it
+                                        activeTab = BeatsRootTab.Library
+                                    },
+                                    onSeeAllSongs = {
+                                        librarySubTab = LibrarySubTab.Songs
+                                        detailTarget = null
+                                        activeTab = BeatsRootTab.Library
+                                    },
+                                    onTrackMore = { actionTrack = it },
+                                )
+
+                                BeatsRootTab.Library -> LibraryScreen(
                                     detailTarget = detailTarget,
+                                    initialSubTab = librarySubTab,
                                     onOpenDetail = { detailTarget = it },
                                     onCloseDetail = { detailTarget = null },
                                     onPickFolder = { folderPickerLauncher.launch(null) },
@@ -227,46 +213,109 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onTrackMore = { actionTrack = it },
                                 )
-                                RootTab.Discover -> DiscoverScreen(
+
+                                BeatsRootTab.Search -> SearchScreen(
                                     onOpenDetail = {
                                         detailTarget = it
-                                        activeTab = RootTab.Library
+                                        activeTab = BeatsRootTab.Library
                                     },
                                     onTrackMore = { actionTrack = it },
                                 )
-                                RootTab.Eq -> EqualizerScreen()
-                                RootTab.Settings -> SettingsScreen(
-                                    onPickFolder = { folderPickerLauncher.launch(null) }
+
+                                BeatsRootTab.Settings -> SettingsScreen(
+                                    onPickFolder = { folderPickerLauncher.launch(null) },
+                                    onOpenEqSheet = { showEqSheet = true },
                                 )
                             }
                         }
+
+                        // Persistent Floating Mini-Player
+                        MiniPlayerBar(
+                            snapshot = snapshot,
+                            positionSec = posSec,
+                            ambientColor = ambientColor,
+                            onOpenNowPlaying = { showNowPlaying = true },
+                            onTogglePlay = { BeatsCoreHolder.togglePlayPause() },
+                            onToggleFavorite = { BeatsCoreHolder.core.toggleFavorite(it) },
+                        )
+
+                        // 4-Destination Bottom Navigation with Signal Green top indicator
+                        BeatsBottomNav(
+                            activeTab = activeTab,
+                            onSelectTab = { tab ->
+                                activeTab = tab
+                                if (tab != BeatsRootTab.Library) detailTarget = null
+                            },
+                        )
                     }
 
+                    // Full-Bleed Now Playing Overlay
                     if (showNowPlaying && snapshot.currentTrack != null) {
                         NowPlayingOverlay(
                             onClose = { showNowPlaying = false },
                             onOpenQueue = { showQueue = true },
-                            onOpenEq = { activeTab = RootTab.Eq },
+                            onOpenEq = { showEqSheet = true },
+                            onTrackMore = { actionTrack = it },
                         )
                     }
 
+                    // Live Queue Bottom Sheet
                     if (showQueue) {
                         QueueSheet(onDismiss = { showQueue = false })
                     }
 
-                    actionTrack?.let { tr ->
+                    // 10-Band EQ Bottom Sheet
+                    if (showEqSheet) {
+                        EqualizerBottomSheet(onDismiss = { showEqSheet = false })
+                    }
+
+                    // Track ⋮ Action Sheet
+                    actionTrack?.let { t ->
                         val playlists = remember(libVer) { BeatsCoreHolder.core.listPlaylists() }
+                        val currentPlaylistId = (detailTarget as? DetailTarget.Playlist)?.playlistId
                         TrackActionSheet(
-                            track = tr,
+                            track = t,
                             playlists = playlists,
+                            currentPlaylistId = currentPlaylistId,
                             onDismiss = { actionTrack = null },
-                            onPlayNext = { BeatsCoreHolder.core.playNext(tr.id) },
-                            onAddToQueue = { BeatsCoreHolder.core.enqueueTrack(tr.id) },
-                            onToggleFavorite = { BeatsCoreHolder.core.toggleFavorite(tr.id) },
+                            onPlayNext = { BeatsCoreHolder.core.playNext(t.id) },
+                            onEnqueue = { BeatsCoreHolder.core.enqueueTrack(t.id) },
+                            onToggleFavorite = { BeatsCoreHolder.core.toggleFavorite(t.id) },
                             onAddToPlaylist = { pid ->
-                                runCatching { BeatsCoreHolder.core.addTrackToPlaylist(pid, tr.id) }
+                                runCatching { BeatsCoreHolder.core.addTrackToPlaylist(pid, t.id) }
                                 BeatsCoreHolder.refreshLibrary()
                             },
+                            onGoToAlbum = {
+                                showNowPlaying = false
+                                detailTarget = DetailTarget.Album(t.album, t.albumArtist.ifBlank { t.artist })
+                                activeTab = BeatsRootTab.Library
+                            },
+                            onGoToArtist = {
+                                showNowPlaying = false
+                                detailTarget = DetailTarget.Artist(t.artist)
+                                activeTab = BeatsRootTab.Library
+                            },
+                            onRemoveFromPlaylist = currentPlaylistId?.let { pid ->
+                                {
+                                    runCatching { BeatsCoreHolder.core.removeTrackFromPlaylist(pid, t.id) }
+                                    BeatsCoreHolder.refreshLibrary()
+                                }
+                            },
+                        )
+                    }
+
+                    // Pill-styled Toast Snackbar matching `.studio-toast`
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 132.dp, start = 20.dp, end = 20.dp),
+                    ) { data ->
+                        Snackbar(
+                            snackbarData = data,
+                            containerColor = BeatsColors.Chalk,
+                            contentColor = BeatsColors.VoidBlack,
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp),
                         )
                     }
                 }
@@ -276,7 +325,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (BeatsCoreHolder.isReady) runCatching { BeatsCoreHolder.core.saveSession() }
+        if (BeatsCoreHolder.isReady) {
+            runCatching { BeatsCoreHolder.core.saveSession() }
+        }
     }
 
     private fun requestRuntimePermissions() {
@@ -291,15 +342,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun resolveTreeUriToPath(treeUri: Uri): String? {
-        val docId = DocumentsContract.getTreeDocumentId(treeUri) ?: return null
-        val parts = docId.split(":")
-        val storageId = parts.firstOrNull() ?: return null
-        val relPath = parts.getOrNull(1) ?: ""
-        return if (storageId.equals("primary", ignoreCase = true)) {
-            val base = Environment.getExternalStorageDirectory().absolutePath
-            if (relPath.isEmpty()) base else "$base/$relPath"
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return null
+        val split = docId.split(":", limit = 2)
+        if (split.size != 2) return null
+        val type = split[0]
+        val rel = split[1]
+        return if (type.equals("primary", ignoreCase = true)) {
+            val root = Environment.getExternalStorageDirectory().absolutePath
+            if (rel.isEmpty()) root else "$root/$rel"
         } else {
-            if (relPath.isEmpty()) "/storage/$storageId" else "/storage/$storageId/$relPath"
+            "/storage/$type/$rel"
         }
     }
 }

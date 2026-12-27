@@ -1,7 +1,9 @@
 //! Android Oboe (AAudio / OpenSL ES) real-time output stream pulling lock-free from `SpscAudioRing`.
 //! Includes a no-op host stub so `uniffi-bindgen` builds cleanly on Linux/Windows hosts.
 use beats_core::audio::ring::SpscAudioRing;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
+#[cfg(target_os = "android")]
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 pub struct OutputSharedState {
