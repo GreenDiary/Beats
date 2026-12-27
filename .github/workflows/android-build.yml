@@ -67,6 +67,19 @@ jobs:
           ls -la android/app/src/main/java/uniffi/beats_android_ffi/
           test -f android/app/src/main/java/uniffi/beats_android_ffi/beats_android_ffi.kt
 
+      - name: Strip packaged native libraries (keep dynamic FFI symbols)
+        run: |
+          STRIP="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+          echo "Before strip:"
+          ls -lh android/app/src/main/jniLibs/arm64-v8a/
+          "$STRIP" --strip-unneeded android/app/src/main/jniLibs/arm64-v8a/libbeats_android_ffi.so
+          if [ -f android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so ]; then
+            "$STRIP" --strip-unneeded android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
+          fi
+          echo "After strip:"
+          ls -lh android/app/src/main/jniLibs/arm64-v8a/
+          readelf -l android/app/src/main/jniLibs/arm64-v8a/libbeats_android_ffi.so | grep -E "LOAD|Align" || true
+
       - name: Set up JDK 17 for Android Gradle Plugin
         uses: actions/setup-java@v5
         with:
@@ -78,14 +91,16 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Build Beats Android Debug APK
+      - name: Build Beats Android Release APK (R8 minified)
         if: hashFiles('android/settings.gradle.kts') != ''
         working-directory: android
-        run: gradle assembleDebug --stacktrace
+        run: |
+          gradle assembleRelease --stacktrace
+          ls -lh app/build/outputs/apk/release/*.apk
 
-      - name: Upload Beats Android Debug APK
-        if: hashFiles('android/app/build/outputs/apk/debug/*.apk') != ''
+      - name: Upload Beats Android Release APK
+        if: hashFiles('android/app/build/outputs/apk/release/*.apk') != ''
         uses: actions/upload-artifact@v4
         with:
-          name: beats-android-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          name: beats-android-release-apk
+          path: android/app/build/outputs/apk/release/*.apk
