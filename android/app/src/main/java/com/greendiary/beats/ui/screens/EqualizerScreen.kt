@@ -126,7 +126,7 @@ fun EqualizerContent(modifier: Modifier = Modifier) {
                     modifier = Modifier.align(Alignment.BottomStart),
                 )
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val bands = state.bandsDb
+                    val bands = state.gainsDb
                     if (bands.size < 2) return@Canvas
                     val padX = 10.dp.toPx()
                     val padY = 10.dp.toPx()
@@ -208,7 +208,7 @@ fun EqualizerContent(modifier: Modifier = Modifier) {
 
         // Horizontally scrollable 46dp vertical band columns (ALL 10 bands!)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            itemsIndexed(state.bandsDb) { idx, db ->
+            itemsIndexed(state.gainsDb) { idx, db ->
                 EqBandColumn(
                     freqLabel = EqFreqLabels.getOrElse(idx) { "${idx + 1}" },
                     gainDb = db,

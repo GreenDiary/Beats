@@ -44,7 +44,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.greendiary.beats.core.BeatsCoreHolder
-import com.greendiary.beats.core.UpdateCheckResult
+import com.greendiary.beats.core.ReleaseUpdateInfo
 import com.greendiary.beats.core.UpdateChecker
 import com.greendiary.beats.ui.components.BeatsPill
 import com.greendiary.beats.ui.components.BeatsSlimSlider
@@ -73,7 +73,7 @@ fun SettingsScreen(
     val lyricAlignCenter = s.lyricsAlignCenter
     val lyricOffsetSec = s.lyricsOffsetSec
     var checkingUpdate by remember { mutableStateOf(false) }
-    var updateInfo by remember { mutableStateOf<UpdateCheckResult?>(null) }
+    var updateInfo by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -394,7 +394,7 @@ fun SettingsScreen(
                                 if (!checkingUpdate) {
                                     checkingUpdate = true
                                     scope.launch {
-                                        updateInfo = UpdateChecker.checkLatestRelease("2.0.5")
+                                        updateInfo = UpdateChecker.checkLatest("2.0.5").getOrNull()
                                         checkingUpdate = false
                                     }
                                 }
@@ -407,7 +407,7 @@ fun SettingsScreen(
                                 color = if (info.hasUpdate) BeatsColors.SignalGreen else BeatsColors.Ash,
                                 fontSize = 12.sp,
                             )
-                            val url = info.apkDownloadUrl ?: info.releasePageUrl
+                            val url = info.apkDownloadUrl ?: info.releaseUrl
                             if (info.hasUpdate && url != null) {
                                 Spacer(Modifier.height(6.dp))
                                 BeatsPill(

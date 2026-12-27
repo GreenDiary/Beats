@@ -393,7 +393,7 @@ fun LibraryScreen(
                             Text(
                                 text = buildString {
                                     append(alb.albumArtist.ifBlank { "Unknown Artist" })
-                                    if (alb.year != null && alb.year > 0u) append(" · ${alb.year}")
+                                    if (alb.year > 0) append(" · ${alb.year}")
                                 },
                                 color = BeatsColors.Ash,
                                 fontSize = 11.sp,
