@@ -12,6 +12,7 @@ pub struct OutputSharedState {
     pub volume_bits: Arc<AtomicU32>,
     pub ducked: Arc<AtomicBool>,
     pub played_frames: Arc<AtomicU64>,
+    pub callback_ticks: Arc<AtomicU64>,
 }
 
 #[cfg(target_os = "android")]
@@ -38,6 +39,13 @@ mod android_impl {
             _stream: &mut dyn AudioOutputStreamSafe,
             frames: &mut [(f32, f32)],
         ) -> DataCallbackResult {
+            // Heartbeat so the audio worker can detect silent AAudio/HAL stream stalls.
+            self.shared.callback_ticks.fetch_add(1, Ordering::Relaxed);
+
+            // Always sync pending ring flushes even while paused so `head` never lags behind
+            // `drop_until` and the producer ring buffer can never stall on seeks/reloads.
+            self.shared.ring.sync_flush_head(&mut self.local_gen);
+
             let is_paused = self.shared.paused.load(Ordering::Relaxed);
             let base_vol = f32::from_bits(self.shared.volume_bits.load(Ordering::Relaxed));
             let duck = if self.shared.ducked.load(Ordering::Relaxed) {
@@ -88,9 +96,11 @@ mod android_impl {
                 fade_gain: 0.0,
                 fade_step: 1.0 / fade_samples,
             };
+            // Use PerformanceMode::None (standard music playback path) rather than PowerSaving,
+            // which can silently stall on deep-buffer OEM HALs after silence/end-of-queue.
             let mut stream = AudioStreamBuilder::default()
                 .set_output()
-                .set_performance_mode(PerformanceMode::PowerSaving)
+                .set_performance_mode(PerformanceMode::None)
                 .set_sharing_mode(SharingMode::Shared)
                 .set_usage(Usage::Media)
                 .set_content_type(ContentType::Music)

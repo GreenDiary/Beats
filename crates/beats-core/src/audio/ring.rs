@@ -89,6 +89,21 @@ impl SpscAudioRing {
         n
     }
 
+    /// Apply any pending producer flush directly to `head` with zero allocations (safe while paused).
+    #[inline]
+    pub fn sync_flush_head(&self, local_gen: &mut u64) {
+        let cur_gen = self.flush_gen.load(Ordering::Acquire);
+        if cur_gen != *local_gen {
+            let head = self.head.load(Ordering::Relaxed);
+            let target = self.drop_until.load(Ordering::Acquire);
+            let tail = self.tail.load(Ordering::Acquire);
+            if target.wrapping_sub(head) <= RING_CAP && tail.wrapping_sub(target) <= RING_CAP {
+                self.head.store(target, Ordering::Release);
+            }
+            *local_gen = cur_gen;
+        }
+    }
+
     /// Apply any pending producer flush immediately (safe to call even when paused).
     #[inline]
     pub fn sync_flush(&self, local_buf: &mut Vec<[f32; 2]>, local_pos: &mut usize, local_gen: &mut u64) {

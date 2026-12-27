@@ -208,10 +208,22 @@ impl BeatsCoreHandle {
                     if let Some(prev) = st.current.as_ref() {
                         st.lib.record_play(prev.id);
                     }
-                    if let Some(pos) = st.queue.iter().position(|&id| id == next_id) {
+                    let expected_pos = st.index.and_then(|i| {
+                        if i + 1 < st.queue.len() && st.queue[i + 1] == next_id {
+                            Some(i + 1)
+                        } else if st.settings.repeat == "all"
+                            && !st.queue.is_empty()
+                            && st.queue[0] == next_id
+                        {
+                            Some(0)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(pos) = expected_pos.or_else(|| st.queue.iter().position(|&id| id == next_id)) {
                         st.index = Some(pos);
                         st.current = st.lib.get_track(next_id);
-                                    st.lib.touch_last_played(next_id);
+                        st.lib.touch_last_played(next_id);
                         self.preload_next_locked(&st);
                     }
                 }

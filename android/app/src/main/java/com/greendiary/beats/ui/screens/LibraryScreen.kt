@@ -28,17 +28,24 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Cancel
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -799,7 +806,7 @@ private fun DetailScreen(
         if (tracks.isEmpty()) {
             item {
                 Text(
-                    text = "No tracks in this collection yet. Use ⋮ on any song to add tracks here.",
+                    text = "No tracks in this collection yet. Long-press any song to add tracks here.",
                     color = BeatsColors.Ash,
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center,
@@ -833,14 +840,24 @@ private fun InlineEditRow(
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    val canConfirm = value.isNotBlank()
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) {
+        runCatching {
+            focusRequester.requestFocus()
+            keyboard?.show()
+        }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0x7A000000))
-            .border(1.dp, BeatsColors.HairlineStrong, RoundedCornerShape(10.dp))
-            .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF1A1A1D))
+            .border(1.dp, Color(0x2AFFFFFF), RoundedCornerShape(14.dp))
+            .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(modifier = Modifier.weight(1f)) {
             if (value.isEmpty()) {
@@ -852,14 +869,42 @@ private fun InlineEditRow(
                 singleLine = true,
                 textStyle = TextStyle(color = BeatsColors.Chalk, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
                 cursorBrush = SolidColor(BeatsColors.SignalGreen),
-                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { if (canConfirm) onConfirm() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester),
             )
         }
-        IconButton(onClick = onConfirm, modifier = Modifier.size(30.dp)) {
-            Icon(Icons.Rounded.CheckCircle, contentDescription = "Save", tint = BeatsColors.MutedSage, modifier = Modifier.size(20.dp))
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(Color(0x16FFFFFF))
+                .clickable(onClick = onCancel),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Cancel",
+                tint = BeatsColors.Ash,
+                modifier = Modifier.size(16.dp),
+            )
         }
-        IconButton(onClick = onCancel, modifier = Modifier.size(30.dp)) {
-            Icon(Icons.Rounded.Cancel, contentDescription = "Cancel", tint = BeatsColors.MutedRose, modifier = Modifier.size(20.dp))
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(if (canConfirm) BeatsColors.Chalk else Color(0x18FFFFFF))
+                .clickable(enabled = canConfirm, onClick = onConfirm),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = "Save",
+                tint = if (canConfirm) BeatsColors.VoidBlack else BeatsColors.AshDim,
+                modifier = Modifier.size(17.dp),
+            )
         }
     }
 }

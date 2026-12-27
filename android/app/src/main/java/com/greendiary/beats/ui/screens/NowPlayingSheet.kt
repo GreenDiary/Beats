@@ -5,17 +5,18 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,9 +38,6 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -60,14 +58,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -111,6 +117,157 @@ private fun LegacySleepZzIcon(
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.offset(x = 5.dp, y = (-4).dp),
+        )
+    }
+}
+
+/**
+ * Legacy Windows Beats vector Shuffle icon (exact 24x24 geometry ported from src/ui/style.rs).
+ */
+@Composable
+private fun LegacyShuffleIcon(
+    active: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.size(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Canvas(modifier = Modifier.size(22.dp)) {
+            val sc = size.minDimension / 24f
+            val stroke = Stroke(
+                width = (2.0f * sc).coerceAtLeast(1.8.dp.toPx()),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            )
+            // Continuous bottom-left to top-right crossing path
+            val pathMain = Path().apply {
+                moveTo(2f * sc, 18f * sc)
+                lineTo(4f * sc, 18f * sc)
+                lineTo(5.8f * sc, 17.5f * sc)
+                lineTo(7.27f * sc, 16.3f * sc)
+                lineTo(12.73f * sc, 7.7f * sc)
+                lineTo(14.2f * sc, 6.5f * sc)
+                lineTo(16f * sc, 6f * sc)
+                lineTo(22f * sc, 6f * sc)
+            }
+            drawPath(pathMain, color = tint, style = stroke)
+
+            // Broken top-left to bottom-right path (clean gap at crossing)
+            val pathTopLeft = Path().apply {
+                moveTo(2f * sc, 6f * sc)
+                lineTo(4f * sc, 6f * sc)
+                lineTo(5.9f * sc, 6.6f * sc)
+                lineTo(7.57f * sc, 8.2f * sc)
+            }
+            drawPath(pathTopLeft, color = tint, style = stroke)
+
+            val pathBottomRight = Path().apply {
+                moveTo(12.3f * sc, 15.75f * sc)
+                lineTo(12.66f * sc, 16.2f * sc)
+                lineTo(14.3f * sc, 17.5f * sc)
+                lineTo(16f * sc, 18f * sc)
+                lineTo(22f * sc, 18f * sc)
+            }
+            drawPath(pathBottomRight, color = tint, style = stroke)
+
+            // Top-right & bottom-right arrowheads
+            val arrowTop = Path().apply {
+                moveTo(18f * sc, 2f * sc)
+                lineTo(22f * sc, 6f * sc)
+                lineTo(18f * sc, 10f * sc)
+            }
+            drawPath(arrowTop, color = tint, style = stroke)
+
+            val arrowBottom = Path().apply {
+                moveTo(18f * sc, 14f * sc)
+                lineTo(22f * sc, 18f * sc)
+                lineTo(18f * sc, 22f * sc)
+            }
+            drawPath(arrowBottom, color = tint, style = stroke)
+        }
+        Spacer(Modifier.height(3.dp))
+        Box(
+            modifier = Modifier
+                .size(4.dp)
+                .clip(CircleShape)
+                .background(if (active) BeatsColors.SignalGreen else Color.Transparent),
+        )
+    }
+}
+
+/**
+ * Legacy Windows Beats vector Repeat / Repeat-1 icon (exact geometry ported from src/ui/style.rs).
+ */
+@Composable
+private fun LegacyRepeatIcon(
+    mode: FfiRepeatMode,
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    val active = mode != FfiRepeatMode.OFF
+    Column(
+        modifier = modifier.size(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(
+            modifier = Modifier.size(22.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val rectW = size.width * 0.84f
+                val rectH = size.height * 0.56f
+                val left = (size.width - rectW) / 2f
+                val top = (size.height - rectH) / 2f
+                val right = left + rectW
+                val bottom = top + rectH
+                val strokePx = 1.85.dp.toPx()
+                val cr = 4.dp.toPx()
+
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(left, top),
+                    size = Size(rectW, rectH),
+                    cornerRadius = CornerRadius(cr, cr),
+                    style = Stroke(width = strokePx),
+                )
+                val a = 3.6.dp.toPx()
+                // Top-right & bottom-left directional ticks matching src/ui/style.rs
+                drawLine(
+                    color = tint,
+                    start = Offset(right - a, top - a),
+                    end = Offset(right, top),
+                    strokeWidth = strokePx,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(left + a, bottom + a),
+                    end = Offset(left, bottom),
+                    strokeWidth = strokePx,
+                    cap = StrokeCap.Round,
+                )
+            }
+            if (mode == FfiRepeatMode.ONE) {
+                Text(
+                    text = "1",
+                    color = tint,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    lineHeight = 10.sp,
+                )
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Box(
+            modifier = Modifier
+                .size(4.dp)
+                .clip(CircleShape)
+                .background(if (active) BeatsColors.SignalGreen else Color.Transparent),
         )
     }
 }
@@ -179,7 +336,7 @@ fun NowPlayingSheet(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 22.dp, vertical = 8.dp),
+                .padding(horizontal = 18.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // Top bar: Chevron down | Playing from / Album | Balanced spacer
@@ -220,101 +377,62 @@ fun NowPlayingSheet(
                 Spacer(Modifier.size(38.dp))
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
 
-            // Action bar below top header & above artwork:
-            // [Sleep Timer (Zz)] | [Artwork / Lyrics Segmented Pill] | [Queue]
+            // Centered Artwork / Lyrics segmented pill (Sleep Timer & Queue relocated to bottom bar)
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0x52000000))
+                    .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(999.dp))
+                    .padding(3.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .clickable { showSleepDialog = true },
-                    contentAlignment = Alignment.Center,
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (!showLyrics) Color(0x2EFFFFFF) else Color.Transparent)
+                        .clickable { showLyrics = false }
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                 ) {
-                    LegacySleepZzIcon(
-                        tint = if (sleepActive) BeatsColors.SignalGreen else Color(0xCCFFFFFF),
+                    Text(
+                        text = "Artwork",
+                        color = if (!showLyrics) BeatsColors.Chalk else BeatsColors.Ash,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
-                    if (sleepActive) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 5.dp, end = 5.dp)
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(BeatsColors.SignalGreen),
-                        )
-                    }
                 }
-
-                // Segmented Artwork / Lyrics pill
-                Row(
+                Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
-                        .background(Color(0x52000000))
-                        .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(999.dp))
-                        .padding(3.dp),
+                        .background(if (showLyrics) Color(0x2EFFFFFF) else Color.Transparent)
+                        .clickable { showLyrics = true }
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (!showLyrics) Color(0x2EFFFFFF) else Color.Transparent)
-                            .clickable { showLyrics = false }
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = "Artwork",
-                            color = if (!showLyrics) BeatsColors.Chalk else BeatsColors.Ash,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (showLyrics) Color(0x2EFFFFFF) else Color.Transparent)
-                            .clickable { showLyrics = true }
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = "Lyrics",
-                            color = if (showLyrics) BeatsColors.Chalk else BeatsColors.Ash,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-
-                IconButton(onClick = onOpenQueue, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                        contentDescription = "Queue",
-                        tint = Color(0xCCFFFFFF),
-                        modifier = Modifier.size(23.dp),
+                    Text(
+                        text = "Lyrics",
+                        color = if (showLyrics) BeatsColors.Chalk else BeatsColors.Ash,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
 
-            // Central Stage: Swipeable Artwork (Right = Prev, Left = Next) OR Karaoke Lyrics
-            Box(
+            // Central Stage: Enlarged Square Swipeable Artwork (Right = Prev, Left = Next) OR Karaoke Lyrics
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
                 if (!showLyrics) {
+                    val artSide = minOf(maxWidth, maxHeight)
                     val dragX = artOffsetX.value
                     val dragAlpha = (1f - (abs(dragX) / (maxSwipeDragPx * 2.2f))).coerceIn(0.60f, 1f)
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.90f)
-                            .aspectRatio(1f)
+                            .size(artSide)
                             .pointerInput(track.id) {
                                 detectHorizontalDragGestures(
                                     onDragEnd = {
@@ -364,11 +482,11 @@ fun NowPlayingSheet(
                     ) {
                         TrackArtwork(
                             trackId = track.id,
-                            size = 304.dp,
-                            cornerRadius = 16.dp,
+                            size = artSide,
+                            cornerRadius = 18.dp,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .shadow(24.dp, RoundedCornerShape(16.dp)),
+                                .shadow(26.dp, RoundedCornerShape(18.dp)),
                         )
                     }
                 } else {
@@ -384,11 +502,11 @@ fun NowPlayingSheet(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
 
             // Track title, artist, favorite heart
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -424,9 +542,9 @@ fun NowPlayingSheet(
                 }
             }
 
-            // Quality Spec Pill
+            // Quality Spec Pill + Active Sleep Countdown
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val badgeBg = if (track.isHires) BeatsColors.HiResGoldBg else Color(0x1CFFFFFF)
@@ -486,28 +604,26 @@ fun NowPlayingSheet(
                     BeatsCoreHolder.seekSec(target)
                     dragging = false
                 },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             )
             Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp).padding(bottom = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(formatDuration(displayPos), color = Color(0xA6FFFFFF), fontSize = 12.5.sp)
                 Text(formatDuration(duration), color = Color(0xA6FFFFFF), fontSize = 12.5.sp)
             }
 
-            // Transport Controls: Shuffle | Prev | 64dp White Play/Pause | Next | Repeat
+            // Main Transport Controls: Legacy Shuffle | Prev | 66dp White Play/Pause | Next | Legacy Repeat
             Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 IconButton(onClick = { BeatsCoreHolder.core.setShuffle(!snapshot.shuffle) }) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shuffle,
-                        contentDescription = "Shuffle",
+                    LegacyShuffleIcon(
+                        active = snapshot.shuffle,
                         tint = if (snapshot.shuffle) BeatsColors.SignalGreen else Color(0xB8FFFFFF),
-                        modifier = Modifier.size(24.dp),
                     )
                 }
                 IconButton(onClick = { BeatsCoreHolder.prevTrack() }) {
@@ -551,20 +667,54 @@ fun NowPlayingSheet(
                         BeatsCoreHolder.core.setRepeat(nextRepeat)
                     },
                 ) {
-                    Icon(
-                        imageVector = if (snapshot.repeat == FfiRepeatMode.ONE) {
-                            Icons.Rounded.RepeatOne
-                        } else {
-                            Icons.Rounded.Repeat
-                        },
-                        contentDescription = "Repeat",
+                    LegacyRepeatIcon(
+                        mode = snapshot.repeat,
                         tint = if (snapshot.repeat != FfiRepeatMode.OFF) BeatsColors.SignalGreen else Color(0xB8FFFFFF),
-                        modifier = Modifier.size(24.dp),
                     )
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            // Relocated bottom utility row: [Sleep Timer (Zz)] on left | [Queue] on right
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable { showSleepDialog = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LegacySleepZzIcon(
+                        tint = if (sleepActive) BeatsColors.SignalGreen else Color(0xB8FFFFFF),
+                    )
+                    if (sleepActive) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 5.dp, end = 5.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(BeatsColors.SignalGreen),
+                        )
+                    }
+                }
+
+                IconButton(onClick = onOpenQueue, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                        contentDescription = "Queue",
+                        tint = Color(0xB8FFFFFF),
+                        modifier = Modifier.size(23.dp),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
         }
     }
 
