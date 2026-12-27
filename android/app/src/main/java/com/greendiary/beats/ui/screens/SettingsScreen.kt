@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.greendiary.beats.BuildConfig
 import com.greendiary.beats.R
 import com.greendiary.beats.core.BeatsCoreHolder
+import com.greendiary.beats.core.InstallLaunchResult
 import com.greendiary.beats.core.UpdateChecker
 import com.greendiary.beats.core.UpdateInfo
 import com.greendiary.beats.ui.components.BeatsPill
@@ -75,6 +76,8 @@ fun SettingsScreen(
     val lyricAlignCenter = s.lyricsAlignCenter
     val lyricOffsetSec = s.lyricsOffsetSec
     var checkingUpdate by remember { mutableStateOf(false) }
+    var downloadingUpdate by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableStateOf(0f) }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
 
     LazyColumn(
@@ -455,21 +458,67 @@ fun SettingsScreen(
                         updateInfo?.let { info ->
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                text = if (info.isNewer) "Update available: ${info.latestTag}" else "You're up to date (${info.latestTag})",
+                                text = when {
+                                    !info.hasAndroidRelease -> "No Android release published yet"
+                                    info.isNewer -> "Update available: ${info.latestTag}"
+                                    else -> "You're up to date (${info.latestTag})"
+                                },
                                 color = if (info.isNewer) BeatsColors.SignalGreen else BeatsColors.Ash,
                                 fontSize = 13.5.sp,
+                                textAlign = TextAlign.Center,
                             )
                             if (info.isNewer) {
-                                Spacer(Modifier.height(8.dp))
-                                BeatsPill(
-                                    label = "View Release",
-                                    small = true,
-                                    onClick = {
-                                        runCatching {
-                                            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.htmlUrl)))
-                                        }
-                                    },
-                                )
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    val apkUrl = info.apkDownloadUrl
+                                    if (apkUrl != null) {
+                                        val pct = (downloadProgress * 100f).roundToInt().coerceIn(0, 100)
+                                        BeatsPill(
+                                            label = if (downloadingUpdate) "Downloading $pct%" else "Download & Install",
+                                            selected = true,
+                                            small = true,
+                                            onClick = {
+                                                if (!downloadingUpdate) {
+                                                    downloadingUpdate = true
+                                                    downloadProgress = 0f
+                                                    scope.launch {
+                                                        val dlRes = UpdateChecker.downloadApk(
+                                                            context = ctx,
+                                                            downloadUrl = apkUrl,
+                                                            expectedSize = info.apkSizeBytes,
+                                                            onProgress = { p -> downloadProgress = p },
+                                                        )
+                                                        downloadingUpdate = false
+                                                        dlRes.onSuccess { apkFile ->
+                                                            when (UpdateChecker.installApk(ctx, apkFile)) {
+                                                                InstallLaunchResult.LAUNCHED_INSTALLER ->
+                                                                    onShowToast("Opening Android installer…")
+                                                                InstallLaunchResult.NEEDS_UNKNOWN_SOURCES_PERMISSION ->
+                                                                    onShowToast("Allow Beats to install updates, then tap Download & Install again")
+                                                                InstallLaunchResult.FAILED ->
+                                                                    onShowToast("Could not launch installer; use View Release")
+                                                            }
+                                                        }.onFailure { err ->
+                                                            onShowToast("Download failed: ${err.message ?: "network error"}")
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
+                                    BeatsPill(
+                                        label = "View Release",
+                                        small = true,
+                                        onClick = {
+                                            runCatching {
+                                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.htmlUrl)))
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                     }

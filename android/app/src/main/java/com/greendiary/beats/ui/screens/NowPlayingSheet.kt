@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -282,6 +283,7 @@ fun NowPlayingSheet(
     val liveSleepRem by BeatsCoreHolder.sleepRemainingSec.collectAsState()
     val ambient by BeatsCoreHolder.ambientColor.collectAsState()
     val lyrics by BeatsCoreHolder.lyrics.collectAsState()
+    val lyricsLoading by BeatsCoreHolder.lyricsLoading.collectAsState()
     val audioSettings by BeatsCoreHolder.audioSettings.collectAsState()
 
     val track = snapshot.currentTrack ?: return
@@ -492,12 +494,13 @@ fun NowPlayingSheet(
                 } else {
                     LyricsStage(
                         lyrics = lyrics,
+                        isLoading = lyricsLoading,
                         positionSec = displayPos,
                         offsetSec = (audioSettings?.lyricsOffsetSec ?: 0f).toDouble(),
                         fontSp = (audioSettings?.lyricsFontSp ?: 22f).coerceIn(14f, 34f),
                         alignCenter = audioSettings?.lyricsAlignCenter ?: true,
                         onSeekLine = { sec -> BeatsCoreHolder.seekSec(sec) },
-                        onRetryFetch = { BeatsCoreHolder.core.fetchLyricsAsync(track.id) },
+                        onRetryFetch = { BeatsCoreHolder.fetchLyricsManual(track.id) },
                     )
                 }
             }
@@ -733,6 +736,7 @@ fun NowPlayingSheet(
 @Composable
 private fun LyricsStage(
     lyrics: FfiLyrics?,
+    isLoading: Boolean,
     positionSec: Double,
     offsetSec: Double,
     fontSp: Float,
@@ -745,22 +749,45 @@ private fun LyricsStage(
             modifier = Modifier.fillMaxWidth().padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                text = "No lyrics found for this track",
-                color = BeatsColors.Chalk,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "Tap below to query LRCLIB / Unison or place a matching .lrc file beside the track.",
-                color = BeatsColors.Ash,
-                fontSize = 13.5.sp,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(14.dp))
-            BeatsPill(label = "Fetch Lyrics", selected = true, onClick = onRetryFetch)
+            if (isLoading) {
+                CircularProgressIndicator(
+                    color = BeatsColors.SignalGreen,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(30.dp),
+                )
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = "Fetching lyrics…",
+                    color = BeatsColors.Chalk,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Querying LRCLIB & Unison",
+                    color = BeatsColors.Ash,
+                    fontSize = 13.5.sp,
+                    textAlign = TextAlign.Center,
+                )
+            } else {
+                Text(
+                    text = "No lyrics found for this track",
+                    color = BeatsColors.Chalk,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Tap below to query LRCLIB / Unison or place a matching .lrc file beside the track.",
+                    color = BeatsColors.Ash,
+                    fontSize = 13.5.sp,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(14.dp))
+                BeatsPill(label = "Fetch Lyrics", selected = true, onClick = onRetryFetch)
+            }
         }
         return
     }

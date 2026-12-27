@@ -111,6 +111,9 @@ object BeatsCoreHolder {
     private val _lyrics = MutableStateFlow<FfiLyrics?>(null)
     val lyrics: StateFlow<FfiLyrics?> = _lyrics.asStateFlow()
 
+    private val _lyricsLoading = MutableStateFlow(false)
+    val lyricsLoading: StateFlow<Boolean> = _lyricsLoading.asStateFlow()
+
     private val _scanProgress = MutableStateFlow(ScanProgressState())
     val scanProgress: StateFlow<ScanProgressState> = _scanProgress.asStateFlow()
 
@@ -242,9 +245,11 @@ object BeatsCoreHolder {
                 if (tid != lastLoadedTrackId) {
                     lastLoadedTrackId = tid
                     if (tid != null) {
+                        _lyricsLoading.value = false
                         loadTrackSidecars(track)
                     } else {
                         _lyrics.value = null
+                        _lyricsLoading.value = false
                         _ambientColor.value = Color(0xFF702256)
                     }
                 }
@@ -256,8 +261,11 @@ object BeatsCoreHolder {
             }
 
             override fun onLyricsLoaded(trackId: Long, lyrics: FfiLyrics?) {
-                if (_playback.value.currentTrack?.id == trackId && lyrics != null) {
-                    _lyrics.value = lyrics
+                if (_playback.value.currentTrack?.id == trackId) {
+                    _lyricsLoading.value = false
+                    if (lyrics != null) {
+                        _lyrics.value = lyrics
+                    }
                 }
             }
 
@@ -360,12 +368,28 @@ object BeatsCoreHolder {
             }
             if (_playback.value.currentTrack?.id == tid) {
                 _lyrics.value = localLyrics
-                if (localLyrics == null) {
-                    runCatching { core.fetchLyricsAsync(tid) }
+                if (localLyrics == null && _audioSettings.value?.autoFetchLyrics != false) {
+                    _lyricsLoading.value = true
+                    runCatching { core.fetchLyricsAsync(tid, false) }
+                        .onFailure { _lyricsLoading.value = false }
+                } else {
+                    _lyricsLoading.value = false
                 }
             }
             updateAmbientForTrack(tid)
             _artVersion.value = _artVersion.value + 1L
+        }
+    }
+
+    fun fetchLyricsManual(trackId: Long) {
+        if (!initialized || _lyricsLoading.value) return
+        _lyricsLoading.value = true
+        scope.launch {
+            runCatching { core.fetchLyricsAsync(trackId, true) }
+                .onFailure {
+                    _lyricsLoading.value = false
+                    _toast.tryEmit("Lyrics fetch failed")
+                }
         }
     }
 

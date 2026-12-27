@@ -13,7 +13,7 @@ use crate::types::{
 use beats_core::audio::dsp::{DspParams, EQ_PRESETS};
 use beats_core::config::{set_data_dir, SessionState, Settings};
 use beats_core::library::db::{Library, Track};
-use beats_core::library::lyrics::{load_lyrics_with_status, save_lyrics, Lyrics};
+use beats_core::library::lyrics::{load_lyrics_detailed, load_lyrics_with_status, save_lyrics, Lyrics};
 use beats_core::library::scanner::{ScanEvent, Scanner};
 use beats_core::library::tags::{find_folder_art, get_embedded_art};
 use rand::seq::SliceRandom;
@@ -1295,21 +1295,26 @@ impl BeatsCoreHandle {
         }
     }
 
-    pub fn fetch_lyrics_async(&self, track_id: i64) {
-        let (track_opt, allow_online, save_mode) = match self.state.lock() {
+    pub fn fetch_lyrics_async(&self, track_id: i64, force_online: bool) {
+        let (track_opt, auto_online, save_mode) = match self.state.lock() {
             Ok(st) => (
                 st.lib.get_track(track_id),
                 st.settings.online_lyrics,
                 st.settings.lyrics_batch_mode.clone(),
             ),
-            Err(_) => return,
+            Err(_) => {
+                self.listener.on_lyrics_loaded(track_id, None);
+                return;
+            }
         };
         let Some(track) = track_opt else {
+            self.listener.on_lyrics_loaded(track_id, None);
             return;
         };
+        let allow_online = force_online || auto_online;
         let listener = Arc::clone(&self.listener);
         thread::spawn(move || {
-            let (lyr, fetched_online) = load_lyrics_with_status(&track, allow_online);
+            let (lyr, fetched_online, err_msg) = load_lyrics_detailed(&track, allow_online);
             if fetched_online && !lyr.is_empty() {
                 let raw = if lyr.is_synced() {
                     lyr.synced
@@ -1332,7 +1337,23 @@ impl BeatsCoreHandle {
             } else {
                 Some(FfiLyrics::from(&lyr))
             };
+            let source_label = lyr.source.clone();
+            let found = result.is_some();
             listener.on_lyrics_loaded(track_id, result);
+            if force_online {
+                if found {
+                    listener.on_toast(format!("Lyrics loaded ({source_label})"));
+                } else if let Some(err) = err_msg {
+                    let short = if err.chars().count() > 80 {
+                        format!("{}…", err.chars().take(80).collect::<String>())
+                    } else {
+                        err
+                    };
+                    listener.on_toast(format!("Lyrics fetch failed: {short}"));
+                } else {
+                    listener.on_toast("No lyrics found on LRCLIB or Unison".into());
+                }
+            }
         });
     }
 

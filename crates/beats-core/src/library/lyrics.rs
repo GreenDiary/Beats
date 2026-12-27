@@ -366,7 +366,8 @@ fn http_client() -> Result<&'static reqwest::blocking::Client, String> {
     CLIENT
         .get_or_init(|| {
             reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(4))
+                .connect_timeout(Duration::from_secs(6))
+                .timeout(Duration::from_secs(10))
                 .pool_max_idle_per_host(2)
                 .user_agent(format!("{APP_NAME}/{APP_VERSION} ({APP_REPO})"))
                 .build()
@@ -380,7 +381,7 @@ fn http_client() -> Result<&'static reqwest::blocking::Client, String> {
 fn clean_meta_for_lyrics(s: &str) -> String {
     static RE_BRACKETS: OnceLock<Regex> = OnceLock::new();
     let re_brackets = RE_BRACKETS.get_or_init(|| {
-        Regex::new(r"(?i)[(\[{][^)\]}]*(?:official|video|audio|lyric|lyrical|full|song|hd|4k|status|feat\.?|ft\.?|from|ost|original|motion|picture|soundtrack|slowed|reverb)[^)\]}]*[)\]}]").unwrap()
+        Regex::new(r"(?i)[(\[{][^)\]}]*(?:official|video|audio|lyric|lyrical|full|song|hd|4k|status|feat\.?|ft\.?|from|ost|original|motion|picture|soundtrack|slowed|reverb|remix|unplugged|acoustic|live|lo-fi|lofi|cover|instrumental|extended|radio edit|remastered|reprise|version|mashup|mix)[^)\]}]*[)\]}]").unwrap()
     });
     let s = re_brackets.replace_all(s, " ");
     let first = s.split('|').next().unwrap_or(&s);
@@ -752,7 +753,7 @@ fn is_likely_offline_err(err: &str) -> bool {
         || l.contains("failed to lookup")
         || l.contains("no such host")
         || l.contains("network is unreachable")
-        || l.contains("error sending request")
+        || l.contains("connection refused")
 }
 
 /// Fast true-cascading online search for the Search Lyrics modal:
@@ -885,25 +886,26 @@ pub fn has_offline_lyrics(t: &Track) -> bool {
     cache_path(t).exists()
 }
 
-pub fn load_lyrics_with_status(t: &Track, allow_online: bool) -> (Lyrics, bool) {
+/// Detailed lyrics loader returning `(lyrics, fetched_online, error_message)`.
+pub fn load_lyrics_detailed(t: &Track, allow_online: bool) -> (Lyrics, bool, Option<String>) {
     // 1. Sidecar .lrc
     if t.source == "local" && !t.path.is_empty() {
         let p = Path::new(&t.path);
         let lrc = p.with_extension("lrc");
         if let Ok(text) = fs::read_to_string(&lrc) {
             if !text.trim().is_empty() {
-                return (Lyrics::from_text(&text, ".lrc sidecar"), false);
+                return (Lyrics::from_text(&text, ".lrc sidecar"), false, None);
             }
         }
         // 2. Embedded tag
         if let Some(emb) = get_embedded_lyrics(p) {
-            return (Lyrics::from_text(&emb, "embedded tag"), false);
+            return (Lyrics::from_text(&emb, "embedded tag"), false, None);
         }
     }
     // 3. Local cache
     if let Ok(cached) = fs::read_to_string(cache_path(t)) {
         if !cached.trim().is_empty() {
-            return (Lyrics::from_text(&cached, "cached"), false);
+            return (Lyrics::from_text(&cached, "cached"), false, None);
         }
     }
     // 4. Online ranked cascade (LRCLIB -> Unison)
@@ -911,13 +913,18 @@ pub fn load_lyrics_with_status(t: &Track, allow_online: bool) -> (Lyrics, bool) 
         match fetch_online_lyrics_result(t) {
             Ok(Some((online, provider))) => {
                 let _ = fs::write(cache_path(t), &online);
-                return (Lyrics::from_text(&online, &provider), false);
+                return (Lyrics::from_text(&online, &provider), true, None);
             }
-            Ok(None) => return (Lyrics::default(), false),
-            Err(_) => return (Lyrics::default(), true),
+            Ok(None) => return (Lyrics::default(), false, None),
+            Err(e) => return (Lyrics::default(), false, Some(e)),
         }
     }
-    (Lyrics::default(), false)
+    (Lyrics::default(), false, None)
+}
+
+pub fn load_lyrics_with_status(t: &Track, allow_online: bool) -> (Lyrics, bool) {
+    let (lyr, _fetched_online, err) = load_lyrics_detailed(t, allow_online);
+    (lyr, err.is_some())
 }
 
 #[derive(Debug, Clone)]
