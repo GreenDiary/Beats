@@ -586,9 +586,8 @@ fn audio_worker(
                         pending_pos = pushed;
                     }
                 }
-            } else if (gapless || crossfade_sec > 0.05) && next_dec.is_some() {
+            } else if let Some(next_active) = if gapless || crossfade_sec > 0.05 { next_dec.take() } else { None } {
                 // Seamless gapless handoff while ring buffer continues draining uninterrupted
-                let next_active = next_dec.take().unwrap();
                 let next_id = next_active.src.track_id;
                 last_src = Some(next_active.src.clone());
                 next_src = None;

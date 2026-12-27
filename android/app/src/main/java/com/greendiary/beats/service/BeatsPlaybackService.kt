@@ -77,6 +77,9 @@ class BeatsPlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        if (BeatsCoreHolder.isReady) {
+            runCatching { BeatsCoreHolder.core.saveSession() }
+        }
         if (!BeatsCoreHolder.playback.value.isPlaying) {
             stopSelf()
         }

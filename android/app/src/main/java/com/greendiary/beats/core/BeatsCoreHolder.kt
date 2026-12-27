@@ -145,6 +145,7 @@ object BeatsCoreHolder {
         override fun sizeOf(key: Long, value: ByteArray): Int = (value.size / 1024).coerceAtLeast(1)
     }
     private val missingArt = HashSet<Long>()
+    private val notifArtInFlight = HashSet<Long>()
     private var lastLoadedTrackId: Long? = null
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
@@ -624,9 +625,13 @@ object BeatsCoreHolder {
             return rawBytes
         }
         val bmp = decodeDownsampledBitmap(rawBytes, 512) ?: return null
-        val out = ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
-        val compressed = out.toByteArray()
+        val compressed = try {
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            out.toByteArray()
+        } finally {
+            bmp.recycle()
+        }
         if (compressed.isNotEmpty()) {
             notifArtCache.put(trackId, compressed)
             return compressed
@@ -671,12 +676,21 @@ object BeatsCoreHolder {
     fun getCoverBytesForNotification(trackId: Long): ByteArray? {
         if (!initialized) return null
         notifArtCache.get(trackId)?.let { return it }
+        if (synchronized(missingArt) { missingArt.contains(trackId) }) return null
+        val shouldStart = synchronized(notifArtInFlight) { notifArtInFlight.add(trackId) }
+        if (!shouldStart) return null
         // Resolve off the main thread and refresh MediaSession once ready
         scope.launch {
-            val bytes = resolveRawArtBytesSync(trackId) ?: return@launch
-            if (bytes.isNotEmpty()) {
-                buildBinderSafeNotificationArt(trackId, bytes)
-                _artVersion.value = _artVersion.value + 1L
+            try {
+                val bytes = resolveRawArtBytesSync(trackId)
+                if (bytes != null && bytes.isNotEmpty()) {
+                    buildBinderSafeNotificationArt(trackId, bytes)
+                    _artVersion.value = _artVersion.value + 1L
+                } else {
+                    synchronized(missingArt) { missingArt.add(trackId) }
+                }
+            } finally {
+                synchronized(notifArtInFlight) { notifArtInFlight.remove(trackId) }
             }
         }
         return null

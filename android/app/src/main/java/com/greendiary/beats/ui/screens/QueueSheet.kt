@@ -90,7 +90,8 @@ fun QueueSheet(onDismiss: () -> Unit) {
         if (draggingIdx == null) {
             displayQueue = queue
             displayCurrentIdx = currentIndex
-            if (removeRevealedIdx != null && removeRevealedIdx!! >= queue.size) {
+            val revealed = removeRevealedIdx
+            if (revealed != null && revealed >= queue.size) {
                 removeRevealedIdx = null
             }
         }

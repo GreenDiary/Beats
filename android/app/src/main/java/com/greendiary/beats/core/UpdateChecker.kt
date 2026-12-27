@@ -190,6 +190,7 @@ object UpdateChecker {
                     error("APK exceeds maximum allowed size")
                 }
                 var downloaded = 0L
+                var lastPct = -1
                 val header = ByteArray(4)
                 var headerRead = 0
                 activeConn.inputStream.use { input ->
@@ -209,7 +210,12 @@ object UpdateChecker {
                             }
                             output.write(buf, 0, n)
                             if (totalBytes > 0L) {
-                                onProgress((downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+                                val frac = (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                val pct = (frac * 100f).toInt()
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    onProgress(frac)
+                                }
                             }
                         }
                     }

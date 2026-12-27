@@ -275,10 +275,8 @@ fun LibraryScreen(
                 ) {
                     Column {
                         Text("Playlists", color = BeatsColors.Chalk, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                        // "· M3U/M3U8" removed per Annotated Screenshot 5
                         Text("${playlists.size} saved", color = BeatsColors.Ash, fontSize = 13.5.sp)
                     }
-                    // "Import M3U" button removed per Annotated Screenshot 5
                     BeatsPill(
                         label = "+ New",
                         selected = true,
@@ -573,7 +571,6 @@ fun LibraryScreen(
             }
 
             LibrarySubTab.SmartLists -> {
-                // Subtitle "8 auto-updated collections from your local SQLite index" removed per Annotated Screenshot 6
                 Text(
                     text = "Smart Lists",
                     color = BeatsColors.Chalk,

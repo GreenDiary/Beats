@@ -200,7 +200,7 @@ fun HomeScreen(
             }
         }
 
-        // Greeting + Horizontal Artwork Carousel ("To get you started" removed per Annotated Screenshot 3)
+        // Greeting + Horizontal Artwork Carousel
         item {
             Text(
                 text = greeting,

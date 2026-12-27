@@ -55,7 +55,7 @@ private val EqFreqLabels = listOf("31", "62", "125", "250", "500", "1K", "2K", "
  * 10-Band Parametric EQ:
  * - Enable toggle + Reset Flat pill
  * - Pinned smooth Cubic Bezier frequency response curve (#08080A box)
- * - Preset pills (duplicate "Flat" removed per Annotated Screenshot 8)
+ * - Preset pills (single Reset Flat action + curated EQ curves)
  * - Horizontally scrollable 48dp per-band vertical fader columns
  * - Side-by-side Preamp & Bass Boost cards
  */

@@ -111,7 +111,6 @@ fun SettingsScreen(
         when (activeTab) {
             "Audio" -> {
                 item {
-                    // Annotated Screenshot 7: removed descriptive subtitles & removed 10-Band EQ shortcut row
                     SettingToggleRow(
                         label = "Gapless playback",
                         checked = s.gapless,
@@ -189,7 +188,6 @@ fun SettingsScreen(
 
             "Library" -> {
                 item {
-                    // Annotated Screenshot 9: removed "Restore last track and timestamp" subtitle
                     SettingToggleRow(
                         label = "Resume playback queue on startup",
                         checked = s.resumeSessionOnStart,
@@ -268,8 +266,6 @@ fun SettingsScreen(
 
             "Lyrics" -> {
                 item {
-                    // Annotated Screenshot 10: removed "LRCLIB with Unison fallback", "Synced lyrics layout",
-                    // and "Scoped Storage safe (no All Files Access required)"
                     SettingToggleRow(
                         label = "Auto-fetch synced lyrics",
                         checked = s.autoFetchLyrics,
@@ -400,7 +396,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        // Legacy Windows Beats app icon (Annotated Screenshot 11)
+                        // Beats app icon
                         Image(
                             painter = painterResource(id = R.drawable.ic_beats_logo),
                             contentDescription = "Beats Logo",
@@ -411,7 +407,6 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         Text("Beats for Android", color = BeatsColors.Chalk, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        // "· Rust beats-core + Jetpack Compose" removed per Annotated Screenshot 11
                         Text(
                             text = "v${BuildConfig.VERSION_NAME}",
                             color = BeatsColors.Ash,
