@@ -1263,7 +1263,7 @@ impl BeatsCoreHandle {
     }
 
     pub fn parse_lyrics_text(&self, raw_text: String) -> Option<FfiLyrics> {
-        let lyr = Lyrics::from_text(&raw_text);
+        let lyr = Lyrics::from_text(&raw_text, "lrc");
         if lyr.is_empty() {
             None
         } else {
