@@ -484,12 +484,8 @@ impl BeatsApp {
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     let avail = ui.available_width();
-                    let row_w = 340.0_f32.min(avail);
+                    let row_w = 276.0_f32.min(avail);
                     ui.add_space(((avail - row_w) * 0.5).max(0.0));
-                    if pill_button(ui, "Open GitHub Repository", false).clicked() {
-                        let _ = open::that(APP_REPO);
-                    }
-                    ui.add_space(8.0);
                     match &upd_status {
                         crate::platform::updater::UpdateStatus::ReadyToRestart(ver) => {
                             if pill_button(ui, &format!("Restart to Apply {ver}"), true).clicked() {
@@ -518,6 +514,10 @@ impl BeatsApp {
                                 crate::platform::updater::trigger_manual_check();
                             }
                         }
+                    }
+                    ui.add_space(8.0);
+                    if pill_button(ui, "Open GitHub", false).clicked() {
+                        let _ = open::that(APP_REPO);
                     }
                 });
                 match &upd_status {

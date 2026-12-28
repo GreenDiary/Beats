@@ -1,9 +1,9 @@
-# Beats — Engineering Architecture & Developer Reference (`v2.0.5`)
+# Beats — Engineering Architecture & Developer Reference (`v2.0.6`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 36 Rust files (incl. `build.rs`) · ~21,300 LOC · **Stable Release:** `v2.0.3`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 36 Rust files (incl. `build.rs`) · ~21,300 LOC · **Stable Release:** `v2.0.6`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
-This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v2.0.3`.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v2.0.6`.
 
 ---
 
@@ -594,3 +594,9 @@ Every item below was encountered and solved during Beats development. Future mai
 ### 13.31 Release `v2.0.5` — Glitchless Live Tag-Edit Audio Handle Hot-Swap & Subtle Rename Accents
 - **Zero-Flicker Live Playback Handle Hot-Swap (`src/audio/engine.rs`, `src/player.rs`, `src/ui/app/mod.rs`, `src/ui/app/update.rs`)**: Replaced the stop-flush-reload cycle during live Tag Editor saves and Search Lyrics embedding with an in-place handle hot-swap (`EngineCmd::ReleaseHandles` + `EngineCmd::ReopenCurrent`). `ReleaseHandles` now drops only the OS file handle (`active_dec` / preloaded next) while leaving the live SPSC ring buffer (~2.0 s already-decoded PCM headroom), playback state, and WASAPI output completely untouched; `ReopenCurrent` reopens the updated path and seeks to the exact ring tail timestamp (`released_resume_pos`) without flushing a single frame.
 - **Subtle Playlist Rename Icon Accents (`src/ui/app/library_views.rs`)**: Toned down the `check-circle` (Save) and `x-circle` (Cancel) hover states from bright `#1ED760` / `#EB5757` glows to understated muted sage (`rgb(138, 196, 158)`) and muted rose (`rgb(200, 138, 138)`) strokes on a soft neutral `rgba(255, 255, 255, 14)` hover fill, with `TEXT_SECONDARY` idle.
+
+### 13.32 Release `v2.0.6` — Audio Hardening, Android UI Accent Parity & Liquid Glass Sidebar Pills
+- **Audio & DSP Safety Hardening (`src/audio/decoder.rs`, `src/audio/dsp.rs`, `src/audio/engine.rs`, `src/audio/wasapi_exclusive.rs`)**: Added ITU-R BS.775 normalized multi-channel stereo downmix weights, `sanitize_sample` and finite-output guards across decoder, Biquad DSP, `BeatsAudioSource`, and WASAPI Exclusive `F32`, `ResetRequired` recovery cap, and dynamic HE-AAC/SBR sample-rate resampler sync.
+- **Playing Track Row Green Accent & Title Parity (`src/ui/style.rs`, `src/ui/app/mod.rs`, `src/ui/app/library_views.rs`, `src/ui/app/queue.rs`)**: Replaced neutral grey `SURFACE_ACTIVE` playing-row fills with Android-matched subtle green accent `SURFACE_PLAYING_ROW` (`rgba(30, 215, 96, 28)` / `0x1C1ED760`) and `SURFACE_PLAYING_ROW_HOVER`, paired with `ACCENT_GREEN_TITLE` (`#2CD868`) across track lists, Home Recently Played, and the Queue drawer.
+- **Liquid Glass Sidebar & Home Pills (`src/ui/style.rs`)**: Added `paint_liquid_glass_pill` (frosted 3-stop vertical gradient fill + seamless 1px specular vertical-gradient rim border matching Android `BeatsBottomNav`) to `nothing_nav_button` (expanded and compact icon rail) and `home_circle_button`.
+- **Now Playing & About Layout Polish (`src/ui/app/now_playing.rs`, `src/ui/app/settings.rs`, `src/ui/visuals.rs`, `src/ui/app/library_views.rs`)**: Aligned artwork + metadata vertically with lyrics when the analyzer is hidden, refined About button layout, tightened lyrics spacing, and removed the redundant `"To get you started"` Home subtitle.

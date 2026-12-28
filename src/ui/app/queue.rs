@@ -288,11 +288,13 @@ impl BeatsApp {
                             }
                             let is_q_sel = !drag_active_now && self.queue_selected_idx == Some(i);
                             let hovered = !drag_active_now && ui.rect_contains_pointer(row_rect.intersect(ui.clip_rect()));
-                            let bg = if hovered {
-                                SURFACE_HOVER
-                            } else if is_cur {
-                                SURFACE_ACTIVE
-                            } else if is_q_sel {
+                            let bg = if is_cur {
+                                if hovered {
+                                    SURFACE_PLAYING_ROW_HOVER
+                                } else {
+                                    SURFACE_PLAYING_ROW
+                                }
+                            } else if hovered || is_q_sel {
                                 SURFACE_HOVER
                             } else {
                                 Color32::TRANSPARENT
@@ -331,7 +333,7 @@ impl BeatsApp {
                                         ui.add(
                                             egui::Label::new(
                                                 RichText::new(&t.title)
-                                                    .color(if is_cur { ACCENT_GREEN } else { TEXT_PRIMARY })
+                                                    .color(if is_cur { ACCENT_GREEN_TITLE } else { TEXT_PRIMARY })
                                                     .strong(),
                                             )
                                             .truncate(),

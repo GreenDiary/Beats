@@ -393,6 +393,8 @@ impl Iterator for BeatsAudioSource {
         } else {
             (frame[0] * vol, frame[1] * vol)
         };
+        let l = if l.is_finite() { l } else { 0.0 };
+        let r = if r.is_finite() { r } else { 0.0 };
         self.pending_r = Some(r);
         Some(l)
     }
@@ -1511,11 +1513,17 @@ fn producer_loop(
 
         let gain = active_src.as_ref().map(|s| s.gain_linear).unwrap_or(1.0);
         let mut frames = if let Some(ref mut d) = active_dec {
-            if let Some(ref mut rs) = active_resamp {
+            let out = if let Some(ref mut rs) = active_resamp {
                 rs.pull_frames(BLOCK_FRAMES, |n| d.read_frames(n))
             } else {
                 d.read_frames(BLOCK_FRAMES)
+            };
+            // Sync resampler if first decoded frame reveals true rate (e.g. HE-AAC/SBR 24->48 kHz)
+            let actual_sr = d.format().sample_rate;
+            if actual_sr > 0 && stream_sr > 0 && actual_sr != stream_sr && active_resamp.is_none() {
+                active_resamp = Some(LinearResampler::new(actual_sr, stream_sr));
             }
+            out
         } else {
             Vec::new()
         };

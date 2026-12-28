@@ -36,8 +36,8 @@ pub(super) use crate::ui::style::{
     action_icon_button, is_offline_error, paint_check_circle_icon, paint_edit_title_icon, paint_offline_icon, paint_playing_bars, paint_search_icon, paint_x_circle_icon,
     panel_frame, pill_button, play_pause_icon_button, OFFLINE_MSG,
     repeat_icon_button, shuffle_icon_button, sidebar_collapse_button, transport_icon_button,
-    queue_icon_button, sleep_timer_icon_button, volume_icon_button, window_ctrl_button, ActionIcon, SidebarIcon, WindowCtrlKind, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE, AMBIENT_GLOW_TOP,
-    BG_BLACK, BORDER_HAIRLINE, SURFACE_ACTIVE, SURFACE_CARD, SURFACE_HOVER, SURFACE_PANEL, SURFACE_PILL,
+    queue_icon_button, sleep_timer_icon_button, volume_icon_button, window_ctrl_button, ActionIcon, SidebarIcon, WindowCtrlKind, ACCENT_GREEN, ACCENT_GREEN_TITLE, ACCENT_RED, ACCENT_WHITE, AMBIENT_GLOW_TOP,
+    BG_BLACK, BORDER_HAIRLINE, SURFACE_ACTIVE, SURFACE_CARD, SURFACE_HOVER, SURFACE_PANEL, SURFACE_PILL, SURFACE_PLAYING_ROW, SURFACE_PLAYING_ROW_HOVER,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 pub(super) use crate::ui::tageditor::{OpenOutcome, TagEditorState};

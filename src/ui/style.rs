@@ -1,4 +1,4 @@
-//! Beats v2.0.5 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
+//! Beats v2.0.6 Borderless Tonal Design System (Spotify-inspired: #000000 shell, #121212 floating panels,
 //! zero lines/borders, ambient cross-fade header glow, and vibrant #1ED760 green + #FFFFFF accents).
 use egui::{
     epaint::{Mesh, Vertex, WHITE_UV},
@@ -17,6 +17,10 @@ pub const SURFACE_PILL: Color32 = Color32::from_rgb(36, 36, 36);
 pub const SURFACE_HOVER: Color32 = Color32::from_rgb(42, 42, 42);
 /// Active / selected row surface (#2E2E2E).
 pub const SURFACE_ACTIVE: Color32 = Color32::from_rgb(46, 46, 46);
+/// Subtle green accent highlight for the currently playing track row (exact match to Android PlayingRowBg 0x1C1ED760).
+pub const SURFACE_PLAYING_ROW: Color32 = Color32::from_rgba_unmultiplied(30, 215, 96, 28);
+/// Lifted subtle green accent highlight when hovering the currently playing track row.
+pub const SURFACE_PLAYING_ROW_HOVER: Color32 = Color32::from_rgba_unmultiplied(30, 215, 96, 44);
 /// Subtle transparent-first hairline (kept ultra-soft only for popups/inputs where needed).
 pub const BORDER_HAIRLINE: Color32 = Color32::from_rgb(44, 44, 44);
 /// Sleek slider background rail (#4D4D4D).
@@ -26,8 +30,10 @@ pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(255, 255, 255);
 /// Crisp cool gray secondary text (#B3B3B3).
 pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(179, 179, 179);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(114, 114, 114);
-/// Vibrant signature Spotify-style green accent (#1ED760) for active playback, likes, and states.
+/// Vibrant signature Beats Signal Green accent (#1ED760) for active playback, likes, and states.
 pub const ACCENT_GREEN: Color32 = Color32::from_rgb(30, 215, 96);
+/// Playing track title green tuned to visually match Android's rendered Signal Green title on dark obsidian.
+pub const ACCENT_GREEN_TITLE: Color32 = Color32::from_rgb(44, 216, 104);
 /// Destructive / error accent (Close hover, error alerts).
 pub const ACCENT_RED: Color32 = Color32::from_rgb(235, 68, 78);
 /// Warm ambient olive-gold top tint for the floating center panel cross-fade glow.
@@ -623,7 +629,110 @@ pub fn new_playlist_plus_button(ui: &mut Ui, active: bool) -> Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Borderless circular Home icon button for the upper-middle header beside the pill search bar.
+/// Paint an Android-matched Liquid Glass capsule pill:
+/// 3-stop translucent frosted vertical gradient fill + luminous 1px specular vertical-gradient rim border.
+pub fn paint_liquid_glass_pill(painter: &egui::Painter, rect: Rect, active: bool) {
+    let w = rect.width();
+    let h = rect.height();
+    if w <= 2.0 || h <= 2.0 {
+        return;
+    }
+    let r = (h * 0.5).min(w * 0.5);
+    let sample_alpha = |t: f32, a0: f32, mid_t: f32, a1: f32, a2: f32| -> u8 {
+        let a = if t <= mid_t {
+            let u = (t / mid_t).clamp(0.0, 1.0);
+            a0 + (a1 - a0) * u
+        } else {
+            let u = ((t - mid_t) / (1.0 - mid_t)).clamp(0.0, 1.0);
+            a1 + (a2 - a1) * u
+        };
+        a.round().clamp(0.0, 255.0) as u8
+    };
+
+    // 1. Frosted vertical gradient fill clipped smoothly to the capsule shape
+    // Active stops match Android BeatsBottomNav: 0x36 (54) -> 0x18 (24) @ 0.48 -> 0x24 (36)
+    let (fa0, fa1, fa2) = if active {
+        (54.0_f32, 24.0_f32, 36.0_f32)
+    } else {
+        (24.0_f32, 10.0_f32, 16.0_f32)
+    };
+    const SLICES: usize = 16;
+    let mut fill_mesh = Mesh::default();
+    for k in 0..=SLICES {
+        let frac = 0.5 * (1.0 - (std::f32::consts::PI * (k as f32) / (SLICES as f32)).cos());
+        let y = rect.top() + frac * h;
+        let dx = if y < rect.top() + r {
+            let dy = (rect.top() + r) - y;
+            r - (r * r - dy * dy).max(0.0).sqrt()
+        } else if y > rect.bottom() - r {
+            let dy = y - (rect.bottom() - r);
+            r - (r * r - dy * dy).max(0.0).sqrt()
+        } else {
+            0.0
+        };
+        let x_l = (rect.left() + dx).min(rect.center().x);
+        let x_r = (rect.right() - dx).max(rect.center().x);
+        let col = Color32::from_rgba_unmultiplied(255, 255, 255, sample_alpha(frac, fa0, 0.48, fa1, fa2));
+        fill_mesh.vertices.push(Vertex { pos: pos2(x_l, y), uv: WHITE_UV, color: col });
+        fill_mesh.vertices.push(Vertex { pos: pos2(x_r, y), uv: WHITE_UV, color: col });
+        if k > 0 {
+            let base = ((k - 1) * 2) as u32;
+            fill_mesh.add_triangle(base, base + 1, base + 3);
+            fill_mesh.add_triangle(base, base + 3, base + 2);
+        }
+    }
+    painter.add(egui::Shape::mesh(fill_mesh));
+
+    // 2. Seamless 1px vertical-gradient specular rim border
+    // Active stops match Android BeatsBottomNav: 0x66 (102) -> 0x1C (28) @ 0.55 -> 0x3D (61)
+    let (ba0, ba1, ba2) = if active {
+        (102.0_f32, 28.0_f32, 61.0_f32)
+    } else {
+        (40.0_f32, 14.0_f32, 24.0_f32)
+    };
+    let inner = rect.shrink(0.5);
+    let cr = (r - 0.5).max(0.5);
+    const ARC_STEPS: usize = 8;
+    let corners = [
+        (pos2(inner.right() - cr, inner.top() + cr), -std::f32::consts::FRAC_PI_2, 0.0_f32),
+        (pos2(inner.right() - cr, inner.bottom() - cr), 0.0_f32, std::f32::consts::FRAC_PI_2),
+        (pos2(inner.left() + cr, inner.bottom() - cr), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+        (pos2(inner.left() + cr, inner.top() + cr), std::f32::consts::PI, std::f32::consts::PI * 1.5),
+    ];
+    let mut rim_mesh = Mesh::default();
+    let mut ring_count: u32 = 0;
+    for &(center, a_start, a_end) in &corners {
+        for s in 0..=ARC_STEPS {
+            let a = a_start + (a_end - a_start) * (s as f32 / ARC_STEPS as f32);
+            let (sin_a, cos_a) = a.sin_cos();
+            let px = center.x + cr * cos_a;
+            let py = center.y + cr * sin_a;
+            let t = ((py - rect.top()) / h).clamp(0.0, 1.0);
+            let col = Color32::from_rgba_unmultiplied(255, 255, 255, sample_alpha(t, ba0, 0.55, ba1, ba2));
+            rim_mesh.vertices.push(Vertex {
+                pos: pos2(px + 0.5 * cos_a, py + 0.5 * sin_a),
+                uv: WHITE_UV,
+                color: col,
+            });
+            rim_mesh.vertices.push(Vertex {
+                pos: pos2(px - 0.5 * cos_a, py - 0.5 * sin_a),
+                uv: WHITE_UV,
+                color: col,
+            });
+            ring_count += 1;
+        }
+    }
+    for i in 0..ring_count {
+        let j = (i + 1) % ring_count;
+        let i0 = i * 2;
+        let j0 = j * 2;
+        rim_mesh.add_triangle(i0, j0, j0 + 1);
+        rim_mesh.add_triangle(i0, j0 + 1, i0 + 1);
+    }
+    painter.add(egui::Shape::mesh(rim_mesh));
+}
+
+/// Liquid-glass circular Home icon button for the upper-middle header beside the pill search bar.
 pub fn home_circle_button(
     ui: &mut Ui,
     active: bool,
@@ -631,15 +740,20 @@ pub fn home_circle_button(
 ) -> Response {
     let size = 38.0_f32;
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    let (fill, fg) = if active {
-        (SURFACE_ACTIVE, ACCENT_WHITE)
-    } else if resp.hovered() {
-        (SURFACE_HOVER, ACCENT_WHITE)
+    let fg = if active || resp.hovered() {
+        ACCENT_WHITE
     } else {
-        (Color32::from_rgb(31, 31, 31), TEXT_SECONDARY)
+        TEXT_SECONDARY
     };
     let p = ui.painter();
-    p.circle_filled(rect.center(), size * 0.5, fill);
+    if active {
+        paint_liquid_glass_pill(p, rect, true);
+    } else if resp.hovered() {
+        p.circle_filled(rect.center(), size * 0.5, Color32::from_rgb(31, 31, 31));
+        paint_liquid_glass_pill(p, rect, false);
+    } else {
+        p.circle_filled(rect.center(), size * 0.5, Color32::from_rgb(31, 31, 31));
+    }
     if let Some((sheet, ic)) = icon {
         let idx = ic as usize;
         let u0 = idx as f32 / SIDEBAR_ICON_COUNT as f32;
@@ -724,7 +838,8 @@ pub fn paint_search_icon(painter: &egui::Painter, center: Pos2, radius: f32, col
     );
 }
 
-/// Sleek borderless Spotify-style sidebar navigation row supporting both expanded and icon-only collapsed modes.
+/// Liquid Glass capsule sidebar navigation button (matching Beats Android bottom nav glass pill)
+/// supporting both expanded and icon-only collapsed modes.
 pub fn nothing_nav_button(
     ui: &mut Ui,
     label: &str,
@@ -735,23 +850,16 @@ pub fn nothing_nav_button(
     let w = ui.available_width();
     let h = if compact { 36.0 } else { 32.0 };
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-    let (fill, fg) = if active {
-        (SURFACE_ACTIVE, ACCENT_WHITE)
-    } else if resp.hovered() {
-        (Color32::from_rgb(30, 30, 30), ACCENT_WHITE)
+    let fg = if active || resp.hovered() {
+        ACCENT_WHITE
     } else {
-        (Color32::TRANSPARENT, TEXT_SECONDARY)
+        TEXT_SECONDARY
     };
     let p = ui.painter();
-    if fill != Color32::TRANSPARENT {
-        p.rect_filled(rect, Rounding::same(8.0), fill);
-    }
     if active {
-        let bar = Rect::from_min_max(
-            pos2(rect.left() + 2.0, rect.top() + 8.0),
-            pos2(rect.left() + 5.0, rect.bottom() - 8.0),
-        );
-        p.rect_filled(bar, Rounding::same(1.5), ACCENT_GREEN);
+        paint_liquid_glass_pill(p, rect, true);
+    } else if resp.hovered() {
+        paint_liquid_glass_pill(p, rect, false);
     }
 
     if compact {

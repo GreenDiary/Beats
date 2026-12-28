@@ -204,7 +204,7 @@ pub fn show_lyrics_view(
         .small()
         .color(TEXT_SECONDARY),
     );
-    ui.add_space(8.0);
+    ui.add_space(4.0);
 
     if loading {
         ui.label(egui::RichText::new("Fetching lyrics…").color(TEXT_SECONDARY));

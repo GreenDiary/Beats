@@ -118,7 +118,8 @@ fn encode_stereo_frames(
         for s in [l, r] {
             match enc {
                 SampleEncoding::F32 => {
-                    out.extend_from_slice(&s.to_le_bytes());
+                    let safe = if s.is_finite() { s } else { 0.0 };
+                    out.extend_from_slice(&safe.to_le_bytes());
                 }
                 SampleEncoding::I24In32 => {
                     // 24-bit signed PCM left-justified (MSB-aligned) in 32-bit container

@@ -112,7 +112,7 @@ impl BeatsApp {
                 }
             });
         });
-        ui.add_space(10.0);
+        ui.add_space(if self.settings.np_analyzer { 10.0 } else { 4.0 });
 
         let avail_w = ui.available_width();
         let content_h = ui.available_height().max(220.0);
@@ -126,25 +126,25 @@ impl BeatsApp {
                 if side_by_side {
                     ui.columns(2, |cols| {
                         let col_w = cols[0].available_width();
-                        let hero_max = if self.settings.np_analyzer { 210.0 } else { 260.0 };
-                        let hero_sz = (col_w * 0.68).clamp(132.0, hero_max);
-                        ScrollArea::vertical()
-                            .id_salt("np_left_scroll")
-                            .max_height(content_h)
-                            .show(&mut cols[0], |ui| {
-                                ui.vertical_centered(|ui| {
-                                    let tex = cur
-                                        .as_ref()
-                                        .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
-                                    paint_vinyl_hero(ui, hero_sz, tex, playing, ui.input(|i| i.time));
-                                    ui.add_space(10.0);
-                                    let title = cur.as_ref().map(|t| t.title.as_str()).unwrap_or("Nothing playing");
-                                    let artist = cur.as_ref().map(|t| t.artist.as_str()).unwrap_or("");
-                                    let album = cur.as_ref().map(|t| t.album.as_str()).unwrap_or("");
-                                    ui.label(RichText::new(title).size(20.0).strong().color(ACCENT_WHITE));
-                                    ui.label(RichText::new(format!("{artist} · {album}")).color(TEXT_SECONDARY));
-                                    ui.add_space(10.0);
-                                    if self.settings.np_analyzer {
+                        if self.settings.np_analyzer {
+                            // Analyzer ON: preserve existing top-aligned hero + analyzer card layout
+                            let hero_sz = (col_w * 0.68).clamp(132.0, 210.0);
+                            ScrollArea::vertical()
+                                .id_salt("np_left_scroll")
+                                .max_height(content_h)
+                                .show(&mut cols[0], |ui| {
+                                    ui.vertical_centered(|ui| {
+                                        let tex = cur
+                                            .as_ref()
+                                            .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
+                                        paint_vinyl_hero(ui, hero_sz, tex, playing, ui.input(|i| i.time));
+                                        ui.add_space(10.0);
+                                        let title = cur.as_ref().map(|t| t.title.as_str()).unwrap_or("Nothing playing");
+                                        let artist = cur.as_ref().map(|t| t.artist.as_str()).unwrap_or("");
+                                        let album = cur.as_ref().map(|t| t.album.as_str()).unwrap_or("");
+                                        ui.label(RichText::new(title).size(20.0).strong().color(ACCENT_WHITE));
+                                        ui.label(RichText::new(format!("{artist} · {album}")).color(TEXT_SECONDARY));
+                                        ui.add_space(10.0);
                                         show_analyzer_card(
                                             ui,
                                             &self.player.engine.analyzer,
@@ -152,23 +152,71 @@ impl BeatsApp {
                                             &self.player.engine.format,
                                             cur.as_ref(),
                                         );
-                                    }
+                                    });
                                 });
-                            });
 
-                        cols[1].allocate_ui(vec2(cols[1].available_width(), content_h), |ui| {
-                            seek_from_lyr = show_lyrics_view(
-                                ui,
-                                &self.current_lyrics,
-                                self.lyrics_loading,
-                                pos,
-                                self.settings.lyrics_offset,
-                                self.settings.lyrics_size,
-                                self.settings.lyrics_align == "center",
-                                self.lyrics_no_anim_frames == 0,
-                                &mut self.shaped_text,
+                            cols[1].allocate_ui(vec2(cols[1].available_width(), content_h), |ui| {
+                                seek_from_lyr = show_lyrics_view(
+                                    ui,
+                                    &self.current_lyrics,
+                                    self.lyrics_loading,
+                                    pos,
+                                    self.settings.lyrics_offset,
+                                    self.settings.lyrics_size,
+                                    self.settings.lyrics_align == "center",
+                                    self.lyrics_no_anim_frames == 0,
+                                    &mut self.shaped_text,
+                                );
+                            });
+                        } else {
+                            // Analyzer OFF: vertically align artwork + metadata with lyrics column top & bottom
+                            let max_hero_h = (content_h - 108.0).clamp(160.0, 340.0);
+                            let hero_sz = (col_w * 0.74).clamp(150.0, max_hero_h);
+                            let meta_est_h = 84.0_f32;
+                            let block_h = (hero_sz + meta_est_h).min(content_h);
+                            let pad_y = ((content_h - block_h) * 0.5).max(0.0);
+
+                            cols[0].allocate_ui_with_layout(
+                                vec2(col_w, content_h),
+                                Layout::top_down(Align::Center),
+                                |ui| {
+                                    ui.add_space(pad_y);
+                                    let tex = cur
+                                        .as_ref()
+                                        .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
+                                    paint_vinyl_hero(ui, hero_sz, tex, playing, ui.input(|i| i.time));
+                                    ui.add_space(12.0);
+                                    let title = cur.as_ref().map(|t| t.title.as_str()).unwrap_or("Nothing playing");
+                                    let artist = cur.as_ref().map(|t| t.artist.as_str()).unwrap_or("");
+                                    let album = cur.as_ref().map(|t| t.album.as_str()).unwrap_or("");
+                                    ui.label(RichText::new(title).size(20.0).strong().color(ACCENT_WHITE));
+                                    ui.add_space(2.0);
+                                    ui.label(RichText::new(format!("{artist} · {album}")).color(TEXT_SECONDARY));
+                                },
                             );
-                        });
+
+                            let lyr_w = cols[1].available_width();
+                            cols[1].allocate_ui_with_layout(
+                                vec2(lyr_w, content_h),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.add_space(pad_y);
+                                    ui.allocate_ui(vec2(lyr_w, block_h), |ui| {
+                                        seek_from_lyr = show_lyrics_view(
+                                            ui,
+                                            &self.current_lyrics,
+                                            self.lyrics_loading,
+                                            pos,
+                                            self.settings.lyrics_offset,
+                                            self.settings.lyrics_size,
+                                            self.settings.lyrics_align == "center",
+                                            self.lyrics_no_anim_frames == 0,
+                                            &mut self.shaped_text,
+                                        );
+                                    });
+                                },
+                            );
+                        }
                     });
                 } else {
                     // Single-column / narrow snapped layout: stack Cover + Analyzer above Lyrics cleanly

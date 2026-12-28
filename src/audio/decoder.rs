@@ -7,7 +7,7 @@ use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
-use symphonia::core::audio::SampleBuffer;
+use symphonia::core::audio::{Channels, SampleBuffer};
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
@@ -39,6 +39,77 @@ pub trait AudioDecoder: Send {
     }
 }
 
+#[inline]
+fn sanitize_sample(s: f32) -> f32 {
+    if s.is_finite() {
+        s.clamp(-4.0, 4.0)
+    } else {
+        0.0
+    }
+}
+
+/// Build normalized ITU-R BS.775 stereo downmix weights for Symphonia's ascending-bit channel order.
+fn build_symphonia_downmix_weights(channels: Channels, ch_count: usize) -> Vec<[f32; 2]> {
+    const SQRT_HALF: f32 = 0.707_106_78;
+    const HALF_SQRT_HALF: f32 = 0.353_553_39;
+    let mut weights: Vec<[f32; 2]> = Vec::with_capacity(ch_count);
+
+    if channels.count() == ch_count && ch_count > 0 {
+        for ch_flag in channels.iter() {
+            let w = match ch_flag {
+                Channels::FRONT_LEFT => [1.0, 0.0],
+                Channels::FRONT_RIGHT => [0.0, 1.0],
+                Channels::FRONT_CENTRE => [SQRT_HALF, SQRT_HALF],
+                Channels::LFE1 | Channels::LFE2 => [0.0, 0.0],
+                Channels::REAR_LEFT | Channels::SIDE_LEFT => [SQRT_HALF, 0.0],
+                Channels::REAR_RIGHT | Channels::SIDE_RIGHT => [0.0, SQRT_HALF],
+                Channels::REAR_CENTRE => [HALF_SQRT_HALF, HALF_SQRT_HALF],
+                Channels::FRONT_LEFT_CENTRE => [SQRT_HALF, HALF_SQRT_HALF],
+                Channels::FRONT_RIGHT_CENTRE => [HALF_SQRT_HALF, SQRT_HALF],
+                Channels::TOP_FRONT_LEFT | Channels::TOP_REAR_LEFT => [HALF_SQRT_HALF, 0.0],
+                Channels::TOP_FRONT_RIGHT | Channels::TOP_REAR_RIGHT => [0.0, HALF_SQRT_HALF],
+                Channels::TOP_CENTRE | Channels::TOP_FRONT_CENTRE | Channels::TOP_REAR_CENTRE => {
+                    [HALF_SQRT_HALF, HALF_SQRT_HALF]
+                }
+                _ => [HALF_SQRT_HALF, HALF_SQRT_HALF],
+            };
+            weights.push(w);
+        }
+    } else {
+        for idx in 0..ch_count {
+            let w = match (ch_count, idx) {
+                (1, 0) => [1.0, 1.0],
+                (_, 0) => [1.0, 0.0],
+                (_, 1) => [0.0, 1.0],
+                (3, 2) => [SQRT_HALF, SQRT_HALF],
+                (4, 2) => [SQRT_HALF, 0.0],
+                (4, 3) => [0.0, SQRT_HALF],
+                (5, 2) => [SQRT_HALF, SQRT_HALF],
+                (5, 3) => [SQRT_HALF, 0.0],
+                (5, 4) => [0.0, SQRT_HALF],
+                (_, 2) => [SQRT_HALF, SQRT_HALF],
+                (_, 3) => [0.0, 0.0],
+                (_, 4) | (_, 6) => [SQRT_HALF, 0.0],
+                (_, 5) | (_, 7) => [0.0, SQRT_HALF],
+                _ => [HALF_SQRT_HALF, HALF_SQRT_HALF],
+            };
+            weights.push(w);
+        }
+    }
+
+    let sum_l: f32 = weights.iter().map(|w| w[0]).sum();
+    let sum_r: f32 = weights.iter().map(|w| w[1]).sum();
+    let norm = sum_l.max(sum_r).max(1.0);
+    if norm > 1.0 {
+        let inv = 1.0 / norm;
+        for w in &mut weights {
+            w[0] *= inv;
+            w[1] *= inv;
+        }
+    }
+    weights
+}
+
 pub struct SymphoniaDecoder {
     reader: Box<dyn FormatReader>,
     decoder: Box<dyn Decoder>,
@@ -67,7 +138,16 @@ impl SymphoniaDecoder {
         let track = reader
             .tracks()
             .iter()
-            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+            .find(|t| {
+                t.codec_params.codec != CODEC_TYPE_NULL
+                    && (t.codec_params.sample_rate.is_some() || t.codec_params.channels.is_some())
+            })
+            .or_else(|| {
+                reader
+                    .tracks()
+                    .iter()
+                    .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+            })
             .ok_or_else(|| "no supported audio track found".to_string())?;
 
         let track_id = track.id;
@@ -118,6 +198,8 @@ impl SymphoniaDecoder {
     }
 
     fn decode_next_packet(&mut self) -> bool {
+        let mut consecutive_errors: u32 = 0;
+        let mut consecutive_resets: u32 = 0;
         loop {
             let packet = match self.reader.next_packet() {
                 Ok(p) => p,
@@ -133,8 +215,13 @@ impl SymphoniaDecoder {
                     return false;
                 }
                 Err(SymError::ResetRequired) => {
-                    self.eof = true;
-                    return false;
+                    consecutive_resets += 1;
+                    if consecutive_resets > 8 {
+                        self.eof = true;
+                        return false;
+                    }
+                    self.decoder.reset();
+                    continue;
                 }
                 Err(_) => {
                     self.eof = true;
@@ -146,8 +233,16 @@ impl SymphoniaDecoder {
             }
             match self.decoder.decode(&packet) {
                 Ok(decoded) => {
+                    consecutive_errors = 0;
+                    consecutive_resets = 0;
                     let spec = *decoded.spec();
+                    if spec.rate > 0 && spec.rate != self.info.sample_rate {
+                        self.info.sample_rate = spec.rate;
+                    }
                     let ch = spec.channels.count().max(1);
+                    if ch as u16 != self.info.channels {
+                        self.info.channels = ch as u16;
+                    }
                     let need_new = self
                         .sample_buf
                         .as_ref()
@@ -164,61 +259,42 @@ impl SymphoniaDecoder {
                     let samples = sb.samples();
                     self.pending.clear();
                     self.pending_pos = 0;
-                    const SQRT_HALF: f32 = 0.707_106_78;
-                    for chunk in samples.chunks(ch) {
-                        let (l, r) = match chunk.len() {
-                            0 => continue,
-                            1 => (chunk[0], chunk[0]),
-                            2 => (chunk[0], chunk[1]),
-                            3 => {
-                                // L, R, C
-                                const INV: f32 = 1.0 / (1.0 + SQRT_HALF);
-                                let c = chunk[2] * SQRT_HALF;
-                                ((chunk[0] + c) * INV, (chunk[1] + c) * INV)
+                    if ch == 1 {
+                        for &s in samples {
+                            let v = sanitize_sample(s);
+                            self.pending.push([v, v]);
+                        }
+                    } else if ch == 2 {
+                        for chunk in samples.chunks_exact(2) {
+                            self.pending.push([
+                                sanitize_sample(chunk[0]),
+                                sanitize_sample(chunk[1]),
+                            ]);
+                        }
+                    } else {
+                        let weights = build_symphonia_downmix_weights(spec.channels, ch);
+                        for chunk in samples.chunks_exact(ch) {
+                            let mut l = 0.0_f32;
+                            let mut r = 0.0_f32;
+                            for (&s, w) in chunk.iter().zip(weights.iter()) {
+                                l += s * w[0];
+                                r += s * w[1];
                             }
-                            4 => {
-                                // FL, FR, BL, BR
-                                const INV: f32 = 1.0 / (1.0 + SQRT_HALF);
-                                (
-                                    (chunk[0] + chunk[2] * SQRT_HALF) * INV,
-                                    (chunk[1] + chunk[3] * SQRT_HALF) * INV,
-                                )
-                            }
-                            5 => {
-                                // FL, FR, FC, BL, BR
-                                const INV: f32 = 1.0 / (1.0 + SQRT_HALF + SQRT_HALF);
-                                let c = chunk[2] * SQRT_HALF;
-                                (
-                                    (chunk[0] + c + chunk[3] * SQRT_HALF) * INV,
-                                    (chunk[1] + c + chunk[4] * SQRT_HALF) * INV,
-                                )
-                            }
-                            6 | 7 => {
-                                // 5.1: FL, FR, FC, LFE, BL, BR
-                                const INV: f32 = 1.0 / (1.0 + SQRT_HALF + SQRT_HALF);
-                                let c = chunk[2] * SQRT_HALF;
-                                (
-                                    (chunk[0] + c + chunk[4] * SQRT_HALF) * INV,
-                                    (chunk[1] + c + chunk[5] * SQRT_HALF) * INV,
-                                )
-                            }
-                            _ => {
-                                // 7.1+: FL, FR, FC, LFE, BL, BR, SL, SR
-                                const INV: f32 = 1.0 / (1.0 + SQRT_HALF * 3.0);
-                                let c = chunk[2] * SQRT_HALF;
-                                (
-                                    (chunk[0] + c + (chunk[4] + chunk[6]) * SQRT_HALF) * INV,
-                                    (chunk[1] + c + (chunk[5] + chunk[7]) * SQRT_HALF) * INV,
-                                )
-                            }
-                        };
-                        self.pending.push([l, r]);
+                            self.pending.push([sanitize_sample(l), sanitize_sample(r)]);
+                        }
                     }
                     if !self.pending.is_empty() {
                         return true;
                     }
                 }
-                Err(SymError::DecodeError(_)) => continue,
+                Err(SymError::DecodeError(_)) => {
+                    consecutive_errors += 1;
+                    if consecutive_errors >= 64 {
+                        self.eof = true;
+                        return false;
+                    }
+                    continue;
+                }
                 Err(_) => {
                     self.eof = true;
                     return false;

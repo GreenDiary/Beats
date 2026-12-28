@@ -495,11 +495,13 @@ impl BeatsApp {
                     }
                     let is_sel = self.selected_track == Some(t.id);
                     let hovered = ui.rect_contains_pointer(row_rect.intersect(ui.clip_rect()));
-                    let row_bg = if hovered {
-                        SURFACE_HOVER
-                    } else if is_cur {
-                        SURFACE_ACTIVE
-                    } else if is_sel {
+                    let row_bg = if is_cur {
+                        if hovered {
+                            SURFACE_PLAYING_ROW_HOVER
+                        } else {
+                            SURFACE_PLAYING_ROW
+                        }
+                    } else if hovered || is_sel {
                         SURFACE_HOVER
                     } else {
                         Color32::TRANSPARENT
@@ -553,7 +555,7 @@ impl BeatsApp {
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(&t.title)
-                                            .color(if is_cur { ACCENT_GREEN } else { TEXT_PRIMARY })
+                                            .color(if is_cur { ACCENT_GREEN_TITLE } else { TEXT_PRIMARY })
                                             .strong(),
                                     )
                                     .truncate(),
@@ -828,10 +830,8 @@ impl BeatsApp {
                 ui.add_space(16.0);
             }
 
-            // 3. Time-of-day greeting + "To get you started" horizontal playlist & mix cards
+            // 3. Time-of-day greeting + horizontal playlist & mix cards
             ui.label(RichText::new(greeting).size(28.0).strong().color(ACCENT_WHITE));
-            ui.add_space(4.0);
-            ui.label(RichText::new("To get you started").size(16.0).color(TEXT_SECONDARY));
             ui.add_space(12.0);
             if !starter_cards.is_empty() {
                 ScrollArea::horizontal()
@@ -893,7 +893,7 @@ impl BeatsApp {
                 let cur_id = self.player.current.as_ref().map(|t| t.id);
                 for (i, t) in recent.iter().take(12).enumerate() {
                     let is_cur = cur_id == Some(t.id);
-                    let bg = if is_cur { SURFACE_ACTIVE } else { Color32::TRANSPARENT };
+                    let bg = if is_cur { SURFACE_PLAYING_ROW } else { Color32::TRANSPARENT };
                     egui::Frame::none()
                         .fill(bg)
                         .rounding(Rounding::same(10.0))
@@ -906,7 +906,7 @@ impl BeatsApp {
                                 ui.add_space(6.0);
                                 let resp = ui
                                     .vertical(|ui| {
-                                        ui.label(RichText::new(&t.title).strong().color(if is_cur { ACCENT_GREEN } else { TEXT_PRIMARY }));
+                                        ui.label(RichText::new(&t.title).strong().color(if is_cur { ACCENT_GREEN_TITLE } else { TEXT_PRIMARY }));
                                         ui.label(RichText::new(&t.artist).small().color(TEXT_SECONDARY));
                                     })
                                     .response
