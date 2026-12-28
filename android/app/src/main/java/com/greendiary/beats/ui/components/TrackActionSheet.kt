@@ -148,7 +148,7 @@ fun TrackActionSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "Add "${track.title}" to...",
+                        text = "Add \"${track.title}\" to...",
                         color = BeatsColors.Chalk,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
