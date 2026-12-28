@@ -308,7 +308,8 @@ impl BeatsCoreHandle {
                 }
             }),
         );
-        engine.set_volume(settings.volume);
+        // Android uses OS hardware media volume; keep the Rust engine at true unity gain (1.0).
+        engine.set_volume(1.0);
 
         let handle = Arc::new(Self {
             state: Mutex::new(CoreState {

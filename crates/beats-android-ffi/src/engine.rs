@@ -256,8 +256,11 @@ fn audio_worker(
     let mut pending: Vec<[f32; 2]> = Vec::new();
     let mut pending_pos: usize = 0;
     let mut worker_gen: u64 = 0;
+    let stream_error = Arc::new(AtomicBool::new(false));
     let mut last_tick: u64 = callback_ticks.load(Ordering::Relaxed);
     let mut stall_since: Option<Instant> = None;
+    let mut paused_since: Option<Instant> = None;
+    let mut last_reopen_attempt: Option<Instant> = None;
 
     let open_output = |pref_sr: u32| -> Result<OboeOutput, String> {
         OboeOutput::open(
@@ -269,6 +272,7 @@ fn audio_worker(
                 ducked: Arc::clone(&ducked),
                 played_frames: Arc::clone(&played_frames),
                 callback_ticks: Arc::clone(&callback_ticks),
+                stream_error: Arc::clone(&stream_error),
             },
         )
     };
@@ -283,22 +287,51 @@ fn audio_worker(
 
     let reopen_stream = |output: &mut Option<OboeOutput>,
                          active: &mut Option<ActiveDecoder>,
+                         next_dec: &mut Option<ActiveDecoder>,
+                         pending: &mut Vec<[f32; 2]>,
+                         pending_pos: &mut usize,
+                         dsp: &mut DspChain,
                          current_sr: &Arc<AtomicU32>,
                          callback_ticks: &Arc<AtomicU64>,
                          last_tick: &mut u64,
                          stall_since: &mut Option<Instant>|
      -> Result<(), String> {
-        let sr = {
+        let prev_sr = {
             let sr = current_sr.load(Ordering::Relaxed);
             if sr >= 8_000 { sr } else { 48_000 }
         };
         *output = None;
-        let new_out = open_output(sr)?;
+        let new_out = open_output(prev_sr)?;
         let actual_sr = new_out.sample_rate();
         current_sr.store(actual_sr, Ordering::Relaxed);
+        let sr_changed = actual_sr != prev_sr;
+        if sr_changed {
+            // Hardware mixer chose a different rate than what was pre-buffered while paused;
+            // flush stale-rate frames and seek decoder back to the exact current position.
+            ring.request_flush();
+            pending.clear();
+            *pending_pos = 0;
+            dsp.reset();
+        }
         if let Some(ref mut a) = active {
             a.src_sr = a.dec.format().sample_rate;
             a.resampler = build_resampler(a.src_sr, actual_sr);
+            if sr_changed {
+                let base = f64::from_bits(base_pos_bits.load(Ordering::Relaxed));
+                let frames = played_frames.load(Ordering::Relaxed) as f64;
+                let cur_pos = (base + frames / (prev_sr.max(1) as f64)).max(0.0);
+                if a.dec.seek(cur_pos).is_ok() {
+                    a.decoded_eof = false;
+                    base_pos_bits.store(cur_pos.to_bits(), Ordering::Relaxed);
+                    played_frames.store(0, Ordering::Relaxed);
+                }
+            }
+        }
+        if sr_changed {
+            if let Some(ref mut nd) = next_dec {
+                nd.src_sr = nd.dec.format().sample_rate;
+                nd.resampler = build_resampler(nd.src_sr, actual_sr);
+            }
         }
         *output = Some(new_out);
         *last_tick = callback_ticks.load(Ordering::Relaxed);
@@ -322,10 +355,12 @@ fn audio_worker(
                     pending_pos = 0;
                     has_active.store(false, Ordering::Release);
                     paused.store(true, Ordering::Release);
-                    ring.request_flush();
+                    output = None;
+                    ring.clear_when_stopped();
                     played_frames.store(0, Ordering::Relaxed);
                     base_pos_bits.store(0.0_f64.to_bits(), Ordering::Relaxed);
                     stall_since = None;
+                    paused_since = None;
                 }
                 EngineCmd::SetDsp(p) => dsp.update_params(p),
                 EngineCmd::SetGapless(g) => gapless = g,
@@ -338,15 +373,26 @@ fn audio_worker(
                     ensure_output_now = true;
                 }
                 EngineCmd::ReopenOutput => {
-                    if let Err(e) = reopen_stream(
+                    if paused.load(Ordering::Acquire) {
+                        output = None;
+                        stall_since = None;
+                        paused_since = None;
+                    } else if let Err(e) = reopen_stream(
                         &mut output,
                         &mut active,
+                        &mut next_dec,
+                        &mut pending,
+                        &mut pending_pos,
+                        &mut dsp,
                         &current_sr,
                         &callback_ticks,
                         &mut last_tick,
                         &mut stall_since,
                     ) {
+                        last_reopen_attempt = Some(Instant::now());
                         on_event(AndroidEngineEvent::Error(e));
+                    } else {
+                        last_reopen_attempt = None;
                     }
                 }
                 EngineCmd::Seek(sec) => {
@@ -360,7 +406,11 @@ fn audio_worker(
                 } => {
                     worker_gen = load_seq;
                     pending_seek = None;
-                    ring.request_flush();
+                    if output.is_none() {
+                        ring.clear_when_stopped();
+                    } else {
+                        ring.request_flush();
+                    }
                     pending.clear();
                     pending_pos = 0;
                     dsp.reset();
@@ -380,8 +430,12 @@ fn audio_worker(
                             } else {
                                 48_000
                             };
-                            let needs_open =
-                                output.as_ref().map(|o| !o.is_healthy()).unwrap_or(true);
+                            // Never open an Oboe/AAudio stream while paused (e.g. cold-boot
+                            // restoreSession before audio focus / HAL routing settles).
+                            let should_open_now = !paused.load(Ordering::Acquire);
+                            let needs_open = should_open_now
+                                && (stream_error.load(Ordering::Acquire)
+                                    || output.as_ref().map(|o| !o.is_healthy()).unwrap_or(true));
                             if needs_open {
                                 output = None;
                                 match open_output(pref_sr) {
@@ -389,13 +443,18 @@ fn audio_worker(
                                         current_sr.store(o.sample_rate(), Ordering::Relaxed);
                                         output = Some(o);
                                         last_tick = callback_ticks.load(Ordering::Relaxed);
+                                        last_reopen_attempt = None;
                                     }
                                     Err(e) => {
-                                        has_active.store(false, Ordering::Release);
+                                        // Keep decoder active so the recovery watchdog retries once
+                                        // Android's post-boot AudioFlinger HAL finishes starting.
+                                        last_reopen_attempt = Some(Instant::now());
                                         on_event(AndroidEngineEvent::Error(e));
-                                        continue;
                                     }
                                 }
+                            } else if !should_open_now && output.is_none() {
+                                let target_sr = if pref_sr == 44_100 { 44_100 } else { 48_000 };
+                                current_sr.store(target_sr, Ordering::Relaxed);
                             }
                             let out_sr = {
                                 let sr = current_sr.load(Ordering::Relaxed);
@@ -430,35 +489,64 @@ fn audio_worker(
             continue;
         }
 
-        // Auto-recover if Android AudioFlinger disconnected or silently stalled the Oboe stream.
+        // Auto-recover if Android AudioFlinger disconnected, errored, or silently stalled the Oboe
+        // stream; and cleanly release the Oboe stream after 1.5s of pause so cold-boot, Doze, or
+        // route switches never leave a stale silent stream open.
         let is_playing = !paused.load(Ordering::Acquire);
-        if is_playing || ensure_output_now {
-            let unhealthy = output.as_ref().map(|o| !o.is_healthy()).unwrap_or(active.is_some());
-            if unhealthy && active.is_some() {
-                let _ = reopen_stream(
+        if is_playing {
+            paused_since = None;
+            let had_error = stream_error.load(Ordering::Acquire);
+            let unhealthy = had_error
+                || output.as_ref().map(|o| !o.is_healthy()).unwrap_or(active.is_some());
+            let backoff_ok = ensure_output_now
+                || last_reopen_attempt
+                    .map(|t| t.elapsed() >= Duration::from_millis(300))
+                    .unwrap_or(true);
+            if unhealthy && active.is_some() && backoff_ok {
+                if reopen_stream(
                     &mut output,
                     &mut active,
+                    &mut next_dec,
+                    &mut pending,
+                    &mut pending_pos,
+                    &mut dsp,
                     &current_sr,
                     &callback_ticks,
                     &mut last_tick,
                     &mut stall_since,
-                );
-            } else if is_playing && active.is_some() && !ring.is_empty() {
+                )
+                .is_ok()
+                {
+                    last_reopen_attempt = None;
+                } else {
+                    last_reopen_attempt = Some(Instant::now());
+                }
+            } else if is_playing && active.is_some() && !ring.is_empty() && output.is_some() {
                 let now_tick = callback_ticks.load(Ordering::Relaxed);
                 if now_tick != last_tick {
                     last_tick = now_tick;
                     stall_since = None;
                 } else {
                     let started = *stall_since.get_or_insert_with(Instant::now);
-                    if started.elapsed() >= Duration::from_millis(600) {
-                        let _ = reopen_stream(
+                    if started.elapsed() >= Duration::from_millis(600) && backoff_ok {
+                        if reopen_stream(
                             &mut output,
                             &mut active,
+                            &mut next_dec,
+                            &mut pending,
+                            &mut pending_pos,
+                            &mut dsp,
                             &current_sr,
                             &callback_ticks,
                             &mut last_tick,
                             &mut stall_since,
-                        );
+                        )
+                        .is_ok()
+                        {
+                            last_reopen_attempt = None;
+                        } else {
+                            last_reopen_attempt = Some(Instant::now());
+                        }
                     }
                 }
             } else {
@@ -466,6 +554,17 @@ fn audio_worker(
             }
         } else {
             stall_since = None;
+            last_reopen_attempt = None;
+            if output.is_some() {
+                let since = *paused_since.get_or_insert_with(Instant::now);
+                // Close Oboe after 1.5s paused (well past the 25ms click-free fade-out)
+                if since.elapsed() >= Duration::from_millis(1500) {
+                    output = None;
+                    paused_since = None;
+                }
+            } else {
+                paused_since = None;
+            }
         }
 
         // Execute coalesced seek immediately before decoding the next chunk
@@ -476,7 +575,11 @@ fn audio_worker(
                 } else {
                     raw_sec.max(0.0)
                 };
-                ring.request_flush();
+                if output.is_none() {
+                    ring.clear_when_stopped();
+                } else {
+                    ring.request_flush();
+                }
                 pending.clear();
                 pending_pos = 0;
                 dsp.reset();
@@ -497,7 +600,11 @@ fn audio_worker(
                 } else {
                     raw_sec.max(0.0)
                 };
-                ring.request_flush();
+                if output.is_none() {
+                    ring.clear_when_stopped();
+                } else {
+                    ring.request_flush();
+                }
                 pending.clear();
                 pending_pos = 0;
                 dsp.reset();

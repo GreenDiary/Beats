@@ -69,6 +69,16 @@ impl SpscAudioRing {
         self.flush_gen.fetch_add(1, Ordering::Release);
     }
 
+    /// Immediately advance `head` to `tail` when no consumer audio stream is running
+    /// (e.g. Oboe output is closed while paused) so repeated seeks never fill the ring.
+    #[inline]
+    pub fn clear_when_stopped(&self) {
+        let tail = self.tail.load(Ordering::Relaxed);
+        self.drop_until.store(tail, Ordering::Release);
+        self.head.store(tail, Ordering::Release);
+        self.flush_gen.fetch_add(1, Ordering::Release);
+    }
+
     /// Push stereo frames into the ring (producer thread only). Returns number of frames pushed.
     #[inline]
     pub fn push_slice(&self, frames: &[[f32; 2]]) -> usize {
@@ -151,9 +161,10 @@ impl SpscAudioRing {
         self.head.store(head.wrapping_add(take), Ordering::Release);
     }
 
-    /// Pop a single stereo frame directly for zero-allocation real-time audio callbacks (e.g. Oboe).
+    /// Pop a single stereo frame if available (returns `None` on underrun) for zero-allocation
+    /// real-time audio callbacks so underruns never falsely advance `played_frames`.
     #[inline]
-    pub fn pop_stereo_or_silence(&self, local_gen: &mut u64) -> (f32, f32) {
+    pub fn pop_stereo(&self, local_gen: &mut u64) -> Option<(f32, f32)> {
         let mut head = self.head.load(Ordering::Relaxed);
         let cur_gen = self.flush_gen.load(Ordering::Acquire);
         if cur_gen != *local_gen {
@@ -167,12 +178,18 @@ impl SpscAudioRing {
         }
         let tail = self.tail.load(Ordering::Acquire);
         if tail == head {
-            return (0.0, 0.0);
+            return None;
         }
         // SAFETY: Producer published `[head .. tail)` with Release ordering.
         let f = unsafe { *self.buf[head & RING_MASK].get() };
         self.head.store(head.wrapping_add(1), Ordering::Release);
-        (f[0], f[1])
+        Some((f[0], f[1]))
+    }
+
+    /// Pop a single stereo frame directly for zero-allocation real-time audio callbacks (e.g. Oboe).
+    #[inline]
+    pub fn pop_stereo_or_silence(&self, local_gen: &mut u64) -> (f32, f32) {
+        self.pop_stereo(local_gen).unwrap_or((0.0, 0.0))
     }
 }
 

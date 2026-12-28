@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub struct OutputSharedState {
     pub ring: Arc<SpscAudioRing>,
     pub paused: Arc<AtomicBool>,
@@ -13,6 +14,7 @@ pub struct OutputSharedState {
     pub ducked: Arc<AtomicBool>,
     pub played_frames: Arc<AtomicU64>,
     pub callback_ticks: Arc<AtomicU64>,
+    pub stream_error: Arc<AtomicBool>,
 }
 
 #[cfg(target_os = "android")]
@@ -61,12 +63,15 @@ mod android_impl {
                     *out = (0.0, 0.0);
                     continue;
                 }
-                let (l, r) = self.shared.ring.pop_stereo_or_silence(&mut self.local_gen);
+                let popped = self.shared.ring.pop_stereo(&mut self.local_gen);
+                let (l, r) = popped.unwrap_or((0.0, 0.0));
                 if is_paused {
                     self.fade_gain = (self.fade_gain - self.fade_step).max(0.0);
                 } else {
                     self.fade_gain = (self.fade_gain + self.fade_step).min(1.0);
-                    played += 1;
+                    if popped.is_some() {
+                        played += 1;
+                    }
                 }
                 let g = target_vol * self.fade_gain;
                 let ol = l * g;
@@ -82,6 +87,22 @@ mod android_impl {
                     .fetch_add(played, Ordering::Relaxed);
             }
             DataCallbackResult::Continue
+        }
+
+        fn on_error_before_close(
+            &mut self,
+            _audio_stream: &mut dyn AudioOutputStreamSafe,
+            _error: Error,
+        ) {
+            self.shared.stream_error.store(true, Ordering::Release);
+        }
+
+        fn on_error_after_close(
+            &mut self,
+            _audio_stream: &mut dyn AudioOutputStreamSafe,
+            _error: Error,
+        ) {
+            self.shared.stream_error.store(true, Ordering::Release);
         }
     }
 
@@ -105,6 +126,7 @@ mod android_impl {
                 fade_gain: 0.0,
                 fade_step: 1.0 / fade_samples,
             };
+            shared.stream_error.store(false, Ordering::Release);
             let shared_fallback = OutputSharedState {
                 ring: Arc::clone(&shared.ring),
                 paused: Arc::clone(&shared.paused),
@@ -112,6 +134,7 @@ mod android_impl {
                 ducked: Arc::clone(&shared.ducked),
                 played_frames: Arc::clone(&shared.played_frames),
                 callback_ticks: Arc::clone(&shared.callback_ticks),
+                stream_error: Arc::clone(&shared.stream_error),
             };
             // Use PerformanceMode::None (standard music playback path) rather than PowerSaving,
             // which can silently stall on deep-buffer OEM HALs after silence/end-of-queue.

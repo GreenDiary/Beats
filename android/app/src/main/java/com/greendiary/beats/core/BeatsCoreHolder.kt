@@ -22,6 +22,7 @@ import androidx.core.content.ContextCompat
 import androidx.palette.graphics.Palette
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -192,12 +193,21 @@ object BeatsCoreHolder {
         }
     }
 
+    @Volatile
+    private var routeReopenJob: Job? = null
+
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
             if (!initialized || addedDevices.isNullOrEmpty()) return
             val hasOutput = addedDevices.any { it.isSink }
             if (hasOutput && _playback.value.isPlaying) {
-                core.reopenOutput()
+                routeReopenJob?.cancel()
+                routeReopenJob = scope.launch {
+                    delay(200)
+                    if (initialized && _playback.value.isPlaying) {
+                        core.reopenOutput()
+                    }
+                }
             }
         }
 

@@ -2,12 +2,6 @@ name: Build & Release Beats Android
 
 on:
   push:
-    branches: ["android-*", "main"]
-    paths:
-      - "crates/beats-core/**"
-      - "crates/beats-android-ffi/**"
-      - "android/**"
-      - ".github/workflows/android-build.yml"
     tags:
       - "android-v*"
   workflow_dispatch:
@@ -44,8 +38,8 @@ jobs:
             echo "Tag release detected: android-v$RAW_VER (versionCode=$VER_CODE)"
           else
             echo "is_tag=false" >> "$GITHUB_OUTPUT"
-            echo "version_name=1.0.2" >> "$GITHUB_OUTPUT"
-            echo "version_code=10002" >> "$GITHUB_OUTPUT"
+            echo "version_name=1.0.3" >> "$GITHUB_OUTPUT"
+            echo "version_code=10003" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Install Rust toolchain (aarch64-linux-android)

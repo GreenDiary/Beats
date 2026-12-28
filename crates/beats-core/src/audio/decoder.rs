@@ -88,9 +88,10 @@ fn soft_limit_downmix(s: f32) -> f32 {
     }
 }
 
-/// Constant-power (L2/RMS) ITU-R BS.775 stereo downmix for RFC 7845 Mapping Family 1
-/// (Vorbis channel order). Preserves perceived loudness relative to 2-channel stereo
-/// (+4.65 dB over L1 peak-sum for 5.1) while `soft_limit_downmix` prevents clipping.
+/// Un-attenuated ITU-R BS.775 / FFmpeg `-ac 2` stereo downmix for RFC 7845 Mapping Family 1
+/// (Vorbis channel order). Matches 2-channel stereo perceived loudness on 5.1/6.1/7.1 surround
+/// masters (+3.01 dB over RMS-attenuated downmix on 5.1) while `soft_limit_downmix` transparently
+/// protects rare simultaneous multi-channel transients from clipping.
 ///   1ch: [M]
 ///   2ch: [FL, FR]
 ///   3ch: [FL, FC, FR]
@@ -102,11 +103,6 @@ fn soft_limit_downmix(s: f32) -> f32 {
 #[inline]
 fn downmix_vorbis_order_to_stereo(frame: &[f32], gain: f32) -> [f32; 2] {
     const SQRT_HALF: f32 = 0.707_106_78;
-    // Constant-power L2 (RMS) normalization factors: 1 / sqrt(sum(w_i^2))
-    const RMS_3_4: f32 = 0.816_496_58;  // 1 / sqrt(1.0 + 0.5) = 1 / sqrt(1.5)
-    const RMS_5_1: f32 = 0.707_106_78;  // 1 / sqrt(1.0 + 0.5 + 0.5) = 1 / sqrt(2.0)
-    const RMS_6_1: f32 = 0.685_994_34;  // 1 / sqrt(1.0 + 0.5 + 0.5 + 0.125) = 1 / sqrt(2.125)
-    const RMS_7_1: f32 = 0.632_455_53;  // 1 / sqrt(1.0 + 0.5 + 0.5 + 0.5) = 1 / sqrt(2.5)
     match frame.len() {
         0 => [0.0, 0.0],
         1 => {
@@ -118,40 +114,40 @@ fn downmix_vorbis_order_to_stereo(frame: &[f32], gain: f32) -> [f32; 2] {
             // FL, FC, FR
             let c = frame[1] * SQRT_HALF;
             [
-                soft_limit_downmix((frame[0] + c) * RMS_3_4 * gain),
-                soft_limit_downmix((frame[2] + c) * RMS_3_4 * gain),
+                soft_limit_downmix((frame[0] + c) * gain),
+                soft_limit_downmix((frame[2] + c) * gain),
             ]
         }
         4 => {
             // FL, FR, RL, RR
             [
-                soft_limit_downmix((frame[0] + frame[2] * SQRT_HALF) * RMS_3_4 * gain),
-                soft_limit_downmix((frame[1] + frame[3] * SQRT_HALF) * RMS_3_4 * gain),
+                soft_limit_downmix((frame[0] + frame[2] * SQRT_HALF) * gain),
+                soft_limit_downmix((frame[1] + frame[3] * SQRT_HALF) * gain),
             ]
         }
         5 | 6 => {
             // 5.0: FL, FC, FR, RL, RR | 5.1: FL, FC, FR, RL, RR, LFE (LFE excluded per BS.775)
             let c = frame[1] * SQRT_HALF;
             [
-                soft_limit_downmix((frame[0] + c + frame[3] * SQRT_HALF) * RMS_5_1 * gain),
-                soft_limit_downmix((frame[2] + c + frame[4] * SQRT_HALF) * RMS_5_1 * gain),
+                soft_limit_downmix((frame[0] + c + frame[3] * SQRT_HALF) * gain),
+                soft_limit_downmix((frame[2] + c + frame[4] * SQRT_HALF) * gain),
             ]
         }
         7 => {
             // 6.1: FL, FC, FR, SL, SR, BC, LFE
             let c = frame[1] * SQRT_HALF;
-            let bc = frame[5] * (0.5 * SQRT_HALF);
+            let bc = frame[5] * 0.5;
             [
-                soft_limit_downmix((frame[0] + c + frame[3] * SQRT_HALF + bc) * RMS_6_1 * gain),
-                soft_limit_downmix((frame[2] + c + frame[4] * SQRT_HALF + bc) * RMS_6_1 * gain),
+                soft_limit_downmix((frame[0] + c + frame[3] * SQRT_HALF + bc) * gain),
+                soft_limit_downmix((frame[2] + c + frame[4] * SQRT_HALF + bc) * gain),
             ]
         }
         _ => {
-            // 7.1+: FL, FC, FR, SL, SR, RL, RR, LFE
+            // 7.1+: FL, FC, FR, SL, SR, RL, RR, LFE (0.5 per surround pair keeps 7.1 == 5.1 energy)
             let c = frame[1] * SQRT_HALF;
             [
-                soft_limit_downmix((frame[0] + c + (frame[3] + frame[5]) * SQRT_HALF) * RMS_7_1 * gain),
-                soft_limit_downmix((frame[2] + c + (frame[4] + frame[6]) * SQRT_HALF) * RMS_7_1 * gain),
+                soft_limit_downmix((frame[0] + c + (frame[3] + frame[5]) * 0.5) * gain),
+                soft_limit_downmix((frame[2] + c + (frame[4] + frame[6]) * 0.5) * gain),
             ]
         }
     }
@@ -208,13 +204,15 @@ fn build_symphonia_downmix_weights(channels: Channels, ch_count: usize) -> Vec<[
         }
     }
 
-    // Constant-power (L2 / RMS) normalization preserves perceived loudness across 5.1/6.1/7.1
-    // (+4.65 dB over L1 peak-sum for 5.1), paired with `soft_limit_downmix` for zero clipping.
+    // Match un-attenuated ITU-R BS.775 / FFmpeg `-ac 2` loudness (target RMS <= sqrt(2.0) = 1.4142)
+    // so 5.1/6.1/7.1 tracks match 2-channel stereo perceived loudness without attenuation, while
+    // `soft_limit_downmix` caps rare simultaneous peaks cleanly below 0 dBFS.
+    const SURROUND_RMS_CEIL: f32 = 1.414_213_6; // sqrt(2.0): exact un-attenuated 5.1 BS.775 energy
     let rms_l: f32 = weights.iter().map(|w| w[0] * w[0]).sum::<f32>().sqrt();
     let rms_r: f32 = weights.iter().map(|w| w[1] * w[1]).sum::<f32>().sqrt();
-    let norm = rms_l.max(rms_r).max(1.0);
-    if norm > 1.0 {
-        let inv = 1.0 / norm;
+    let max_rms = rms_l.max(rms_r);
+    if max_rms > SURROUND_RMS_CEIL {
+        let inv = SURROUND_RMS_CEIL / max_rms;
         for w in &mut weights {
             w[0] *= inv;
             w[1] *= inv;
