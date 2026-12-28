@@ -71,7 +71,26 @@ fn sanitize_sample(s: f32) -> f32 {
     }
 }
 
-/// ITU-R BS.775 stereo downmix for RFC 7845 Mapping Family 1 (Vorbis channel order):
+/// Transparent C1-continuous soft-knee peak limiter for multi-channel downmixes:
+/// 100% linear (bit-transparent) below 0.88 (-1.1 dBFS), smoothly saturating rare
+/// simultaneous multi-channel transients into [0.88, 0.995] with zero hard clipping.
+#[inline]
+fn soft_limit_downmix(s: f32) -> f32 {
+    let s = sanitize_sample(s);
+    const KNEE: f32 = 0.88;
+    const HEADROOM: f32 = 0.115;
+    let a = s.abs();
+    if a <= KNEE {
+        s
+    } else {
+        let over = (a - KNEE) / HEADROOM;
+        s.signum() * (KNEE + HEADROOM * over.tanh())
+    }
+}
+
+/// Constant-power (L2/RMS) ITU-R BS.775 stereo downmix for RFC 7845 Mapping Family 1
+/// (Vorbis channel order). Preserves perceived loudness relative to 2-channel stereo
+/// (+4.65 dB over L1 peak-sum for 5.1) while `soft_limit_downmix` prevents clipping.
 ///   1ch: [M]
 ///   2ch: [FL, FR]
 ///   3ch: [FL, FC, FR]
@@ -83,54 +102,59 @@ fn sanitize_sample(s: f32) -> f32 {
 #[inline]
 fn downmix_vorbis_order_to_stereo(frame: &[f32], gain: f32) -> [f32; 2] {
     const SQRT_HALF: f32 = 0.707_106_78;
-    let (l, r) = match frame.len() {
-        0 => (0.0, 0.0),
-        1 => (frame[0], frame[0]),
-        2 => (frame[0], frame[1]),
+    // Constant-power L2 (RMS) normalization factors: 1 / sqrt(sum(w_i^2))
+    const RMS_3_4: f32 = 0.816_496_58;  // 1 / sqrt(1.0 + 0.5) = 1 / sqrt(1.5)
+    const RMS_5_1: f32 = 0.707_106_78;  // 1 / sqrt(1.0 + 0.5 + 0.5) = 1 / sqrt(2.0)
+    const RMS_6_1: f32 = 0.685_994_34;  // 1 / sqrt(1.0 + 0.5 + 0.5 + 0.125) = 1 / sqrt(2.125)
+    const RMS_7_1: f32 = 0.632_455_53;  // 1 / sqrt(1.0 + 0.5 + 0.5 + 0.5) = 1 / sqrt(2.5)
+    match frame.len() {
+        0 => [0.0, 0.0],
+        1 => {
+            let v = sanitize_sample(frame[0] * gain);
+            [v, v]
+        }
+        2 => [sanitize_sample(frame[0] * gain), sanitize_sample(frame[1] * gain)],
         3 => {
             // FL, FC, FR
-            const INV: f32 = 1.0 / (1.0 + SQRT_HALF);
             let c = frame[1] * SQRT_HALF;
-            ((frame[0] + c) * INV, (frame[2] + c) * INV)
+            [
+                soft_limit_downmix((frame[0] + c) * RMS_3_4 * gain),
+                soft_limit_downmix((frame[2] + c) * RMS_3_4 * gain),
+            ]
         }
         4 => {
             // FL, FR, RL, RR
-            const INV: f32 = 1.0 / (1.0 + SQRT_HALF);
-            (
-                (frame[0] + frame[2] * SQRT_HALF) * INV,
-                (frame[1] + frame[3] * SQRT_HALF) * INV,
-            )
+            [
+                soft_limit_downmix((frame[0] + frame[2] * SQRT_HALF) * RMS_3_4 * gain),
+                soft_limit_downmix((frame[1] + frame[3] * SQRT_HALF) * RMS_3_4 * gain),
+            ]
         }
         5 | 6 => {
             // 5.0: FL, FC, FR, RL, RR | 5.1: FL, FC, FR, RL, RR, LFE (LFE excluded per BS.775)
-            const INV: f32 = 1.0 / (1.0 + 2.0 * SQRT_HALF);
             let c = frame[1] * SQRT_HALF;
-            (
-                (frame[0] + c + frame[3] * SQRT_HALF) * INV,
-                (frame[2] + c + frame[4] * SQRT_HALF) * INV,
-            )
+            [
+                soft_limit_downmix((frame[0] + c + frame[3] * SQRT_HALF) * RMS_5_1 * gain),
+                soft_limit_downmix((frame[2] + c + frame[4] * SQRT_HALF) * RMS_5_1 * gain),
+            ]
         }
         7 => {
             // 6.1: FL, FC, FR, SL, SR, BC, LFE
-            const INV: f32 = 1.0 / (1.0 + 2.5 * SQRT_HALF);
             let c = frame[1] * SQRT_HALF;
             let bc = frame[5] * (0.5 * SQRT_HALF);
-            (
-                (frame[0] + c + frame[3] * SQRT_HALF + bc) * INV,
-                (frame[2] + c + frame[4] * SQRT_HALF + bc) * INV,
-            )
+            [
+                soft_limit_downmix((frame[0] + c + frame[3] * SQRT_HALF + bc) * RMS_6_1 * gain),
+                soft_limit_downmix((frame[2] + c + frame[4] * SQRT_HALF + bc) * RMS_6_1 * gain),
+            ]
         }
         _ => {
             // 7.1+: FL, FC, FR, SL, SR, RL, RR, LFE
-            const INV: f32 = 1.0 / (1.0 + 3.0 * SQRT_HALF);
             let c = frame[1] * SQRT_HALF;
-            (
-                (frame[0] + c + (frame[3] + frame[5]) * SQRT_HALF) * INV,
-                (frame[2] + c + (frame[4] + frame[6]) * SQRT_HALF) * INV,
-            )
+            [
+                soft_limit_downmix((frame[0] + c + (frame[3] + frame[5]) * SQRT_HALF) * RMS_7_1 * gain),
+                soft_limit_downmix((frame[2] + c + (frame[4] + frame[6]) * SQRT_HALF) * RMS_7_1 * gain),
+            ]
         }
-    };
-    [sanitize_sample(l * gain), sanitize_sample(r * gain)]
+    }
 }
 
 /// Build normalized ITU-R BS.775 stereo downmix weights for Symphonia's ascending-bit channel order.
@@ -184,9 +208,11 @@ fn build_symphonia_downmix_weights(channels: Channels, ch_count: usize) -> Vec<[
         }
     }
 
-    let sum_l: f32 = weights.iter().map(|w| w[0]).sum();
-    let sum_r: f32 = weights.iter().map(|w| w[1]).sum();
-    let norm = sum_l.max(sum_r).max(1.0);
+    // Constant-power (L2 / RMS) normalization preserves perceived loudness across 5.1/6.1/7.1
+    // (+4.65 dB over L1 peak-sum for 5.1), paired with `soft_limit_downmix` for zero clipping.
+    let rms_l: f32 = weights.iter().map(|w| w[0] * w[0]).sum::<f32>().sqrt();
+    let rms_r: f32 = weights.iter().map(|w| w[1] * w[1]).sum::<f32>().sqrt();
+    let norm = rms_l.max(rms_r).max(1.0);
     if norm > 1.0 {
         let inv = 1.0 / norm;
         for w in &mut weights {
@@ -513,7 +539,7 @@ impl SymphoniaDecoder {
                                     l += s * w[0];
                                     r += s * w[1];
                                 }
-                                self.pending.push([sanitize_sample(l), sanitize_sample(r)]);
+                                self.pending.push([soft_limit_downmix(l), soft_limit_downmix(r)]);
                             }
                         }
                         if !self.pending.is_empty() {

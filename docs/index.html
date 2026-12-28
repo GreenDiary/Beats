@@ -1,483 +1,233 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Beats — Lightweight Native Rust Music Player for Windows 11</title>
-  <meta name="description" content="Beats is a fast, borderless, bit-perfect desktop music player for Windows 11 built in Rust. ~20 MB packaged app, 55–60 MB active RAM (15–20 MB idle), WASAPI Exclusive Mode, 10-band parametric EQ, EBU R128 analyzer, synced lyrics, and YouTube Music streaming." />
-  <meta name="theme-color" content="#000000" />
-  <link rel="icon" type="image/png" href="beats.png" />
-  <link rel="stylesheet" href="styles.css" />
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Beats: native music player for Windows and Android</title>
+<meta name="description" content="Beats is a free, open-source, local-first lossless music player for Windows 11 and Android, with a 10-band EQ and synced lyrics.">
+<link rel="icon" href="beats.png">
+<link rel="apple-touch-icon" href="beats.png">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700&family=Figtree:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#000;--panel:#121212;--line:#2a2a2a;--ink:#f4f4f4;--mute:#a7a7ad;--go:#1ed978;--glow:#3b1d55;color-scheme:dark}
+*{box-sizing:border-box;margin:0}html{scroll-behavior:smooth}
+body{background:var(--bg);color:var(--ink);font:400 1.05rem/1.6 Figtree,system-ui,sans-serif}
+h1,h2,h3{font-family:"Bricolage Grotesque",system-ui,sans-serif;line-height:1.05;letter-spacing:-.02em}
+h1{font-size:clamp(2.8rem,8vw,6.5rem);max-width:13ch}h2{font-size:clamp(2rem,4.5vw,3.4rem);max-width:18ch;margin-bottom:1rem}h3{font-size:1.35rem;margin-bottom:.4rem}
+p{max-width:62ch;color:var(--mute)}a{color:inherit}img{max-width:100%;display:block;height:auto}
+.w{width:min(1160px,100% - 2.5rem);margin:auto}section{padding:6rem 0 0;scroll-margin-top:1rem}
+nav{display:flex;gap:1.5rem;align-items:center;padding:1.2rem 0;flex-wrap:wrap}nav a{text-decoration:none}nav b{margin-right:auto;font-size:1.3rem}
+.hero{background:radial-gradient(70% 60% at 75% 65%,var(--glow),transparent 70%)}
+.hero p{font-size:1.25rem;margin:1.4rem 0 2rem}
+.btn{display:inline-block;padding:.8rem 1.4rem;border-radius:99px;border:1px solid var(--line);text-decoration:none;font-weight:600;background:var(--panel)}
+.btn.main{background:var(--go);border-color:var(--go);color:#000}.btn[aria-disabled]{opacity:.55;cursor:default}
+.row{display:flex;gap:.8rem;flex-wrap:wrap}
+a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var(--go);outline-offset:3px}
+.usp{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:2rem;margin-top:2.5rem}.usp div{border-top:2px solid var(--go);padding-top:1rem}
+.tabs{display:flex;gap:.5rem;margin:1.5rem 0}button{font:600 1rem Figtree,sans-serif;color:var(--ink);background:none;border:1px solid var(--line);border-radius:99px;padding:.55rem 1.2rem;cursor:pointer}button[aria-pressed=true]{background:var(--ink);color:#000}
+.split{display:grid;grid-template-columns:3fr 2fr;gap:3rem;align-items:center}.split img{max-height:560px;margin:auto}
+[hidden]{display:none!important}ul{padding-left:1.1rem}li{margin:.55rem 0}
+details{border-bottom:1px solid var(--line);padding:1rem 0}summary{cursor:pointer;font-weight:600;font-size:1.15rem}details p{margin-top:.5rem}
+.scroll{overflow-x:auto;margin-top:1.5rem}table{width:100%;border-collapse:collapse;min-width:540px}td,th{text-align:left;padding:.7rem .5rem;border-bottom:1px solid var(--line)}td+td{color:var(--mute)}
+.shots{display:grid;gap:1.25rem;margin-top:2rem}.shots img{border-radius:14px;border:1px solid var(--line)}.two{display:grid;grid-template-columns:1fr 1fr;gap:1.25rem}
+.get{display:grid;grid-template-columns:1fr 1fr;gap:1.25rem;margin-top:2rem}.get>div{background:var(--panel);border-radius:20px;padding:2rem}.get .row{margin-top:1.5rem}
+footer{margin-top:6rem;padding:2rem 0;border-top:1px solid var(--line);color:var(--mute)}
+@media(max-width:760px){.split,.two,.get{grid-template-columns:1fr}section{padding-top:4rem}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+
+html{overflow-x:clip}body{transition:background-color .8s}
+.hero{position:relative;overflow:clip}.hero>.w{position:relative}
+#wave{position:absolute;inset:0;width:100%;height:100%;opacity:.55}
+.line{display:block;overflow:hidden;padding-bottom:.08em}.line span{display:block;animation:rise 1s cubic-bezier(.16,1,.3,1) both;animation-delay:calc(var(--i)*.14s)}
+@keyframes rise{from{transform:translateY(110%) rotate(3deg)}}
+.stage{position:relative;margin-top:3rem;perspective:1200px;padding-bottom:2rem}
+.stage img{will-change:transform;transform:translate3d(calc(var(--mx,0)*var(--d)*1px),calc(var(--s,0)*var(--v)*1px),0) rotateY(calc(var(--mx,0)*3deg))}
+.lap{width:82%;--d:-14;--v:60}.pho{position:absolute;right:0;bottom:0;width:36%;--d:30;--v:-150}
+.track{display:grid;grid-template-columns:1.7fr 1fr;gap:3rem}
+.screen{position:sticky;top:18vh;height:64vh}
+.screen img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;clip-path:inset(0 0 0 100%);transform:scale(1.15);transition:clip-path .9s cubic-bezier(.77,0,.18,1),transform 1.2s cubic-bezier(.16,1,.3,1)}
+.screen img:not(.on){pointer-events:none}.screen img.on{clip-path:inset(0);transform:none}
+.step{min-height:70vh;display:flex;flex-direction:column;justify-content:center;opacity:.25;transition:opacity .4s}.step.on{opacity:1}.step img{display:none;border-radius:12px;margin-bottom:1rem}
+#eq{display:grid;grid-template-columns:repeat(10,1fr);gap:clamp(2px,1vw,14px)}
+#eq label{display:grid;justify-items:center;gap:.6rem;font-size:.8rem;color:var(--mute)}
+#eq input{writing-mode:vertical-lr;direction:rtl;height:220px;width:100%;accent-color:var(--go)}
+::view-transition-old(pane){animation:.35s both out}::view-transition-new(pane){animation:.6s .15s both in}
+@keyframes out{to{opacity:0;transform:translateX(-60px);filter:blur(10px)}}@keyframes in{from{opacity:0;transform:translateX(60px);filter:blur(10px)}}
+.split{view-transition-name:pane}
+@media(max-width:760px){.track{display:block}.screen{display:none}.step{min-height:0;opacity:1;margin-top:2.5rem}.step img{display:block}}
+@media(prefers-reduced-motion:reduce){*,::view-transition-old(pane),::view-transition-new(pane){animation:none!important;transition:none!important}.stage img{transform:none}}
+.brand{display:flex;align-items:center;gap:.6rem}.brand img{transition:transform .5s cubic-bezier(.34,1.56,.64,1)}.brand:hover img{transform:rotate(-10deg) scale(1.12)}
+.wide img{width:100%;border-radius:18px;border:1px solid var(--line)}
+@media(min-width:1000px){
+.hero>.w:not(nav){display:grid;grid-template-columns:5fr 7fr;column-gap:2rem;align-content:center;min-height:calc(100svh - 90px);width:min(1360px,100% - 3rem)}
+.hero h1{grid-column:1;font-size:clamp(3rem,4.6vw,4.6rem)}.hero .w>p,.hero .w>.row{grid-column:1}.hero .w>p{font-size:1.1rem}
+.stage{grid-column:2;grid-row:1/4;align-self:center;margin:0}}
+@media(min-width:761px){.story{width:min(1500px,100vw - 3rem);margin-left:50%;transform:translateX(-50%)}.story h2{max-width:none}.track{grid-template-columns:3.2fr 1fr;gap:2rem}.screen{top:12vh;height:76vh}}
+.wide h2{max-width:none}.wide img,.screen img,.step img{cursor:zoom-in}
+dialog{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border:0;padding:0;background:#000;overflow:auto}
+dialog img{width:max(100%,900px);max-width:none;margin:4rem auto 1rem}dialog button{position:fixed;top:1rem;right:1rem;background:#000}
+@media(max-width:600px){table{min-width:0;font-size:.85rem}nav{gap:.9rem;font-size:.95rem}nav b{width:100%}}
+</style>
 </head>
 <body>
-  <!-- Sticky Navigation -->
-  <header class="navbar">
-    <div class="container nav-inner">
-      <a href="#top" class="brand">
-        <img src="beats.png" alt="Beats Logo" width="32" height="32" />
-        <span>Beats</span>
-      </a>
-      <nav class="nav-links" aria-label="Primary navigation">
-        <a href="#performance">Performance</a>
-        <a href="#features">Features</a>
-        <a href="#codecs">Codecs &amp; Audio</a>
-        <a href="#screenshots">Screenshots</a>
-        <a href="#download">Download</a>
-      </nav>
-      <div class="nav-actions">
-        <a class="btn btn-ghost btn-sm" href="https://github.com/GreenDiary/Beats" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn btn-primary btn-sm" href="#download">Download</a>
-      </div>
-    </div>
-  </header>
+<header class="hero"><canvas id="wave" aria-hidden="true"></canvas>
+<nav class="w"><b class="brand"><img src="beats.png" alt="" width="40" height="40">Beats</b><a href="#features">Features</a><a href="#formats">Formats</a><a href="#screens">Screens</a><a href="#download">Download</a><a href="https://github.com/GreenDiary/Beats">GitHub</a></nav>
+<div class="w">
+<h1><span class="line" style="--i:0"><span>Your music,</span></span> <span class="line" style="--i:1"><span>on your desk</span></span> <span class="line" style="--i:2"><span>and in your pocket.</span></span></h1>
+<p>Beats is a free, open-source, local-first music player for Windows 11 and Android. Play your own lossless library with synced lyrics and a 10-band EQ, without ads or a subscription.</p>
+<div class="row"><a class="btn main" data-get="setup" href="https://github.com/GreenDiary/Beats/releases/latest">Download for Windows</a><a class="btn" href="#download">Get it for Android</a></div>
+<div class="stage"><img class="lap" src="assets/windows.webp" alt="Beats on a Windows laptop"><img class="pho" src="assets/android.webp" alt="Beats on Android phones"></div>
+</div>
+</header>
+<main class="w">
+<section>
+<h2>Why choose Beats</h2>
+<p>It brings audiophile controls to your own files while staying small and private, with one familiar experience on two devices.</p>
+<div class="usp">
+<div><h3>Your library comes first</h3><p>Files stay on your device. The project reports zero telemetry and zero ads, and the code is MIT licensed.</p></div>
+<div><h3>Serious sound</h3><p>Bit-perfect WASAPI Exclusive output on Windows, Oboe/AAudio playback on Android, and a 10-band EQ on both.</p></div>
+<div><h3>Very light on Windows</h3><p>Native Rust, no bundled browser. About 20 MB packaged, 55–60 MB of RAM while playing and 15–20 MB idle.</p></div>
+</div>
+</section>
+<section class="wide" aria-label="Beats on Windows and Android"><img src="assets/overview.webp" alt="Beats on a Windows laptop and Android phones" width="2000" height="1125" loading="lazy"></section>
+<section id="features">
+<h2>Made for each screen</h2>
+<div class="tabs" role="group" aria-label="Platform"><button data-os="win" aria-pressed="true">Windows</button><button data-os="and" aria-pressed="false">Android</button></div>
+<div class="split" data-pane="win">
+<img src="assets/windows.webp" alt="Beats for Windows showing synced lyrics" loading="lazy">
+<ul>
+<li>WASAPI Exclusive mode, 44.1–192 kHz and above, with Shared mode fallback</li>
+<li>Gapless playback, optional crossfade and EBU R128 loudness leveling</li>
+<li>Live RMS, peak, LUFS and dynamic range meters</li>
+<li>10-band parametric EQ with 14 presets, preamp, bass boost, stereo width and balance</li>
+<li>Embedded, .lrc and LRCLIB synced lyrics with click-to-seek</li>
+<li>Batch tag editor, watched folders, instant search (Ctrl+K) and 8 Smart Lists</li>
+<li>YouTube Music streaming, YouTube and Spotify playlist import, offline downloads</li>
+<li>Snap layouts, taskbar controls, media keys, tray, F11 fullscreen and auto-updates</li>
+</ul>
+</div>
+<div class="split" data-pane="and" hidden>
+<img src="assets/android.webp" alt="Beats for Android home and player screens" loading="lazy">
+<ul>
+<li>Built with Jetpack Compose, with a dark AMOLED design</li>
+<li>Oboe/AAudio lossless playback</li>
+<li>Media3 integration and Android Auto support</li>
+<li>10-band EQ with presets, preamp and bass boost</li>
+<li>Synced lyrics with tap-to-seek</li>
+<li>Songs, albums, artists, playlists and instant search</li>
+<li>Cover-art colour glow and format badges such as FLAC and Opus</li>
+</ul>
+</div>
+</section>
+<section id="formats">
+<h2>Supported audio formats</h2>
+<p>This list describes the Windows build.</p>
+<div class="scroll"><table>
+<tr><th>Format</th><th>Type</th><th>Decoder</th></tr>
+<tr><td>FLAC (up to 24-bit/192 kHz)</td><td>Lossless</td><td>Native Symphonia</td></tr>
+<tr><td>ALAC (M4A)</td><td>Lossless</td><td>Native Symphonia</td></tr>
+<tr><td>WAV</td><td>Lossless</td><td>Native Symphonia</td></tr>
+<tr><td>AIFF, AIF</td><td>Lossless</td><td>Native Symphonia</td></tr>
+<tr><td>MP3</td><td>Lossy</td><td>Native Symphonia</td></tr>
+<tr><td>AAC, M4A</td><td>Lossy</td><td>Native Symphonia</td></tr>
+<tr><td>Opus, WebM</td><td>Lossy</td><td>Native Symphonia</td></tr>
+<tr><td>OGG Vorbis</td><td>Lossy</td><td>Native Symphonia</td></tr>
+<tr><td>APE</td><td>Lossless</td><td>Needs FFmpeg</td></tr>
+<tr><td>WavPack</td><td>Lossless or hybrid</td><td>Needs FFmpeg</td></tr>
+<tr><td>DSF (DSD, played as PCM)</td><td>Hi-Res</td><td>Needs FFmpeg</td></tr>
+<tr><td>WMA and network streams</td><td>Extended</td><td>Needs FFmpeg</td></tr>
+</table></div>
+</section>
+<section id="sound"><h2>Shape the sound</h2><p>Drag a band or pick a curve. This is a visual demo of the equalizer and plays no audio.</p>
+<div class="row" style="margin:1.5rem 0"><button data-eq="0,0,0,0,0,0,0,0,0,0">Flat</button><button data-eq="8,7,5,2,0,0,0,0,0,0">Bass lift</button><button data-eq="-2,-1,0,2,4,5,4,2,0,-1">Voice</button><button data-eq="0,0,0,0,0,1,2,4,6,7">Treble lift</button></div>
+<div id="eq"></div></section>
+<section id="screens" class="story"><h2>See it in use</h2><div class="track"><div class="screen"><img src="assets/eq.webp" alt="One equalizer, two devices"><img src="assets/library.webp" alt="A library that stays in order"><img src="assets/lyrics.webp" alt="Lyrics that keep time"><img src="assets/player.webp" alt="Cover art sets the mood"><img src="assets/search.webp" alt="Find it quickly"></div><div><div class="step" data-c="#4a1428"><img src="assets/eq.webp" alt=""><h3>One equalizer, two devices</h3><p>The same 10-band control on your desk and on your phone.</p></div><div class="step" data-c="#3b1d55"><img src="assets/library.webp" alt=""><h3>A library that stays in order</h3><p>Albums, artists and Smart Lists for large local collections.</p></div><div class="step" data-c="#24305e"><img src="assets/lyrics.webp" alt=""><h3>Lyrics that keep time</h3><p>Synced lines with live loudness meters on Windows. Click a line to jump there.</p></div><div class="step" data-c="#0c4a58"><img src="assets/player.webp" alt=""><h3>Cover art sets the mood</h3><p>The Android player takes its colour from the album you are playing.</p></div><div class="step" data-c="#0d4a30"><img src="assets/search.webp" alt=""><h3>Find it quickly</h3><p>Songs, albums and artists, one search away.</p></div></div></div></section>
+<section class="wide"><h2>The whole app at a glance</h2><img src="assets/catalog.webp" alt="Overview of Beats screens on Windows and Android" width="2000" height="1250" loading="lazy"></section>
+<section id="download">
+<h2>Download Beats</h2>
+<div class="get">
+<div><h3>Windows 11 (x64)</h3><p>The installer is best for daily use. The portable builds need no installation or admin rights.</p>
+<div class="row"><a class="btn main" data-get="setup" href="https://github.com/GreenDiary/Beats/releases/latest">Installer</a><a class="btn" data-get="exe" href="https://github.com/GreenDiary/Beats/releases/latest">Portable EXE</a><a class="btn" data-get="zip" href="https://github.com/GreenDiary/Beats/releases/latest">Portable ZIP</a></div></div>
+<div><h3>Android</h3><p id="apknote">The Android download is not available here yet.</p>
+<div class="row"><a class="btn" data-get="apk" aria-disabled="true">Download APK</a></div></div>
+</div>
+<details style="margin-top:2rem"><summary>Optional streaming and extra formats on Windows</summary><p>Local playback works out of the box. For streaming and playlist import, choose Download yt-dlp in Settings, then Streaming. For APE, WavPack, DSF and WMA, run <code>winget install Gyan.FFmpeg</code>.</p></details>
+</section>
+</main>
+<footer><div class="w row"><span class="brand"><img src="beats.png" alt="" width="28" height="28">Beats by GreenDiary</span><a href="https://github.com/GreenDiary/Beats/releases">Releases</a><a href="https://github.com/GreenDiary/Beats/blob/main/ARCHITECTURE.md">Architecture</a><a href="https://github.com/GreenDiary/Beats/blob/main/LICENSE">MIT License</a></div></footer>
+<dialog id="zoom" aria-label="Enlarged screenshot"><button>Close</button><img alt=""></dialog>
+<script>
+const zoom=document.getElementById('zoom'),big=zoom.querySelector('img');
+document.querySelectorAll('.wide img,.screen img,.step img').forEach(i=>{i.tabIndex=0;
+  const open=()=>{big.src=i.src;big.alt=i.alt;zoom.showModal()};i.onclick=open;i.onkeydown=e=>{if(e.key==='Enter')open()}});
+zoom.querySelector('button').onclick=()=>zoom.close();
 
-  <main id="top">
-    <!-- Hero Panel with Dynamic Cover-Art Glow -->
-    <section class="hero-wrap">
-      <div class="hero-panel" id="hero-panel">
-        <div class="hero-content">
-          <div class="version-pill">
-            <span class="eq-bars" aria-hidden="true"><span></span><span></span><span></span></span>
-            <span>Native Rust · Windows 11 x64 · <span data-version>v2.0.5</span></span>
-          </div>
-          <h1 class="hero-title">
-            Studio-grade audio.<br />
-            <span class="accent">Built natively in Rust.</span>
-          </h1>
-          <p class="hero-sub">
-            Beats is a borderless, ultra-lightweight desktop music player built natively in Rust — combining a lock-free audio engine, bit-perfect WASAPI Exclusive Mode, Hi-Res lossless &amp; DSD playback, real-time EBU R128 loudness metering, a 10-band parametric EQ, synced lyrics, and YouTube Music streaming in a compact ~20 MB app.
-          </p>
-          <div class="hero-cta">
-            <a id="hero-dl-btn" class="btn btn-primary" href="https://github.com/GreenDiary/Beats/releases/latest/download/Beats-2.0.5-setup-x64.exe">
-              Download for Windows 11
-            </a>
-            <a class="btn btn-white" href="#download">Portable &amp; All Options</a>
-            <a class="btn btn-ghost" href="https://github.com/GreenDiary/Beats/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture Docs</a>
-          </div>
-        </div>
+const calm=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const hero=document.querySelector('.hero'),stage=document.querySelector('.stage');
+addEventListener('pointermove',e=>{if(!calm)stage.style.setProperty('--mx',e.clientX/innerWidth-.5)});
+addEventListener('scroll',()=>{if(!calm&&innerWidth>760)stage.style.setProperty('--s',Math.min(scrollY/innerHeight,1))},{passive:true});
 
-        <!-- Interactive App Preview Stage -->
-        <div class="stage-frame">
-          <img id="stage-img" src="screenshots/home.png" alt="Beats — Home Dashboard" decoding="async" fetchpriority="high" />
-          <div class="stage-caption">
-            <span><strong id="stage-title">Home Dashboard</strong> — <span id="stage-desc">Quick-mix shortcuts, horizontal starter playlists, Discovery Mix autoplay, and adaptive cover-art glow.</span></span>
-            <span>Click a tab below to switch view &amp; ambient theme</span>
-          </div>
-        </div>
+// flowing waveform behind the hero; the pointer raises the amplitude nearby
+const cv=document.getElementById('wave'),g=cv.getContext('2d');let px=.7,live=true;
+addEventListener('pointermove',e=>px=e.clientX/innerWidth);
+new IntersectionObserver(([e])=>{if(e.isIntersecting&&!live){live=true;requestAnimationFrame(draw)}else live=e.isIntersecting}).observe(hero);
+function draw(t){
+  const w=cv.width=cv.clientWidth,H=cv.height=cv.clientHeight;
+  for(let k=0;k<14;k++){g.beginPath();g.strokeStyle=`hsla(${150+k*9},75%,55%,${.5-k*.025})`;
+    for(let x=0;x<=w+8;x+=8){const n=x/w,a=18+90*Math.exp(-((n-px)**2)*18);
+      g.lineTo(x,H*.55+Math.sin(n*9+t/900+k*.28)*a*Math.sin(n*3.14)+Math.sin(n*23-t/600+k*.5)*a*.22+k*5)}
+    g.stroke()}
+  if(live&&!calm)requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
 
-        <div class="stage-tabs" role="tablist" aria-label="App interface views">
-          <button class="stage-tab active" role="tab" aria-selected="true" data-view="home">Home</button>
-          <button class="stage-tab" role="tab" aria-selected="false" data-view="songs">Songs Library</button>
-          <button class="stage-tab" role="tab" aria-selected="false" data-view="queue">Live Queue</button>
-          <button class="stage-tab" role="tab" aria-selected="false" data-view="nowplaying">Now Playing &amp; Lyrics</button>
-          <button class="stage-tab" role="tab" aria-selected="false" data-view="equalizer">10-Band EQ</button>
-          <button class="stage-tab" role="tab" aria-selected="false" data-view="audio">WASAPI Audio</button>
-          <button class="stage-tab" role="tab" aria-selected="false" data-view="fullscreen">Fullscreen F11</button>
-        </div>
-      </div>
-    </section>
+// story: the step in the middle of the screen picks the image and page colour
+const steps=[...document.querySelectorAll('.step')],shots=[...document.querySelectorAll('.screen img')];
+const show=i=>{steps.forEach((s,n)=>s.classList.toggle('on',n===i));shots.forEach((s,n)=>s.classList.toggle('on',n===i))};
+show(0);
+const mid=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){const i=steps.indexOf(e.target);show(i);
+  if(innerWidth>760)document.body.style.backgroundColor=`color-mix(in srgb, ${e.target.dataset.c} 45%, #000)`}}),{rootMargin:'-50% 0px -50% 0px'});
+steps.forEach(s=>mid.observe(s));
+new IntersectionObserver(([e])=>{if(!e.isIntersecting)document.body.style.backgroundColor=''}).observe(document.querySelector('.track'));
 
-    <!-- Core Metrics Strip -->
-    <section class="section section-tight">
-      <div class="container">
-        <div class="metrics-grid reveal">
-          <div class="metric-card">
-            <div class="metric-value">55–60 MB</div>
-            <div class="metric-label">Active RAM · 15–20 MB Idle</div>
-            <p class="metric-desc">No Chromium browser engine. Virtualized lists, a bounded 96-slot LRU artwork cache, and automatic Windows working-set trimming drop idle RAM to 15–20 MB.</p>
-          </div>
-          <div class="metric-card">
-            <div class="metric-value" id="metric-size">~20 MB</div>
-            <div class="metric-label">Compact Packaged Footprint</div>
-            <p class="metric-desc">Compiled with Rust LTO &amp; stripped symbols — full WASAPI Exclusive engine, DSP, SQLite DB, tagger, and native Win11 UI in one lean ~20 MB app.</p>
-          </div>
-          <div class="metric-card">
-            <div class="metric-value">12+</div>
-            <div class="metric-label">Audio Formats &amp; Codecs</div>
-            <p class="metric-desc">Native Symphonia + ffprobe Hi-Res/DSD decoding with optional bit-perfect WASAPI Exclusive Mode for direct DAC output.</p>
-          </div>
-          <div class="metric-card">
-            <div class="metric-value">0 ms</div>
-            <div class="metric-label">Gapless Transitions</div>
-            <p class="metric-desc">Lock-free wait-free SPSC ring buffer with elevated OS audio threads, pre-buffered gapless playback, optional crossfade, and EBU R128 loudness leveling.</p>
-          </div>
-        </div>
-      </div>
-    </section>
+// equalizer demo: presets glide from one curve to the next
+const bands=['31','62','125','250','500','1k','2k','4k','8k','16k'];
+const box=document.getElementById('eq');
+box.innerHTML=bands.map(f=>`<label><input type="range" min="-12" max="12" step="0.1" value="0" aria-label="${f} Hz">${f}</label>`).join('');
+const sl=[...box.querySelectorAll('input')];let run=0;
+function glide(to){const from=sl.map(s=>+s.value),id=++run,t0=performance.now();
+  (function f(t){if(id!==run)return;let busy=false;
+    sl.forEach((s,i)=>{const p=calm?1:Math.min(Math.max((t-t0-i*45)/600,0),1),c=p-1;s.value=from[i]+(to[i]-from[i])*(1+2.7*c*c*c+1.7*c*c);if(p<1)busy=true});
+    if(busy)requestAnimationFrame(f)})(t0)}
+box.oninput=()=>run++;
+document.querySelectorAll('[data-eq]').forEach(b=>b.onclick=()=>glide(b.dataset.eq.split(',').map(Number)));
+new IntersectionObserver(([e],o)=>{if(e.isIntersecting){glide([5,4,2,0,-2,-1,1,3,5,4]);o.disconnect()}},{threshold:.5}).observe(box);
 
-    <!-- Low RAM & Tiny App Size Architecture Section -->
-    <section class="section" id="performance">
-      <div class="container">
-        <div class="perf-panel reveal">
-          <div>
-            <span class="eyebrow">Engineered for Efficiency</span>
-            <h2 class="section-title">Desktop-class features without Electron bloat.</h2>
-            <p class="section-desc">
-              Typical web-wrapped music players bundle an entire browser just to play audio, easily burning 350–600 MB of RAM and 150+ MB of disk space. Beats is written from scratch in native Rust and OpenGL so your music stays effortless even while gaming, coding, or multitasking.
-            </p>
-            <ul class="perf-bullets">
-              <li><span><strong>15–20 MB idle · 55–60 MB active RAM:</strong> Bounded single-worker LIFO artwork decoding (<code>128×128</code> true-LRU cache) plus automatic Windows working-set trimming when paused.</span></li>
-              <li><span><strong>Glitch-Free Minimized Playback:</strong> Lock-free 2.0 MB <code>SpscAudioRing</code>, elevated OS audio threads, and Windows 11 EcoQoS opt-out keep playback silky smooth in the background.</span></li>
-              <li><span><strong>Zero-Spike Scrolling:</strong> Songs, Albums, Artists, and Queue use strict row virtualization — scroll thousands of tracks with flat CPU usage.</span></li>
-              <li><span><strong>Adaptive Repaint Cadence:</strong> Drops to 2.5 fps when paused and 2 fps when minimized, waking smoothly only for active audio meters and visuals.</span></li>
-            </ul>
-          </div>
-
-          <div class="bar-group" aria-label="Resource footprint comparison">
-            <div>
-              <div class="bar-item-head">
-                <span>Beats (Native Rust · Idle)</span>
-                <span style="color: var(--accent-green);">15–20 MB RAM</span>
-              </div>
-              <div class="bar-track"><div class="bar-fill beats" style="width: 5%;"></div></div>
-            </div>
-            <div>
-              <div class="bar-item-head">
-                <span>Beats (Native Rust · Playing)</span>
-                <span style="color: var(--accent-green);">55–60 MB RAM</span>
-              </div>
-              <div class="bar-track"><div class="bar-fill beats" style="width: 14%;"></div></div>
-            </div>
-            <div>
-              <div class="bar-item-head">
-                <span>Typical Electron Music Player</span>
-                <span style="color: var(--text-secondary);">420+ MB RAM</span>
-              </div>
-              <div class="bar-track"><div class="bar-fill other" style="width: 92%;"></div></div>
-            </div>
-            <div style="margin-top: 12px;">
-              <div class="bar-item-head">
-                <span>Beats Packaged App</span>
-                <span style="color: var(--accent-green);">~20 MB Disk</span>
-              </div>
-              <div class="bar-track"><div class="bar-fill beats" style="width: 10%;"></div></div>
-            </div>
-            <div>
-              <div class="bar-item-head">
-                <span>Typical Electron App Install</span>
-                <span style="color: var(--text-secondary);">180–300 MB Disk</span>
-              </div>
-              <div class="bar-track"><div class="bar-fill other" style="width: 86%;"></div></div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Features Grid -->
-    <section class="section" id="features">
-      <div class="container">
-        <div class="section-head reveal">
-          <span class="eyebrow">Built for Listeners &amp; Audiophiles</span>
-          <h2 class="section-title">Everything you expect from a flagship player.</h2>
-          <p class="section-desc">Borderless tonal design, studio-grade DSP, intelligent library tools, and deep Windows 11 integration working together seamlessly.</p>
-        </div>
-
-        <div class="features-grid">
-          <article class="feature-card reveal">
-            <span class="feature-badge">Bit-Perfect WASAPI</span>
-            <h3>WASAPI Exclusive Mode</h3>
-            <p>Bypasses the Windows Audio Mixer, DSP, EQ, and crossfade to send native 44.1–192 kHz+ Hi-Res &amp; DSD-to-PCM streams straight to your DAC with virtual mixer safety (FxSound/FxStudio) and automatic Shared Mode fallback.</p>
-          </article>
-
-          <article class="feature-card reveal">
-            <span class="feature-badge">Audio &amp; DSP</span>
-            <h3>10-Band Parametric EQ &amp; Constant Volume</h3>
-            <p>RBJ biquad equalizer (31 Hz – 16 kHz) with live frequency curve, 14 presets + custom saves, ITU-R BS.775 surround downmix for constant volume across all codecs, preamp, bass boost, stereo width, balance, and optional soft limiter.</p>
-          </article>
-
-          <article class="feature-card reveal">
-            <span class="feature-badge">Telemetry</span>
-            <h3>EBU R128 Signal Analyzer</h3>
-            <p>Live L/R RMS &amp; peak meters, ITU-R BS.1770 LUFS (Momentary, Short-Term, Integrated), Dynamic Range (DR), sample-rate/bit-depth readout, and reactive 3-bar song indicators.</p>
-          </article>
-
-          <article class="feature-card reveal">
-            <span class="feature-badge">Design</span>
-            <h3>Dynamic Cover-Art Cross-Fade</h3>
-            <p>Pure #000000 canvas with floating #121212 panels, collapsible icon sidebar, responsive collection headers, hover-reveal Queue controls, automatic 1:1 square playlist covers, and a top ambient gradient that adapts to every album cover.</p>
-          </article>
-
-          <article class="feature-card reveal">
-            <span class="feature-badge">Lyrics</span>
-            <h3>Synced Lyrics &amp; LRCLIB Search</h3>
-            <p>Reads embedded lyrics and .lrc sidecars, auto-fetches synced lines from LRCLIB, supports click-to-seek, interactive online search, customizable offset/font size, and one-click library-wide lyrics fetching.</p>
-          </article>
-
-          <article class="feature-card reveal">
-            <span class="feature-badge">Metadata</span>
-            <h3>Hardened Batch Tag Editor</h3>
-            <p>Multi-select track tables, header Edit Tags, Album/Artist/Genre/Folder right-click, and Ctrl+E. Features atomic writes, per-field &lt;mixed&gt; dirty tracking, grouped Auto-Number with preview, cancellable workers with Retry Failed, Rename from Tags, and 1000×1000 iTunes art.</p>
-          </article>
-
-          <article class="feature-card reveal">
-            <span class="feature-badge">Windows 11</span>
-            <h3>Native OS Integration &amp; Auto-Updates</h3>
-            <p>True Win11 Aero Snap, rounded DWM corners, taskbar hover controls (ITaskbarList3), SMTC with auto-cleaned temp artwork, global media keys, system tray, zero-jitter F11 fullscreen, and silent atomic GitHub auto-updates.</p>
-          </article>
-
-          <article class="feature-card reveal">
-            <span class="feature-badge">Library</span>
-            <h3>Dual-Conn SQLite WAL &amp; 8 Smart Lists</h3>
-            <p>Instant global search (Ctrl+K) with one-click exit, watched folders with background rescans, reliable last-played resume after reboot/sleep, and 8 Smart Lists including Discovery Mix autoplay, Lossless, and Hi-Res.</p>
-          </article>
-
-          <article class="feature-card reveal">
-            <span class="feature-badge">Streaming</span>
-            <h3>YouTube Music &amp; Spotify Import</h3>
-            <p>Search and stream YouTube Music with full-list queueing, animated buffering ring, and instant track-skip cancellation, plus YouTube/Spotify playlist import, 1:1 square cover cropping, and stall-protected offline downloads.</p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- Supported Codecs & Lossless vs Lossy Guide -->
-    <section class="section" id="codecs">
-      <div class="container">
-        <div class="section-head reveal">
-          <span class="eyebrow">Codecs &amp; Sound Quality</span>
-          <h2 class="section-title">Lossless fidelity. Lossy convenience. Zero friction.</h2>
-          <p class="section-desc">Whether your library is archival 24-bit/192 kHz Hi-Res FLAC or lightweight Opus &amp; MP3 mixes, Beats decodes it cleanly and shows you the exact signal path.</p>
-        </div>
-
-        <div class="codec-shell reveal">
-          <div class="filter-pills" role="group" aria-label="Filter supported audio codecs">
-            <button class="pill active" data-filter="all">All Formats (12)</button>
-            <button class="pill" data-filter="lossless">Lossless &amp; Hi-Res</button>
-            <button class="pill" data-filter="lossy">Lossy &amp; Streaming</button>
-            <button class="pill" data-filter="extended">Extended (FFmpeg Pipe)</button>
-          </div>
-
-          <div class="codec-grid">
-            <div class="codec-card" data-cat="lossless">
-              <div class="codec-top"><span class="codec-name">FLAC</span><span class="tag-lossless">Lossless</span></div>
-              <p class="codec-meta">Native Symphonia · Up to 24-bit / 192 kHz Hi-Res + self-healing tag writer.</p>
-            </div>
-            <div class="codec-card" data-cat="lossless">
-              <div class="codec-top"><span class="codec-name">ALAC (M4A)</span><span class="tag-lossless">Lossless</span></div>
-              <p class="codec-meta">Native Symphonia · Apple Lossless bit-exact audio with full tag &amp; cover support.</p>
-            </div>
-            <div class="codec-card" data-cat="lossless">
-              <div class="codec-top"><span class="codec-name">WAV</span><span class="tag-lossless">Lossless</span></div>
-              <p class="codec-meta">Native Symphonia · Uncompressed PCM studio masters &amp; high sample-rate rips.</p>
-            </div>
-            <div class="codec-card" data-cat="lossless">
-              <div class="codec-top"><span class="codec-name">AIFF / AIF</span><span class="tag-lossless">Lossless</span></div>
-              <p class="codec-meta">Native Symphonia · Uncompressed lossless studio format with ID3 metadata.</p>
-            </div>
-            <div class="codec-card" data-cat="lossy">
-              <div class="codec-top"><span class="codec-name">MP3</span><span class="tag-lossy">Lossy</span></div>
-              <p class="codec-meta">Native Symphonia · Universal compatibility across CBR/VBR libraries.</p>
-            </div>
-            <div class="codec-card" data-cat="lossy">
-              <div class="codec-top"><span class="codec-name">AAC / M4A</span><span class="tag-lossy">Lossy</span></div>
-              <p class="codec-meta">Native Symphonia · Clean high-efficiency compression for everyday listening.</p>
-            </div>
-            <div class="codec-card" data-cat="lossy">
-              <div class="codec-top"><span class="codec-name">Opus / WebM</span><span class="tag-lossy">Lossy</span></div>
-              <p class="codec-meta">Native Symphonia · Transparent modern audio at ultra-low bitrates &amp; streams.</p>
-            </div>
-            <div class="codec-card" data-cat="lossy">
-              <div class="codec-top"><span class="codec-name">OGG Vorbis</span><span class="tag-lossy">Lossy</span></div>
-              <p class="codec-meta">Native Symphonia · Open-source lossy format with seamless gapless playback.</p>
-            </div>
-            <div class="codec-card" data-cat="extended">
-              <div class="codec-top"><span class="codec-name">APE</span><span class="tag-ext">FFmpeg</span></div>
-              <p class="codec-meta">Monkey's Audio lossless archive playback via automatic FFmpeg pipe.</p>
-            </div>
-            <div class="codec-card" data-cat="extended">
-              <div class="codec-top"><span class="codec-name">WavPack (WV)</span><span class="tag-ext">FFmpeg</span></div>
-              <p class="codec-meta">Hybrid &amp; lossless WavPack playback via automatic FFmpeg pipe.</p>
-            </div>
-            <div class="codec-card" data-cat="extended">
-              <div class="codec-top"><span class="codec-name">DSF (DSD)</span><span class="tag-ext">FFmpeg</span></div>
-              <p class="codec-meta">High-resolution SACD / DSD audio streams decoded cleanly to stereo PCM.</p>
-            </div>
-            <div class="codec-card" data-cat="extended">
-              <div class="codec-top"><span class="codec-name">WMA &amp; Streams</span><span class="tag-ext">FFmpeg</span></div>
-              <p class="codec-meta">Legacy Windows Media Audio plus live YouTube Music network streams.</p>
-            </div>
-          </div>
-
-          <div class="edu-grid">
-            <div class="edu-box">
-              <h4><span class="tag-lossless">LOSSLESS</span> The Pure Studio Experience</h4>
-              <p>
-                <strong>FLAC, ALAC, WAV, AIFF</strong> preserve 100% of the original studio waveform without discarding musical detail. Beats automatically flags your <strong>LOSSLESS</strong> and <strong>HI-RES</strong> tracks (24-bit / &gt;48 kHz), groups them into dedicated Smart Lists, and lets you inspect their live LUFS and Dynamic Range in real time.
-              </p>
-            </div>
-            <div class="edu-box">
-              <h4><span class="tag-lossy">LOSSY</span> Lightweight Everyday Fun</h4>
-              <p>
-                <strong>MP3, AAC, Opus, OGG</strong> keep file sizes tiny while sounding great on headphones and speakers. Beats pairs lossy tracks with its 10-band parametric EQ, ITU-R BS.775 downmix, and instant YouTube Music streaming so every track — from 128 kbps streams to 24-bit masters — plays at consistent, punchy volume.
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Full Screenshot Gallery -->
-    <section class="section" id="screenshots">
-      <div class="container">
-        <div class="section-head reveal">
-          <span class="eyebrow">Interface Tour · v2.0.5</span>
-          <h2 class="section-title">Designed to stay out of the music's way.</h2>
-          <p class="section-desc">Click any screenshot to inspect it full-screen.</p>
-        </div>
-
-        <div class="gallery-grid">
-          <figure class="gallery-card reveal">
-            <img src="screenshots/home.png" alt="Beats v2.0.5 Home Dashboard" loading="lazy" decoding="async" />
-            <figcaption class="gallery-info">
-              <h3>Home Dashboard</h3>
-              <p>Quick-mix shortcuts, 6 horizontal starter playlists, Discovery Mix autoplay, and adaptive cover-art glow.</p>
-            </figcaption>
-          </figure>
-
-          <figure class="gallery-card reveal">
-            <img src="screenshots/songs.png" alt="Beats Songs Library and Live Queue" loading="lazy" decoding="async" />
-            <figcaption class="gallery-info">
-              <h3>Songs Library &amp; Live Queue</h3>
-              <p>1,228+ tracks with instant sort/filter pills, LOSSLESS/HI-RES tags, and audio-reactive green bars.</p>
-            </figcaption>
-          </figure>
-
-          <figure class="gallery-card reveal">
-            <img src="screenshots/home-queue.png" alt="Beats Adaptive Ambient Glow and Live Queue Drawer" loading="lazy" decoding="async" />
-            <figcaption class="gallery-info">
-              <h3>Adaptive Glow &amp; Queue Drawer</h3>
-              <p>Live 52-track Queue drawer alongside the collapsed icon sidebar and cover-art cross-fade background.</p>
-            </figcaption>
-          </figure>
-
-          <figure class="gallery-card reveal">
-            <img src="screenshots/now-playing.png" alt="Beats Now Playing with Signal Analyzer and Synced Lyrics" loading="lazy" decoding="async" />
-            <figcaption class="gallery-info">
-              <h3>Now Playing · Signal Analyzer &amp; Synced Lyrics</h3>
-              <p>Real-time L/R meters, LUFS/DR telemetry, Hi-Res Lossless readout, click-to-seek lyrics, and online search.</p>
-            </figcaption>
-          </figure>
-
-          <figure class="gallery-card reveal">
-            <img src="screenshots/fullscreen.png" alt="Beats Immersive Fullscreen" loading="lazy" decoding="async" />
-            <figcaption class="gallery-info">
-              <h3>Immersive Fullscreen (F11)</h3>
-              <p>Zero-jitter borderless fullscreen mode with live synced lyrics and loudness telemetry.</p>
-            </figcaption>
-          </figure>
-
-          <figure class="gallery-card reveal">
-            <img src="screenshots/equalizer.png" alt="Beats 10-Band Parametric Equalizer" loading="lazy" decoding="async" />
-            <figcaption class="gallery-info">
-              <h3>10-Band Parametric Equalizer</h3>
-              <p>Live RBJ biquad curve, 14 built-in presets, preamp, bass boost, and crisp vertical band sliders.</p>
-            </figcaption>
-          </figure>
-
-          <figure class="gallery-card reveal">
-            <img src="screenshots/audio-settings.png" alt="Beats WASAPI Exclusive and Audio Settings" loading="lazy" decoding="async" />
-            <figcaption class="gallery-info">
-              <h3>WASAPI Exclusive &amp; Audio Settings</h3>
-              <p>Bit-perfect DAC output toggle, gapless playback, crossfade, loudness leveling, and stereo controls.</p>
-            </figcaption>
-          </figure>
-
-          <figure class="gallery-card reveal">
-            <img src="screenshots/shortcuts.png" alt="Beats Keyboard Shortcuts Reference" loading="lazy" decoding="async" />
-            <figcaption class="gallery-info">
-              <h3>Keyboard Shortcuts Reference</h3>
-              <p>Built-in shortcut guide for playback, seeking, volume, search, queue, tag editor, and fullscreen.</p>
-            </figcaption>
-          </figure>
-        </div>
-      </div>
-    </section>
-
-    <!-- Download Guide: What to Download -->
-    <section class="section" id="download">
-      <div class="container">
-        <div class="section-head reveal">
-          <span class="eyebrow">Get Beats · <span data-version>v2.0.5</span></span>
-          <h2 class="section-title">Choose the build that fits your setup.</h2>
-          <p class="section-desc">Free, open-source (MIT), and built directly via GitHub Actions on Windows 11 x64 — zero telemetry, zero ads, zero background bloat.</p>
-        </div>
-
-        <div class="dl-grid">
-          <div class="dl-card featured reveal">
-            <div>
-              <span class="feature-badge">Recommended</span>
-              <h3>Windows Setup Installer</h3>
-              <div class="dl-file" id="dl-setup-name">Beats-2.0.5-setup-x64.exe</div>
-              <p>Best for everyday use. Installs Beats cleanly into Windows with Start Menu &amp; Desktop shortcuts and a standard Windows uninstaller.</p>
-              <div class="dl-meta" id="dl-setup-size">Windows 11 x64 · Inno Setup Installer</div>
-            </div>
-            <a id="dl-setup-btn" class="btn btn-primary" href="https://github.com/GreenDiary/Beats/releases/latest/download/Beats-2.0.5-setup-x64.exe">
-              Download Installer
-            </a>
-          </div>
-
-          <div class="dl-card reveal">
-            <div>
-              <span class="feature-badge">Zero Install</span>
-              <h3>Single-File Portable EXE</h3>
-              <div class="dl-file" id="dl-portable-name">Beats-2.0.5-portable-x64.exe</div>
-              <p>Drop this single executable onto any folder or USB drive and double-click to launch immediately — no installation or admin rights needed.</p>
-              <div class="dl-meta" id="dl-portable-size">Windows 11 x64 · Standalone Binary</div>
-            </div>
-            <a id="dl-portable-btn" class="btn btn-white" href="https://github.com/GreenDiary/Beats/releases/latest/download/Beats-2.0.5-portable-x64.exe">
-              Download Portable EXE
-            </a>
-          </div>
-
-          <div class="dl-card reveal">
-            <div>
-              <span class="feature-badge">Archive</span>
-              <h3>Portable ZIP Bundle</h3>
-              <div class="dl-file" id="dl-zip-name">Beats-2.0.5-portable-x64.zip</div>
-              <p>Contains the portable Beats executable alongside offline documentation (README) and MIT license — ideal for archiving or sharing.</p>
-              <div class="dl-meta" id="dl-zip-size">Windows 11 x64 · Compressed Bundle</div>
-            </div>
-            <a id="dl-zip-btn" class="btn btn-ghost" href="https://github.com/GreenDiary/Beats/releases/latest/download/Beats-2.0.5-portable-x64.zip">
-              Download Portable ZIP
-            </a>
-          </div>
-        </div>
-
-        <div class="companion-box reveal">
-          <p>
-            <strong>Optional Streaming &amp; Extended Codecs:</strong> Local playback works out of the box with zero extra downloads. To enable YouTube Music streaming, Spotify playlist import, or APE/WavPack/DSF/WMA playback, click <strong>Download yt-dlp</strong> inside <em>Settings → Streaming</em> and optionally install FFmpeg via <code>winget install Gyan.FFmpeg</code>.
-          </p>
-          <a class="btn btn-ghost btn-sm" href="https://github.com/GreenDiary/Beats/releases" target="_blank" rel="noopener">All Releases &amp; Changelog →</a>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <!-- Footer -->
-  <footer class="footer">
-    <div class="container footer-inner">
-      <div class="brand" style="font-size: 0.96rem;">
-        <img src="beats.png" alt="Beats" width="24" height="24" />
-        <span>Beats · Built natively in Rust for Windows 11</span>
-      </div>
-      <div class="footer-links">
-        <a href="https://github.com/GreenDiary/Beats" target="_blank" rel="noopener">GitHub Repo</a>
-        <a href="https://github.com/GreenDiary/Beats/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a>
-        <a href="https://github.com/GreenDiary/Beats/releases" target="_blank" rel="noopener">Releases</a>
-        <a href="https://github.com/GreenDiary/Beats/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
-      </div>
-    </div>
-  </footer>
-
-  <!-- Full-Screen Screenshot Lightbox -->
-  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview">
-    <div class="lightbox-inner">
-      <img id="lightbox-img" src="" alt="" />
-      <p class="lightbox-caption" id="lightbox-caption"></p>
-    </div>
-  </div>
-
-  <script src="app.js" defer></script>
+document.querySelectorAll('[data-os]').forEach(b=>b.onclick=()=>{const swap=()=>{
+  document.querySelectorAll('[data-os]').forEach(x=>x.setAttribute('aria-pressed',x===b));
+  document.querySelectorAll('[data-pane]').forEach(p=>p.hidden=p.dataset.pane!==b.dataset.os);
+};document.startViewTransition&&!calm?document.startViewTransition(swap):swap();});
+// Point buttons at the newest Windows (v*) and Android (android-v*) release assets independently.
+fetch('https://api.github.com/repos/GreenDiary/Beats/releases?per_page=20').then(r=>r.ok?r.json():Promise.reject()).then(list=>{
+  const pub=list.filter(r=>!r.draft);
+  const winRel=pub.find(r=>!/^android-/i.test(r.tag_name)&&(r.assets||[]).some(a=>/\.exe$/i.test(a.name)));
+  const andRel=pub.find(r=>/^android-v/i.test(r.tag_name)&&(r.assets||[]).some(a=>/\.apk$/i.test(a.name)))
+             ||pub.find(r=>(r.assets||[]).some(a=>/\.apk$/i.test(a.name)));
+  if(winRel){
+    const match={setup:/setup.*\.exe$/i,exe:/portable.*\.exe$/i,zip:/portable.*\.zip$/i};
+    for(const [key,re] of Object.entries(match)){
+      const a=(winRel.assets||[]).find(x=>re.test(x.name));
+      if(a)document.querySelectorAll(`[data-get="${key}"]`).forEach(el=>{el.href=a.browser_download_url;el.removeAttribute('aria-disabled')});
+    }
+  }
+  if(andRel){
+    const apk=(andRel.assets||[]).find(x=>/\.apk$/i.test(x.name));
+    if(apk){
+      document.querySelectorAll('[data-get="apk"]').forEach(el=>{el.href=apk.browser_download_url;el.removeAttribute('aria-disabled');el.classList.add('main')});
+      document.getElementById('apknote').textContent=`${andRel.tag_name} · Android 13–15+ (arm64-v8a).`;
+    }
+  }
+}).catch(()=>{});
+</script>
 </body>
 </html>

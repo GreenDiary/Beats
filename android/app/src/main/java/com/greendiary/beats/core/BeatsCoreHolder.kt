@@ -67,8 +67,11 @@ object BeatsCoreHolder {
         set(v) { isReady = v }
     private lateinit var appContext: Context
     private lateinit var audioManager: AudioManager
+    private val wakeLockLock = Any()
     private var wakeLock: PowerManager.WakeLock? = null
     private var focusRequest: AudioFocusRequest? = null
+
+    @Volatile
     private var resumeAfterFocusLoss = false
 
     @Volatile
@@ -146,6 +149,7 @@ object BeatsCoreHolder {
     }
     private val missingArt = HashSet<Long>()
     private val notifArtInFlight = HashSet<Long>()
+    @Volatile
     private var lastLoadedTrackId: Long? = null
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
@@ -394,29 +398,38 @@ object BeatsCoreHolder {
         }
     }
 
+    fun showToast(message: String) {
+        if (message.isNotBlank()) {
+            _toast.tryEmit(message)
+        }
+    }
+
     private fun updateWakeLock(playing: Boolean) {
-        val wl = wakeLock ?: return
-        runCatching {
-            if (playing) {
-                if (!wl.isHeld) wl.acquire(4 * 60 * 60 * 1000L)
-            } else {
-                if (wl.isHeld) wl.release()
+        synchronized(wakeLockLock) {
+            val wl = wakeLock ?: return
+            runCatching {
+                if (playing) {
+                    if (!wl.isHeld) wl.acquire(4 * 60 * 60 * 1000L)
+                } else {
+                    if (wl.isHeld) wl.release()
+                }
             }
         }
     }
 
     private fun requestAudioFocusResult(): Int {
         if (!initialized) return AudioManager.AUDIOFOCUS_REQUEST_FAILED
-        val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-            .build()
-        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(attrs)
+        val req = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
             .setAcceptsDelayedFocusGain(true)
             .setOnAudioFocusChangeListener(focusListener)
             .build()
-        focusRequest = req
+            .also { focusRequest = it }
         return audioManager.requestAudioFocus(req)
     }
 

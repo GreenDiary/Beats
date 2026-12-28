@@ -23,20 +23,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -50,6 +48,7 @@ import com.greendiary.beats.service.BeatsPlaybackService
 import com.greendiary.beats.ui.components.AmbientObsidianSurface
 import com.greendiary.beats.ui.components.BeatsBottomNav
 import com.greendiary.beats.ui.components.BeatsRootTab
+import com.greendiary.beats.ui.components.BeatsToastBanner
 import com.greendiary.beats.ui.components.MiniPlayerBar
 import com.greendiary.beats.ui.components.TrackActionSheet
 import com.greendiary.beats.ui.screens.DetailTarget
@@ -164,15 +163,17 @@ private fun BeatsAppRoot() {
     var showQueue by remember { mutableStateOf(false) }
     var actionTrack by remember { mutableStateOf<FfiTrack?>(null) }
     var toastMsg by remember { mutableStateOf<String?>(null) }
+    var toastId by remember { mutableLongStateOf(0L) }
 
     val playlists = remember(libVer) { BeatsCoreHolder.core.listPlaylists() }
 
     LaunchedEffect(Unit) {
         BeatsCoreHolder.toast.collect { msg ->
             toastMsg = msg
+            toastId += 1L
         }
     }
-    LaunchedEffect(toastMsg) {
+    LaunchedEffect(toastId) {
         if (toastMsg != null) {
             delay(2600)
             toastMsg = null
@@ -194,9 +195,9 @@ private fun BeatsAppRoot() {
                 BeatsCoreHolder.registerSafFolder(resolved, uri)
                 runCatching { BeatsCoreHolder.core.addFolder(resolved) }
                 BeatsCoreHolder.refreshLibrary()
-                toastMsg = "Scanning $resolved..."
+                BeatsCoreHolder.showToast("Scanning $resolved...")
             } else {
-                toastMsg = "Please pick a folder inside internal storage or SD card."
+                BeatsCoreHolder.showToast("Please pick a folder inside internal storage or SD card.")
             }
         }
     }
@@ -251,7 +252,7 @@ private fun BeatsAppRoot() {
 
                         BeatsRootTab.Settings -> SettingsScreen(
                             onPickFolder = { folderPicker.launch(null) },
-                            onShowToast = { toastMsg = it },
+                            onShowToast = { BeatsCoreHolder.showToast(it) },
                         )
                     }
                 }
@@ -292,25 +293,13 @@ private fun BeatsAppRoot() {
             )
         }
 
-        // Floating toast banner
-        val msg = toastMsg
-        if (msg != null) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 128.dp, start = 20.dp, end = 20.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0xEE181818))
-                    .padding(horizontal = 16.dp, vertical = 9.dp),
-            ) {
-                Text(
-                    text = msg,
-                    color = BeatsColors.Chalk,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-        }
+        // Screen-aware, zero-overlap floating toast banner
+        BeatsToastBanner(
+            message = toastMsg,
+            isNowPlayingOpen = showNowPlaying,
+            hasMiniPlayer = snapshot.currentTrack != null,
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
     }
 
     if (showQueue) {
@@ -334,7 +323,7 @@ private fun BeatsAppRoot() {
             onAddToPlaylist = { pid ->
                 runCatching { BeatsCoreHolder.core.addTrackToPlaylist(pid, trackForSheet.id) }
                 BeatsCoreHolder.refreshLibrary()
-                toastMsg = "Added to playlist"
+                BeatsCoreHolder.showToast("Added to playlist")
             },
             onGoToAlbum = {
                 detailTarget = DetailTarget.Album(trackForSheet.album, trackForSheet.albumArtist)
@@ -348,7 +337,7 @@ private fun BeatsAppRoot() {
                 {
                     runCatching { BeatsCoreHolder.core.removeTrackFromPlaylist(pid, trackForSheet.id) }
                     BeatsCoreHolder.refreshLibrary()
-                    toastMsg = "Removed from playlist"
+                    BeatsCoreHolder.showToast("Removed from playlist")
                 }
             },
         )
