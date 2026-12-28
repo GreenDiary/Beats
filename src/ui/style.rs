@@ -18,9 +18,9 @@ pub const SURFACE_HOVER: Color32 = Color32::from_rgb(42, 42, 42);
 /// Active / selected row surface (#2E2E2E).
 pub const SURFACE_ACTIVE: Color32 = Color32::from_rgb(46, 46, 46);
 /// Subtle green accent highlight for the currently playing track row (exact match to Android PlayingRowBg 0x1C1ED760).
-pub const SURFACE_PLAYING_ROW: Color32 = Color32::from_rgba_unmultiplied(30, 215, 96, 28);
+pub const SURFACE_PLAYING_ROW: Color32 = Color32::from_rgba_premultiplied(3, 24, 11, 28);
 /// Lifted subtle green accent highlight when hovering the currently playing track row.
-pub const SURFACE_PLAYING_ROW_HOVER: Color32 = Color32::from_rgba_unmultiplied(30, 215, 96, 44);
+pub const SURFACE_PLAYING_ROW_HOVER: Color32 = Color32::from_rgba_premultiplied(5, 37, 17, 44);
 /// Subtle transparent-first hairline (kept ultra-soft only for popups/inputs where needed).
 pub const BORDER_HAIRLINE: Color32 = Color32::from_rgb(44, 44, 44);
 /// Sleek slider background rail (#4D4D4D).
