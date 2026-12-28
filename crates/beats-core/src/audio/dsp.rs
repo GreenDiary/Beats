@@ -48,6 +48,7 @@ pub struct Biquad {
 
 impl Biquad {
     pub fn design(kind: BiquadKind, f0: f64, sr: f64, gain_db: f64, q: f64) -> Self {
+        let sr = sr.max(8000.0);
         let f0 = f0.min(sr * 0.45).max(1.0);
         let a_lin = 10.0_f64.powf(gain_db / 40.0);
         let w0 = 2.0 * PI * f0 / sr;
@@ -96,6 +97,17 @@ impl Biquad {
             ),
         };
 
+        if !a0.is_finite() || a0.abs() < 1e-12 {
+            return Self {
+                b0: 1.0,
+                b1: 0.0,
+                b2: 0.0,
+                a1: 0.0,
+                a2: 0.0,
+                z1: [0.0; 2],
+                z2: [0.0; 2],
+            };
+        }
         Self {
             b0: b0 / a0,
             b1: b1 / a0,
@@ -116,11 +128,17 @@ impl Biquad {
     pub fn process_frame(&mut self, frame: [f64; 2]) -> [f64; 2] {
         let mut out = [0.0; 2];
         for ch in 0..2 {
-            let x = frame[ch];
+            let x = if frame[ch].is_finite() { frame[ch] } else { 0.0 };
             let y = self.b0 * x + self.z1[ch];
-            self.z1[ch] = self.b1 * x - self.a1 * y + self.z2[ch];
-            self.z2[ch] = self.b2 * x - self.a2 * y;
-            out[ch] = y;
+            if y.is_finite() {
+                self.z1[ch] = self.b1 * x - self.a1 * y + self.z2[ch];
+                self.z2[ch] = self.b2 * x - self.a2 * y;
+                out[ch] = y;
+            } else {
+                self.z1[ch] = 0.0;
+                self.z2[ch] = 0.0;
+                out[ch] = 0.0;
+            }
         }
         out
     }

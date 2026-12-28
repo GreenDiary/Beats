@@ -224,6 +224,7 @@ impl Drop for AndroidAudioEngine {
 struct ActiveDecoder {
     src: AndroidTrackSource,
     dec: Box<dyn AudioDecoder>,
+    src_sr: u32,
     resampler: Option<LinearResampler>,
     decoded_eof: bool,
 }
@@ -296,7 +297,8 @@ fn audio_worker(
         let actual_sr = new_out.sample_rate();
         current_sr.store(actual_sr, Ordering::Relaxed);
         if let Some(ref mut a) = active {
-            a.resampler = build_resampler(a.dec.format().sample_rate, actual_sr);
+            a.src_sr = a.dec.format().sample_rate;
+            a.resampler = build_resampler(a.src_sr, actual_sr);
         }
         *output = Some(new_out);
         *last_tick = callback_ticks.load(Ordering::Relaxed);
@@ -405,6 +407,7 @@ fn audio_worker(
                             active = Some(ActiveDecoder {
                                 src,
                                 dec,
+                                src_sr: fmt.sample_rate,
                                 resampler,
                                 decoded_eof: false,
                             });
@@ -503,12 +506,14 @@ fn audio_worker(
                         let sr = current_sr.load(Ordering::Relaxed);
                         if sr >= 8_000 { sr } else { 48_000 }
                     };
-                    let resampler = build_resampler(dec.format().sample_rate, out_sr);
+                    let src_sr = dec.format().sample_rate;
+                    let resampler = build_resampler(src_sr, out_sr);
                     base_pos_bits.store(sec.to_bits(), Ordering::Relaxed);
                     played_frames.store(0, Ordering::Relaxed);
                     active = Some(ActiveDecoder {
                         src: src.clone(),
                         dec,
+                        src_sr,
                         resampler,
                         decoded_eof: false,
                     });
@@ -544,10 +549,12 @@ fn audio_worker(
                         let sr = current_sr.load(Ordering::Relaxed);
                         if sr >= 8_000 { sr } else { 48_000 }
                     };
-                    let resampler = build_resampler(dec.format().sample_rate, out_sr);
+                    let src_sr = dec.format().sample_rate;
+                    let resampler = build_resampler(src_sr, out_sr);
                     next_dec = Some(ActiveDecoder {
                         src: ns.clone(),
                         dec,
+                        src_sr,
                         resampler,
                         decoded_eof: false,
                     });
@@ -563,12 +570,23 @@ fn audio_worker(
 
         if let Some(ref mut a) = active {
             if !a.decoded_eof {
+                let cur_src_sr = a.dec.format().sample_rate;
+                if cur_src_sr > 0 && cur_src_sr != a.src_sr {
+                    a.src_sr = cur_src_sr;
+                    a.resampler = build_resampler(cur_src_sr, out_sr);
+                }
                 let mut frames = if let Some(ref mut rs) = a.resampler {
                     let dec = &mut a.dec;
                     rs.pull_frames(DECODE_CHUNK, |n| dec.read_frames(n))
                 } else {
                     a.dec.read_frames(DECODE_CHUNK)
                 };
+                // Re-check after first decoded packet (e.g. HE-AAC/SBR where probe reports half-rate).
+                let post_src_sr = a.dec.format().sample_rate;
+                if post_src_sr > 0 && post_src_sr != a.src_sr {
+                    a.src_sr = post_src_sr;
+                    a.resampler = build_resampler(post_src_sr, out_sr);
+                }
                 if frames.is_empty() {
                     a.decoded_eof = true;
                 } else {
@@ -586,8 +604,10 @@ fn audio_worker(
                         pending_pos = pushed;
                     }
                 }
-            } else if let Some(next_active) = if gapless || crossfade_sec > 0.05 { next_dec.take() } else { None } {
+            } else if let Some(mut next_active) = if gapless || crossfade_sec > 0.05 { next_dec.take() } else { None } {
                 // Seamless gapless handoff while ring buffer continues draining uninterrupted
+                next_active.src_sr = next_active.dec.format().sample_rate;
+                next_active.resampler = build_resampler(next_active.src_sr, out_sr);
                 let next_id = next_active.src.track_id;
                 last_src = Some(next_active.src.clone());
                 next_src = None;

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 #[cfg(feature = "desktop-subprocesses")]
 use std::time::Duration;
-use symphonia::core::audio::SampleBuffer;
+use symphonia::core::audio::{Channels, SampleBuffer};
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL, CODEC_TYPE_OPUS};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
@@ -53,6 +53,148 @@ enum InnerDecoder {
         skip_remaining: usize,
         pcm: Vec<f32>,
     },
+    OpusMultiStream {
+        dec: opus_pure::OpusMSDecoder,
+        channels: usize,
+        gain_lin: f32,
+        skip_remaining: usize,
+        pcm: Vec<f32>,
+    },
+}
+
+#[inline]
+fn sanitize_sample(s: f32) -> f32 {
+    if s.is_finite() {
+        s.clamp(-4.0, 4.0)
+    } else {
+        0.0
+    }
+}
+
+/// ITU-R BS.775 stereo downmix for RFC 7845 Mapping Family 1 (Vorbis channel order):
+///   1ch: [M]
+///   2ch: [FL, FR]
+///   3ch: [FL, FC, FR]
+///   4ch: [FL, FR, RL, RR]
+///   5ch: [FL, FC, FR, RL, RR]
+///   6ch (5.1): [FL, FC, FR, RL, RR, LFE]
+///   7ch (6.1): [FL, FC, FR, SL, SR, BC, LFE]
+///   8ch (7.1): [FL, FC, FR, SL, SR, RL, RR, LFE]
+#[inline]
+fn downmix_vorbis_order_to_stereo(frame: &[f32], gain: f32) -> [f32; 2] {
+    const SQRT_HALF: f32 = 0.707_106_78;
+    let (l, r) = match frame.len() {
+        0 => (0.0, 0.0),
+        1 => (frame[0], frame[0]),
+        2 => (frame[0], frame[1]),
+        3 => {
+            // FL, FC, FR
+            const INV: f32 = 1.0 / (1.0 + SQRT_HALF);
+            let c = frame[1] * SQRT_HALF;
+            ((frame[0] + c) * INV, (frame[2] + c) * INV)
+        }
+        4 => {
+            // FL, FR, RL, RR
+            const INV: f32 = 1.0 / (1.0 + SQRT_HALF);
+            (
+                (frame[0] + frame[2] * SQRT_HALF) * INV,
+                (frame[1] + frame[3] * SQRT_HALF) * INV,
+            )
+        }
+        5 | 6 => {
+            // 5.0: FL, FC, FR, RL, RR | 5.1: FL, FC, FR, RL, RR, LFE (LFE excluded per BS.775)
+            const INV: f32 = 1.0 / (1.0 + 2.0 * SQRT_HALF);
+            let c = frame[1] * SQRT_HALF;
+            (
+                (frame[0] + c + frame[3] * SQRT_HALF) * INV,
+                (frame[2] + c + frame[4] * SQRT_HALF) * INV,
+            )
+        }
+        7 => {
+            // 6.1: FL, FC, FR, SL, SR, BC, LFE
+            const INV: f32 = 1.0 / (1.0 + 2.5 * SQRT_HALF);
+            let c = frame[1] * SQRT_HALF;
+            let bc = frame[5] * (0.5 * SQRT_HALF);
+            (
+                (frame[0] + c + frame[3] * SQRT_HALF + bc) * INV,
+                (frame[2] + c + frame[4] * SQRT_HALF + bc) * INV,
+            )
+        }
+        _ => {
+            // 7.1+: FL, FC, FR, SL, SR, RL, RR, LFE
+            const INV: f32 = 1.0 / (1.0 + 3.0 * SQRT_HALF);
+            let c = frame[1] * SQRT_HALF;
+            (
+                (frame[0] + c + (frame[3] + frame[5]) * SQRT_HALF) * INV,
+                (frame[2] + c + (frame[4] + frame[6]) * SQRT_HALF) * INV,
+            )
+        }
+    };
+    [sanitize_sample(l * gain), sanitize_sample(r * gain)]
+}
+
+/// Build normalized ITU-R BS.775 stereo downmix weights for Symphonia's ascending-bit channel order.
+/// Accurately handles arbitrary channel masks (2.1, 3.0, 3.1, 4.0, 5.0, 5.1 rear/side, 6.1, 7.1, Atmos).
+fn build_symphonia_downmix_weights(channels: Channels, ch_count: usize) -> Vec<[f32; 2]> {
+    const SQRT_HALF: f32 = 0.707_106_78;
+    const HALF_SQRT_HALF: f32 = 0.353_553_39;
+    let mut weights: Vec<[f32; 2]> = Vec::with_capacity(ch_count);
+
+    if channels.count() == ch_count && ch_count > 0 {
+        for ch_flag in channels.iter() {
+            let w = match ch_flag {
+                Channels::FRONT_LEFT => [1.0, 0.0],
+                Channels::FRONT_RIGHT => [0.0, 1.0],
+                Channels::FRONT_CENTRE => [SQRT_HALF, SQRT_HALF],
+                Channels::LFE1 | Channels::LFE2 => [0.0, 0.0],
+                Channels::REAR_LEFT | Channels::SIDE_LEFT => [SQRT_HALF, 0.0],
+                Channels::REAR_RIGHT | Channels::SIDE_RIGHT => [0.0, SQRT_HALF],
+                Channels::REAR_CENTRE => [HALF_SQRT_HALF, HALF_SQRT_HALF],
+                Channels::FRONT_LEFT_CENTRE => [SQRT_HALF, HALF_SQRT_HALF],
+                Channels::FRONT_RIGHT_CENTRE => [HALF_SQRT_HALF, SQRT_HALF],
+                Channels::TOP_FRONT_LEFT | Channels::TOP_REAR_LEFT => [HALF_SQRT_HALF, 0.0],
+                Channels::TOP_FRONT_RIGHT | Channels::TOP_REAR_RIGHT => [0.0, HALF_SQRT_HALF],
+                Channels::TOP_CENTRE | Channels::TOP_FRONT_CENTRE | Channels::TOP_REAR_CENTRE => {
+                    [HALF_SQRT_HALF, HALF_SQRT_HALF]
+                }
+                _ => [HALF_SQRT_HALF, HALF_SQRT_HALF],
+            };
+            weights.push(w);
+        }
+    } else {
+        // Fallback for containers with an empty/mismatched channel mask: assume SMPTE/WAV order.
+        for idx in 0..ch_count {
+            let w = match (ch_count, idx) {
+                (1, 0) => [1.0, 1.0],
+                (_, 0) => [1.0, 0.0],
+                (_, 1) => [0.0, 1.0],
+                (3, 2) => [SQRT_HALF, SQRT_HALF],          // L, R, C
+                (4, 2) => [SQRT_HALF, 0.0],                // FL, FR, BL, BR
+                (4, 3) => [0.0, SQRT_HALF],
+                (5, 2) => [SQRT_HALF, SQRT_HALF],          // FL, FR, FC, BL, BR
+                (5, 3) => [SQRT_HALF, 0.0],
+                (5, 4) => [0.0, SQRT_HALF],
+                (_, 2) => [SQRT_HALF, SQRT_HALF],          // 5.1/7.1 FC
+                (_, 3) => [0.0, 0.0],                      // 5.1/7.1 LFE
+                (_, 4) | (_, 6) => [SQRT_HALF, 0.0],       // BL / SL
+                (_, 5) | (_, 7) => [0.0, SQRT_HALF],       // BR / SR
+                _ => [HALF_SQRT_HALF, HALF_SQRT_HALF],
+            };
+            weights.push(w);
+        }
+    }
+
+    let sum_l: f32 = weights.iter().map(|w| w[0]).sum();
+    let sum_r: f32 = weights.iter().map(|w| w[1]).sum();
+    let norm = sum_l.max(sum_r).max(1.0);
+    if norm > 1.0 {
+        let inv = 1.0 / norm;
+        for w in &mut weights {
+            w[0] *= inv;
+            w[1] *= inv;
+        }
+    }
+    weights
 }
 
 pub struct SymphoniaDecoder {
@@ -83,39 +225,62 @@ impl SymphoniaDecoder {
         let track = reader
             .tracks()
             .iter()
-            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+            .find(|t| {
+                t.codec_params.codec != CODEC_TYPE_NULL
+                    && (t.codec_params.sample_rate.is_some()
+                        || t.codec_params.channels.is_some()
+                        || t.codec_params.codec == CODEC_TYPE_OPUS)
+            })
+            .or_else(|| {
+                reader
+                    .tracks()
+                    .iter()
+                    .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+            })
             .ok_or_else(|| "no supported audio track found".to_string())?;
 
         let track_id = track.id;
         let cp = track.codec_params.clone();
         let is_opus = cp.codec == CODEC_TYPE_OPUS;
         let (decoder, sr, ch) = if is_opus {
-            let mut opus_ch = cp.channels.map(|c| c.count()).unwrap_or(2).clamp(1, 2);
+            let mut opus_ch = cp.channels.map(|c| c.count()).unwrap_or(2).clamp(1, 8);
             let mut pre_skip = cp.delay.unwrap_or(0) as usize;
             let mut gain_lin = 1.0_f32;
+            let mut mapping_family: u8 = if opus_ch > 2 { 1 } else { 0 };
             if let Some(extra) = cp.extra_data.as_deref() {
                 if extra.len() >= 19 && &extra[0..8] == b"OpusHead" {
-                    opus_ch = (extra[9] as usize).clamp(1, 2);
+                    opus_ch = (extra[9] as usize).clamp(1, 8);
                     pre_skip = u16::from_le_bytes([extra[10], extra[11]]) as usize;
                     let gain_q78 = i16::from_le_bytes([extra[16], extra[17]]) as f32;
                     if gain_q78 != 0.0 {
                         gain_lin = 10.0_f32.powf(gain_q78 / (20.0 * 256.0));
                     }
+                    mapping_family = extra[18];
                 }
             }
-            let dec = opus_pure::OpusDecoder::new(48_000, opus_ch)
-                .map_err(|e| format!("opus init failed: {e:?}"))?;
-            (
+            let inner = if mapping_family != 0 || opus_ch > 2 {
+                let eff_family = if mapping_family == 0 { 1 } else { mapping_family };
+                let dec = opus_pure::OpusMSDecoder::new(48_000, opus_ch, eff_family)
+                    .map_err(|e| format!("opus multistream ({opus_ch}ch, family {eff_family}) init failed: {e:?}"))?;
+                InnerDecoder::OpusMultiStream {
+                    dec,
+                    channels: opus_ch,
+                    gain_lin,
+                    skip_remaining: pre_skip,
+                    pcm: vec![0.0_f32; opus_pure::MAX_PACKET_SAMPLES * opus_ch],
+                }
+            } else {
+                let dec = opus_pure::OpusDecoder::new(48_000, opus_ch)
+                    .map_err(|e| format!("opus init failed: {e:?}"))?;
                 InnerDecoder::Opus {
                     dec,
                     channels: opus_ch,
                     gain_lin,
                     skip_remaining: pre_skip,
                     pcm: vec![0.0_f32; opus_pure::MAX_PACKET_SAMPLES * opus_ch],
-                },
-                48_000_u32,
-                opus_ch as u16,
-            )
+                }
+            };
+            (inner, 48_000_u32, opus_ch as u16)
         } else {
             let dec = symphonia::default::get_codecs()
                 .make(&cp, &DecoderOptions::default())
@@ -166,6 +331,8 @@ impl SymphoniaDecoder {
     }
 
     fn decode_next_packet(&mut self) -> bool {
+        let mut consecutive_errors: u32 = 0;
+        let mut consecutive_resets: u32 = 0;
         loop {
             let packet = match self.reader.next_packet() {
                 Ok(p) => p,
@@ -181,8 +348,22 @@ impl SymphoniaDecoder {
                     return false;
                 }
                 Err(SymError::ResetRequired) => {
-                    self.eof = true;
-                    return false;
+                    // Support chained Ogg Vorbis / Opus streams instead of cutting off early.
+                    consecutive_resets += 1;
+                    if consecutive_resets > 8 {
+                        self.eof = true;
+                        return false;
+                    }
+                    match &mut self.decoder {
+                        InnerDecoder::Symphonia(sym_dec) => sym_dec.reset(),
+                        InnerDecoder::Opus { dec, .. } => {
+                            let _ = dec.reset_state();
+                        }
+                        InnerDecoder::OpusMultiStream { dec, .. } => {
+                            let _ = dec.reset_state();
+                        }
+                    }
+                    continue;
                 }
                 Err(_) => {
                     self.eof = true;
@@ -208,6 +389,8 @@ impl SymphoniaDecoder {
                     let gain = *gain_lin;
                     match dec.decode(buf, opus_pure::MAX_PACKET_SAMPLES, pcm) {
                         Ok(samples_per_ch) => {
+                            consecutive_errors = 0;
+                            consecutive_resets = 0;
                             let skip = (*skip_remaining).min(samples_per_ch);
                             *skip_remaining -= skip;
                             self.pending.clear();
@@ -215,10 +398,13 @@ impl SymphoniaDecoder {
                             for i in skip..samples_per_ch {
                                 let base = i * ch;
                                 let (l, r) = if ch == 1 {
-                                    let s = pcm[base] * gain;
+                                    let s = sanitize_sample(pcm[base] * gain);
                                     (s, s)
                                 } else {
-                                    (pcm[base] * gain, pcm[base + 1] * gain)
+                                    (
+                                        sanitize_sample(pcm[base] * gain),
+                                        sanitize_sample(pcm[base + 1] * gain),
+                                    )
                                 };
                                 self.pending.push([l, r]);
                             }
@@ -227,89 +413,126 @@ impl SymphoniaDecoder {
                             }
                             continue;
                         }
-                        Err(_) => continue,
+                        Err(_) => {
+                            consecutive_errors += 1;
+                            if consecutive_errors >= 64 {
+                                self.eof = true;
+                                return false;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                InnerDecoder::OpusMultiStream {
+                    dec,
+                    channels,
+                    gain_lin,
+                    skip_remaining,
+                    pcm,
+                } => {
+                    let buf = packet.buf();
+                    if buf.is_empty() || buf.starts_with(b"OpusHead") || buf.starts_with(b"OpusTags") {
+                        continue;
+                    }
+                    let ch = *channels;
+                    let gain = *gain_lin;
+                    match dec.decode(buf, opus_pure::MAX_PACKET_SAMPLES, pcm) {
+                        Ok(samples_per_ch) => {
+                            consecutive_errors = 0;
+                            consecutive_resets = 0;
+                            let skip = (*skip_remaining).min(samples_per_ch);
+                            *skip_remaining -= skip;
+                            self.pending.clear();
+                            self.pending_pos = 0;
+                            for i in skip..samples_per_ch {
+                                let base = i * ch;
+                                let frame = &pcm[base..base + ch];
+                                self.pending.push(downmix_vorbis_order_to_stereo(frame, gain));
+                            }
+                            if !self.pending.is_empty() {
+                                return true;
+                            }
+                            continue;
+                        }
+                        Err(_) => {
+                            consecutive_errors += 1;
+                            if consecutive_errors >= 64 {
+                                self.eof = true;
+                                return false;
+                            }
+                            continue;
+                        }
                     }
                 }
                 InnerDecoder::Symphonia(sym_dec) => match sym_dec.decode(&packet) {
-                Ok(decoded) => {
-                    let spec = *decoded.spec();
-                    let ch = spec.channels.count().max(1);
-                    let need_new = self
-                        .sample_buf
-                        .as_ref()
-                        .map(|b| b.capacity() < decoded.capacity())
-                        .unwrap_or(true);
-                    let sb = if need_new {
-                        self.sample_buf
-                            .insert(SampleBuffer::<f32>::new(decoded.capacity() as u64, spec))
-                    } else {
-                        self.sample_buf
-                            .get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec))
-                    };
-                    sb.copy_interleaved_ref(decoded);
-                    let samples = sb.samples();
-                    self.pending.clear();
-                    self.pending_pos = 0;
-                    const SQRT_HALF: f32 = 0.707_106_78;
-                    for chunk in samples.chunks(ch) {
-                        let (l, r) = match chunk.len() {
-                            0 => continue,
-                            1 => (chunk[0], chunk[0]),
-                            2 => (chunk[0], chunk[1]),
-                            3 => {
-                                // L, R, C
-                                const INV: f32 = 1.0 / (1.0 + SQRT_HALF);
-                                let c = chunk[2] * SQRT_HALF;
-                                ((chunk[0] + c) * INV, (chunk[1] + c) * INV)
-                            }
-                            4 => {
-                                // FL, FR, BL, BR
-                                const INV: f32 = 1.0 / (1.0 + SQRT_HALF);
-                                (
-                                    (chunk[0] + chunk[2] * SQRT_HALF) * INV,
-                                    (chunk[1] + chunk[3] * SQRT_HALF) * INV,
-                                )
-                            }
-                            5 => {
-                                // FL, FR, FC, BL, BR
-                                const INV: f32 = 1.0 / (1.0 + SQRT_HALF + SQRT_HALF);
-                                let c = chunk[2] * SQRT_HALF;
-                                (
-                                    (chunk[0] + c + chunk[3] * SQRT_HALF) * INV,
-                                    (chunk[1] + c + chunk[4] * SQRT_HALF) * INV,
-                                )
-                            }
-                            6 | 7 => {
-                                // 5.1: FL, FR, FC, LFE, BL, BR
-                                const INV: f32 = 1.0 / (1.0 + SQRT_HALF + SQRT_HALF);
-                                let c = chunk[2] * SQRT_HALF;
-                                (
-                                    (chunk[0] + c + chunk[4] * SQRT_HALF) * INV,
-                                    (chunk[1] + c + chunk[5] * SQRT_HALF) * INV,
-                                )
-                            }
-                            _ => {
-                                // 7.1+: FL, FR, FC, LFE, BL, BR, SL, SR
-                                const INV: f32 = 1.0 / (1.0 + SQRT_HALF * 3.0);
-                                let c = chunk[2] * SQRT_HALF;
-                                (
-                                    (chunk[0] + c + (chunk[4] + chunk[6]) * SQRT_HALF) * INV,
-                                    (chunk[1] + c + (chunk[5] + chunk[7]) * SQRT_HALF) * INV,
-                                )
-                            }
+                    Ok(decoded) => {
+                        consecutive_errors = 0;
+                        consecutive_resets = 0;
+                        let spec = *decoded.spec();
+                        if spec.rate > 0 && spec.rate != self.info.sample_rate {
+                            self.info.sample_rate = spec.rate;
+                        }
+                        let ch = spec.channels.count().max(1);
+                        if ch as u16 != self.info.channels {
+                            self.info.channels = ch as u16;
+                        }
+                        let need_new = self
+                            .sample_buf
+                            .as_ref()
+                            .map(|b| b.capacity() < decoded.capacity())
+                            .unwrap_or(true);
+                        let sb = if need_new {
+                            self.sample_buf
+                                .insert(SampleBuffer::<f32>::new(decoded.capacity() as u64, spec))
+                        } else {
+                            self.sample_buf
+                                .get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec))
                         };
-                        self.pending.push([l, r]);
+                        sb.copy_interleaved_ref(decoded);
+                        let samples = sb.samples();
+                        self.pending.clear();
+                        self.pending_pos = 0;
+                        if ch == 1 {
+                            for &s in samples {
+                                let v = sanitize_sample(s);
+                                self.pending.push([v, v]);
+                            }
+                        } else if ch == 2 {
+                            for chunk in samples.chunks_exact(2) {
+                                self.pending.push([
+                                    sanitize_sample(chunk[0]),
+                                    sanitize_sample(chunk[1]),
+                                ]);
+                            }
+                        } else {
+                            let weights = build_symphonia_downmix_weights(spec.channels, ch);
+                            for chunk in samples.chunks_exact(ch) {
+                                let mut l = 0.0_f32;
+                                let mut r = 0.0_f32;
+                                for (&s, w) in chunk.iter().zip(weights.iter()) {
+                                    l += s * w[0];
+                                    r += s * w[1];
+                                }
+                                self.pending.push([sanitize_sample(l), sanitize_sample(r)]);
+                            }
+                        }
+                        if !self.pending.is_empty() {
+                            return true;
+                        }
                     }
-                    if !self.pending.is_empty() {
-                        return true;
+                    Err(SymError::DecodeError(_)) => {
+                        consecutive_errors += 1;
+                        if consecutive_errors >= 64 {
+                            self.eof = true;
+                            return false;
+                        }
+                        continue;
                     }
-                }
-                Err(SymError::DecodeError(_)) => continue,
-                Err(_) => {
-                    self.eof = true;
-                    return false;
-                }
-                }
+                    Err(_) => {
+                        self.eof = true;
+                        return false;
+                    }
+                },
             }
         }
     }
@@ -350,6 +573,10 @@ impl AudioDecoder for SymphoniaDecoder {
         match &mut self.decoder {
             InnerDecoder::Symphonia(sym_dec) => sym_dec.reset(),
             InnerDecoder::Opus { dec, skip_remaining, .. } => {
+                let _ = dec.reset_state();
+                *skip_remaining = 0;
+            }
+            InnerDecoder::OpusMultiStream { dec, skip_remaining, .. } => {
                 let _ = dec.reset_state();
                 *skip_remaining = 0;
             }

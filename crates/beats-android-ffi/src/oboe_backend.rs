@@ -69,7 +69,12 @@ mod android_impl {
                     played += 1;
                 }
                 let g = target_vol * self.fade_gain;
-                *out = (l * g, r * g);
+                let ol = l * g;
+                let or_ = r * g;
+                *out = (
+                    if ol.is_finite() { ol.clamp(-1.0, 1.0) } else { 0.0 },
+                    if or_.is_finite() { or_.clamp(-1.0, 1.0) } else { 0.0 },
+                );
             }
             if played > 0 {
                 self.shared
@@ -87,18 +92,30 @@ mod android_impl {
 
     impl OboeOutput {
         pub fn open(preferred_sr: u32, shared: OutputSharedState) -> Result<Self, String> {
-            let sr = preferred_sr.clamp(8_000, 192_000);
+            // In Android Shared mode, keep Oboe on a hardware-native rate (44.1 or 48 kHz) so
+            // low-rate files (8/11.025/22.05 kHz) never lock the mixer at telephone quality and
+            // ultra-high/exotic rates (88.2/176.4/192/384 kHz) never fail open_stream on OEM HALs.
+            // Rust LinearResampler cleanly adapts any source sample rate to the actual Oboe rate.
+            let sr = if preferred_sr == 44_100 { 44_100 } else { 48_000 };
             let initial_gen = shared.ring.flush_gen().wrapping_sub(1);
             let fade_samples = (sr as f32 * 0.025).max(1.0); // 25ms click-free pause ramp
-            let cb = RingCallback {
-                shared,
+            let make_cb = |s: OutputSharedState| RingCallback {
+                shared: s,
                 local_gen: initial_gen,
                 fade_gain: 0.0,
                 fade_step: 1.0 / fade_samples,
             };
+            let shared_fallback = OutputSharedState {
+                ring: Arc::clone(&shared.ring),
+                paused: Arc::clone(&shared.paused),
+                volume_bits: Arc::clone(&shared.volume_bits),
+                ducked: Arc::clone(&shared.ducked),
+                played_frames: Arc::clone(&shared.played_frames),
+                callback_ticks: Arc::clone(&shared.callback_ticks),
+            };
             // Use PerformanceMode::None (standard music playback path) rather than PowerSaving,
             // which can silently stall on deep-buffer OEM HALs after silence/end-of-queue.
-            let mut stream = AudioStreamBuilder::default()
+            let first_try = AudioStreamBuilder::default()
                 .set_output()
                 .set_performance_mode(PerformanceMode::None)
                 .set_sharing_mode(SharingMode::Shared)
@@ -107,9 +124,22 @@ mod android_impl {
                 .set_format::<f32>()
                 .set_channel_count::<Stereo>()
                 .set_sample_rate(sr as i32)
-                .set_callback(cb)
-                .open_stream()
-                .map_err(|e: Error| format!("Oboe open_stream failed: {e:?}"))?;
+                .set_callback(make_cb(shared))
+                .open_stream();
+            let mut stream = match first_try {
+                Ok(s) => s,
+                Err(_) => AudioStreamBuilder::default()
+                    .set_output()
+                    .set_performance_mode(PerformanceMode::None)
+                    .set_sharing_mode(SharingMode::Shared)
+                    .set_usage(Usage::Media)
+                    .set_content_type(ContentType::Music)
+                    .set_format::<f32>()
+                    .set_channel_count::<Stereo>()
+                    .set_callback(make_cb(shared_fallback))
+                    .open_stream()
+                    .map_err(|e: Error| format!("Oboe open_stream failed: {e:?}"))?,
+            };
 
             let actual_sr = stream.get_sample_rate().max(8_000) as u32;
             stream
