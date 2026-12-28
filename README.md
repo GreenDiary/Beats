@@ -8,7 +8,7 @@
 *A fast, borderless, local-first lossless music player for Windows 11 and Android — powered by a shared native Rust audio core.*
 
 [![Windows Release](https://img.shields.io/github/v/release/GreenDiary/Beats?style=for-the-badge&color=1ED760&label=Windows&labelColor=121212)](https://github.com/GreenDiary/Beats/releases/latest)
-[![Android Release](https://img.shields.io/badge/Android-android--v1.0.2-1ED760?style=for-the-badge&logo=android&logoColor=white&labelColor=121212)](https://github.com/GreenDiary/Beats/releases)
+[![Android Release](https://img.shields.io/badge/Android-android--v1.0.3-1ED760?style=for-the-badge&logo=android&logoColor=white&labelColor=121212)](https://github.com/GreenDiary/Beats/releases)
 [![Built with Rust](https://img.shields.io/badge/Rust-Native%20Core-DEA584?style=for-the-badge&logo=rust&logoColor=white&labelColor=121212)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-FFFFFF?style=for-the-badge&labelColor=121212)](LICENSE)
 
@@ -73,7 +73,7 @@ Beats brings audiophile-grade playback, real-time DSP, and a borderless AMOLED i
   <p><b>Instant Global Search</b><br /><sub>Jump straight to any song, album, artist, or playlist in milliseconds.</sub></p>
   <br />
   <img src="docs/assets/catalog.webp" alt="Complete Beats Cross-Platform Showcase" width="100%" />
-  <p><b>The Complete Cross-Platform Suite</b><br /><sub>Windows 11 (`v2.0.6`) and Android (`android-v1.0.2`) side by side.</sub></p>
+  <p><b>The Complete Cross-Platform Suite</b><br /><sub>Windows 11 (`v2.0.6`) and Android (`android-v1.0.3`) side by side.</sub></p>
 </div>
 
 ---
@@ -107,7 +107,7 @@ Beats brings audiophile-grade playback, real-time DSP, and a borderless AMOLED i
 
 | Package | File | Best For |
 | :--- | :--- | :--- |
-| **Signed Release APK** | `Beats-Android-1.0.2-arm64.apk` | Direct install on Android 13–15+ (`arm64-v8a`) with built-in in-app self-updates via **Settings → About → Check for Updates**. |
+| **Signed Release APK** | `Beats-Android-1.0.3-arm64.apk` | Direct install on Android 13–15+ (`arm64-v8a`) with built-in in-app self-updates via **Settings → About → Check for Updates**. |
 
 ---
 
