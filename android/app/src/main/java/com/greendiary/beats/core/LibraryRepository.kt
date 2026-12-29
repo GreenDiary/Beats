@@ -2,10 +2,10 @@ package com.greendiary.beats.core
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import uniffi.beats_android_ffi.FfiAlbum
-import uniffi.beats_android_ffi.FfiArtist
-import uniffi.beats_android_ffi.FfiFolder
-import uniffi.beats_android_ffi.FfiGenre
+import uniffi.beats_android_ffi.FfiAlbumSummary
+import uniffi.beats_android_ffi.FfiArtistSummary
+import uniffi.beats_android_ffi.FfiFolderSummary
+import uniffi.beats_android_ffi.FfiGenreSummary
 import uniffi.beats_android_ffi.FfiPlaylist
 import uniffi.beats_android_ffi.FfiSearchResults
 import uniffi.beats_android_ffi.FfiSmartList
@@ -22,22 +22,22 @@ object LibraryRepository {
         else runCatching { BeatsCoreHolder.core.listPlaylists() }.getOrDefault(emptyList())
     }
 
-    suspend fun listAlbums(): List<FfiAlbum> = withContext(Dispatchers.IO) {
+    suspend fun listAlbums(): List<FfiAlbumSummary> = withContext(Dispatchers.IO) {
         if (!BeatsCoreHolder.isReady) emptyList()
         else runCatching { BeatsCoreHolder.core.listAlbums() }.getOrDefault(emptyList())
     }
 
-    suspend fun listArtists(): List<FfiArtist> = withContext(Dispatchers.IO) {
+    suspend fun listArtists(): List<FfiArtistSummary> = withContext(Dispatchers.IO) {
         if (!BeatsCoreHolder.isReady) emptyList()
         else runCatching { BeatsCoreHolder.core.listArtists() }.getOrDefault(emptyList())
     }
 
-    suspend fun listGenres(): List<FfiGenre> = withContext(Dispatchers.IO) {
+    suspend fun listGenres(): List<FfiGenreSummary> = withContext(Dispatchers.IO) {
         if (!BeatsCoreHolder.isReady) emptyList()
         else runCatching { BeatsCoreHolder.core.listGenres() }.getOrDefault(emptyList())
     }
 
-    suspend fun listFolders(): List<FfiFolder> = withContext(Dispatchers.IO) {
+    suspend fun listFolders(): List<FfiFolderSummary> = withContext(Dispatchers.IO) {
         if (!BeatsCoreHolder.isReady) emptyList()
         else runCatching { BeatsCoreHolder.core.listFolders() }.getOrDefault(emptyList())
     }

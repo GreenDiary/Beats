@@ -105,18 +105,19 @@ fun SearchScreen(
             )
         }
 
-        if (trimmed.isNotEmpty() && searchResults != null) {
-            if (searchResults.playlists.isNotEmpty()) {
+        val results = searchResults
+        if (trimmed.isNotEmpty() && results != null) {
+            if (results.playlists.isNotEmpty()) {
                 item {
                     Text(
-                        text = "Playlists (${searchResults.playlists.size})",
+                        text = "Playlists (${results.playlists.size})",
                         color = BeatsColors.Chalk,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
                     )
                 }
-                items(searchResults.playlists, key = { "pl-${it.id}" }) { pl ->
+                items(results.playlists, key = { "pl-${it.id}" }) { pl ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -149,17 +150,17 @@ fun SearchScreen(
                 }
             }
 
-            if (searchResults.albums.isNotEmpty()) {
+            if (results.albums.isNotEmpty()) {
                 item {
                     Text(
-                        text = "Albums (${searchResults.albums.size})",
+                        text = "Albums (${results.albums.size})",
                         color = BeatsColors.Chalk,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
                     )
                 }
-                items(searchResults.albums.take(6), key = { "alb-${it.album}-${it.albumArtist}" }) { alb ->
+                items(results.albums.take(6), key = { "alb-${it.album}-${it.albumArtist}" }) { alb ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -196,14 +197,14 @@ fun SearchScreen(
 
             item {
                 Text(
-                    text = "Songs (${searchResults.tracks.size})",
+                    text = "Songs (${results.tracks.size})",
                     color = BeatsColors.Chalk,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(top = 6.dp, bottom = 8.dp),
                 )
             }
-            if (searchResults.tracks.isEmpty()) {
+            if (results.tracks.isEmpty()) {
                 item {
                     Text(
                         text = "No local tracks match \"$trimmed\".",
@@ -213,7 +214,7 @@ fun SearchScreen(
                     )
                 }
             } else {
-                itemsIndexed(searchResults.tracks, key = { _, t -> "sr-${t.id}" }) { idx, track ->
+                itemsIndexed(results.tracks, key = { _, t -> "sr-${t.id}" }) { idx, track ->
                     TrackRow(
                         track = track,
                         index = idx,
@@ -221,7 +222,7 @@ fun SearchScreen(
                         isPlaying = snapshot.isPlaying,
                         onClick = {
                             BeatsCoreHolder.playTrackList(
-                                trackIds = searchResults.tracks.map { it.id },
+                                trackIds = results.tracks.map { it.id },
                                 startIndex = idx,
                                 shuffle = false,
                             )

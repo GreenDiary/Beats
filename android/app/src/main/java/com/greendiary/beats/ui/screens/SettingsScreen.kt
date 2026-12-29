@@ -117,6 +117,7 @@ fun SettingsScreen(
         }
     }
     val settingsState by BeatsCoreHolder.audioSettings.collectAsState()
+    val offlineLyricsOnly by BeatsCoreHolder.offlineLyricsOnly.collectAsState()
     val libVer by BeatsCoreHolder.libraryVersion.collectAsState()
     val folders by produceState(initialValue = emptyList(), libVer) { value = LibraryRepository.listFolders() }
     val s = settingsState ?: return

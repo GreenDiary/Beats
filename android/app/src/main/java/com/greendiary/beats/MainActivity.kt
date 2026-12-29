@@ -108,7 +108,7 @@ class MainActivity : ComponentActivity() {
                             contentAlignment = Alignment.Center,
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator(color = BeatsColors.Mint)
+                                CircularProgressIndicator(color = BeatsColors.SignalGreen)
                                 Spacer(Modifier.height(14.dp))
                                 Text(
                                     text = stringResource(R.string.loading_beats),
