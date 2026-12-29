@@ -169,7 +169,7 @@ jobs:
       - name: Verify APK signature & certificate fingerprint (apksigner)
         shell: bash
         env:
-          EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_EXPECTED_CERT_SHA256 }}
+          EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_EXPECTED_CERT_SHA256 || vars.ANDROID_EXPECTED_CERT_SHA256 || 'd3d61765b67e5ce04e2d174968d44b2e18fdc3bb5cfd2fc58e04fff8fc09517d' }}
           IS_TAG: ${{ steps.ver.outputs.is_tag }}
         run: |
           APK_OUT="dist-android/Beats-Android-${{ steps.ver.outputs.version_name }}-arm64.apk"
