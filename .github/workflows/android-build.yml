@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "android-v*"
+      - "android-dryrun-*"
   workflow_dispatch:
 
 permissions:
