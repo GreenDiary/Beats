@@ -629,8 +629,9 @@ pub fn new_playlist_plus_button(ui: &mut Ui, active: bool) -> Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Paint an Android-matched Liquid Glass capsule pill:
-/// 3-stop translucent frosted vertical gradient fill + luminous 1px specular vertical-gradient rim border.
+/// Paint a clean, sharp Obsidian Liquid Glass capsule pill:
+/// subtle translucent frosted vertical gradient fill, crisp optical top inner highlight,
+/// and a smooth 1px specular vertical-gradient rim border.
 pub fn paint_liquid_glass_pill(painter: &egui::Painter, rect: Rect, active: bool) {
     let w = rect.width();
     let h = rect.height();
@@ -649,14 +650,13 @@ pub fn paint_liquid_glass_pill(painter: &egui::Painter, rect: Rect, active: bool
         a.round().clamp(0.0, 255.0) as u8
     };
 
-    // 1. Frosted vertical gradient fill clipped smoothly to the capsule shape
-    // Active stops match Android BeatsBottomNav: 0x36 (54) -> 0x18 (24) @ 0.48 -> 0x24 (36)
+    // 1. Subtle dark-obsidian frosted vertical gradient fill clipped smoothly to the capsule shape
     let (fa0, fa1, fa2) = if active {
-        (54.0_f32, 24.0_f32, 36.0_f32)
+        (28.0_f32, 11.0_f32, 18.0_f32)
     } else {
-        (24.0_f32, 10.0_f32, 16.0_f32)
+        (16.0_f32, 7.0_f32, 10.0_f32)
     };
-    const SLICES: usize = 16;
+    const SLICES: usize = 24;
     let mut fill_mesh = Mesh::default();
     for k in 0..=SLICES {
         let frac = 0.5 * (1.0 - (std::f32::consts::PI * (k as f32) / (SLICES as f32)).cos());
@@ -672,7 +672,7 @@ pub fn paint_liquid_glass_pill(painter: &egui::Painter, rect: Rect, active: bool
         };
         let x_l = (rect.left() + dx).min(rect.center().x);
         let x_r = (rect.right() - dx).max(rect.center().x);
-        let col = Color32::from_rgba_unmultiplied(255, 255, 255, sample_alpha(frac, fa0, 0.48, fa1, fa2));
+        let col = Color32::from_rgba_unmultiplied(245, 248, 255, sample_alpha(frac, fa0, 0.46, fa1, fa2));
         fill_mesh.vertices.push(Vertex { pos: pos2(x_l, y), uv: WHITE_UV, color: col });
         fill_mesh.vertices.push(Vertex { pos: pos2(x_r, y), uv: WHITE_UV, color: col });
         if k > 0 {
@@ -683,16 +683,27 @@ pub fn paint_liquid_glass_pill(painter: &egui::Painter, rect: Rect, active: bool
     }
     painter.add(egui::Shape::mesh(fill_mesh));
 
-    // 2. Seamless 1px vertical-gradient specular rim border
-    // Active stops match Android BeatsBottomNav: 0x66 (102) -> 0x1C (28) @ 0.55 -> 0x3D (61)
+    // 2. Subtle inner top-edge optical specular hairline (gives crisp glass depth without milky washout)
+    let span_l = rect.left() + r + 1.0;
+    let span_r = rect.right() - r - 1.0;
+    if span_r > span_l + 4.0 {
+        let hi_alpha = if active { 30 } else { 12 };
+        let hi_y = rect.top() + 1.25;
+        painter.line_segment(
+            [pos2(span_l, hi_y), pos2(span_r, hi_y)],
+            Stroke::new(0.75, Color32::from_rgba_unmultiplied(255, 255, 255, hi_alpha)),
+        );
+    }
+
+    // 3. Seamless crisp 1px vertical-gradient specular rim border
     let (ba0, ba1, ba2) = if active {
-        (102.0_f32, 28.0_f32, 61.0_f32)
+        (78.0_f32, 18.0_f32, 38.0_f32)
     } else {
-        (40.0_f32, 14.0_f32, 24.0_f32)
+        (34.0_f32, 10.0_f32, 18.0_f32)
     };
     let inner = rect.shrink(0.5);
     let cr = (r - 0.5).max(0.5);
-    const ARC_STEPS: usize = 8;
+    const ARC_STEPS: usize = 16;
     let corners = [
         (pos2(inner.right() - cr, inner.top() + cr), -std::f32::consts::FRAC_PI_2, 0.0_f32),
         (pos2(inner.right() - cr, inner.bottom() - cr), 0.0_f32, std::f32::consts::FRAC_PI_2),
@@ -701,6 +712,7 @@ pub fn paint_liquid_glass_pill(painter: &egui::Painter, rect: Rect, active: bool
     ];
     let mut rim_mesh = Mesh::default();
     let mut ring_count: u32 = 0;
+    let half_stroke = 0.45_f32;
     for &(center, a_start, a_end) in &corners {
         for s in 0..=ARC_STEPS {
             let a = a_start + (a_end - a_start) * (s as f32 / ARC_STEPS as f32);
@@ -708,14 +720,14 @@ pub fn paint_liquid_glass_pill(painter: &egui::Painter, rect: Rect, active: bool
             let px = center.x + cr * cos_a;
             let py = center.y + cr * sin_a;
             let t = ((py - rect.top()) / h).clamp(0.0, 1.0);
-            let col = Color32::from_rgba_unmultiplied(255, 255, 255, sample_alpha(t, ba0, 0.55, ba1, ba2));
+            let col = Color32::from_rgba_unmultiplied(255, 255, 255, sample_alpha(t, ba0, 0.52, ba1, ba2));
             rim_mesh.vertices.push(Vertex {
-                pos: pos2(px + 0.5 * cos_a, py + 0.5 * sin_a),
+                pos: pos2(px + half_stroke * cos_a, py + half_stroke * sin_a),
                 uv: WHITE_UV,
                 color: col,
             });
             rim_mesh.vertices.push(Vertex {
-                pos: pos2(px - 0.5 * cos_a, py - 0.5 * sin_a),
+                pos: pos2(px - half_stroke * cos_a, py - half_stroke * sin_a),
                 uv: WHITE_UV,
                 color: col,
             });

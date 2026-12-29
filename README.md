@@ -73,7 +73,7 @@ Beats brings audiophile-grade playback, real-time DSP, and a borderless AMOLED i
   <p><b>Instant Global Search</b><br /><sub>Jump straight to any song, album, artist, or playlist in milliseconds.</sub></p>
   <br />
   <img src="docs/assets/catalog.webp" alt="Complete Beats Cross-Platform Showcase" width="100%" />
-  <p><b>The Complete Cross-Platform Suite</b><br /><sub>Windows 11 (`v2.0.7`) and Android (`android-v1.0.5`) side by side.</sub></p>
+  <p><b>The Complete Cross-Platform Suite</b><br /><sub>Windows 11 (`v2.0.8`) and Android (`android-v1.0.6`) side by side.</sub></p>
 </div>
 
 ---
@@ -97,9 +97,9 @@ Beats brings audiophile-grade playback, real-time DSP, and a borderless AMOLED i
 
 | Package | File | Best For |
 | :--- | :--- | :--- |
-| **Windows Installer** | `Beats-2.0.7-setup-x64.exe` | Standard Windows installation with Start Menu shortcuts and automatic updates. |
-| **Single-File Portable** | `Beats-2.0.7-portable-x64.exe` | Zero-install — drop anywhere and run immediately. |
-| **Portable Bundle** | `Beats-2.0.7-portable-x64.zip` | Portable executable with documentation and MIT license. |
+| **Windows Installer** | `Beats-2.0.8-setup-x64.exe` | Standard Windows installation with Start Menu shortcuts and automatic updates. |
+| **Single-File Portable** | `Beats-2.0.8-portable-x64.exe` | Zero-install — drop anywhere and run immediately. |
+| **Portable Bundle** | `Beats-2.0.8-portable-x64.zip` | Portable executable with documentation and MIT license. |
 
 > **Optional Windows Streaming & Rare Formats**: YouTube Music streaming and playlist import detect `yt-dlp.exe` (1-click download in **Settings → Streaming**) and `ffmpeg.exe` (`winget install Gyan.FFmpeg` for APE, WavPack, DSF/DSD, and WMA).
 

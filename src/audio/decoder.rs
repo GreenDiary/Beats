@@ -1,14 +1,14 @@
 //! Multi-format audio decoder: Symphonia native decoding + FFmpeg subprocess pipe fallback.
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use symphonia::core::audio::{Channels, SampleBuffer};
-use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL, CODEC_TYPE_OPUS};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
@@ -39,6 +39,24 @@ pub trait AudioDecoder: Send {
     }
 }
 
+enum InnerDecoder {
+    Symphonia(Box<dyn Decoder>),
+    Opus {
+        dec: opus_pure::OpusDecoder,
+        channels: usize,
+        gain_lin: f32,
+        skip_remaining: usize,
+        pcm: Vec<f32>,
+    },
+    OpusMultiStream {
+        dec: opus_pure::OpusMSDecoder,
+        channels: usize,
+        gain_lin: f32,
+        skip_remaining: usize,
+        pcm: Vec<f32>,
+    },
+}
+
 #[inline]
 fn sanitize_sample(s: f32) -> f32 {
     if s.is_finite() {
@@ -47,7 +65,6 @@ fn sanitize_sample(s: f32) -> f32 {
         0.0
     }
 }
-
 
 /// Transparent C1-continuous soft-knee peak limiter for multi-channel downmixes:
 /// 100% linear (bit-transparent) below 0.88 (-1.1 dBFS), smoothly saturating rare
@@ -66,7 +83,73 @@ fn soft_limit_downmix(s: f32) -> f32 {
     }
 }
 
+/// Un-attenuated ITU-R BS.775 / FFmpeg `-ac 2` stereo downmix for RFC 7845 Mapping Family 1
+/// (Vorbis channel order). Matches 2-channel stereo perceived loudness on 5.1/6.1/7.1 surround
+/// masters (+3.01 dB over RMS-attenuated downmix on 5.1) while `soft_limit_downmix` transparently
+/// protects rare simultaneous multi-channel transients from clipping.
+///   1ch: [M]
+///   2ch: [FL, FR]
+///   3ch: [FL, FC, FR]
+///   4ch: [FL, FR, RL, RR]
+///   5ch: [FL, FC, FR, RL, RR]
+///   6ch (5.1): [FL, FC, FR, RL, RR, LFE]
+///   7ch (6.1): [FL, FC, FR, SL, SR, BC, LFE]
+///   8ch (7.1): [FL, FC, FR, SL, SR, RL, RR, LFE]
+#[inline]
+fn downmix_vorbis_order_to_stereo(frame: &[f32], gain: f32) -> [f32; 2] {
+    const SQRT_HALF: f32 = 0.707_106_78;
+    match frame.len() {
+        0 => [0.0, 0.0],
+        1 => {
+            let v = sanitize_sample(frame[0] * gain);
+            [v, v]
+        }
+        2 => [sanitize_sample(frame[0] * gain), sanitize_sample(frame[1] * gain)],
+        3 => {
+            // FL, FC, FR
+            let c = frame[1] * SQRT_HALF;
+            [
+                soft_limit_downmix((frame[0] + c) * gain),
+                soft_limit_downmix((frame[2] + c) * gain),
+            ]
+        }
+        4 => {
+            // FL, FR, RL, RR
+            [
+                soft_limit_downmix((frame[0] + frame[2] * SQRT_HALF) * gain),
+                soft_limit_downmix((frame[1] + frame[3] * SQRT_HALF) * gain),
+            ]
+        }
+        5 | 6 => {
+            // 5.0: FL, FC, FR, RL, RR | 5.1: FL, FC, FR, RL, RR, LFE (LFE excluded per BS.775)
+            let c = frame[1] * SQRT_HALF;
+            [
+                soft_limit_downmix((frame[0] + c + frame[3] * SQRT_HALF) * gain),
+                soft_limit_downmix((frame[2] + c + frame[4] * SQRT_HALF) * gain),
+            ]
+        }
+        7 => {
+            // 6.1: FL, FC, FR, SL, SR, BC, LFE
+            let c = frame[1] * SQRT_HALF;
+            let bc = frame[5] * 0.5;
+            [
+                soft_limit_downmix((frame[0] + c + frame[3] * SQRT_HALF + bc) * gain),
+                soft_limit_downmix((frame[2] + c + frame[4] * SQRT_HALF + bc) * gain),
+            ]
+        }
+        _ => {
+            // 7.1+: FL, FC, FR, SL, SR, RL, RR, LFE (0.5 per surround pair keeps 7.1 == 5.1 energy)
+            let c = frame[1] * SQRT_HALF;
+            [
+                soft_limit_downmix((frame[0] + c + (frame[3] + frame[5]) * 0.5) * gain),
+                soft_limit_downmix((frame[2] + c + (frame[4] + frame[6]) * 0.5) * gain),
+            ]
+        }
+    }
+}
+
 /// Build normalized ITU-R BS.775 stereo downmix weights for Symphonia's ascending-bit channel order.
+/// Accurately handles arbitrary channel masks (2.1, 3.0, 3.1, 4.0, 5.0, 5.1 rear/side, 6.1, 7.1, Atmos).
 fn build_symphonia_downmix_weights(channels: Channels, ch_count: usize) -> Vec<[f32; 2]> {
     const SQRT_HALF: f32 = 0.707_106_78;
     const HALF_SQRT_HALF: f32 = 0.353_553_39;
@@ -94,27 +177,31 @@ fn build_symphonia_downmix_weights(channels: Channels, ch_count: usize) -> Vec<[
             weights.push(w);
         }
     } else {
+        // Fallback for containers with an empty/mismatched channel mask: assume SMPTE/WAV order.
         for idx in 0..ch_count {
             let w = match (ch_count, idx) {
                 (1, 0) => [1.0, 1.0],
                 (_, 0) => [1.0, 0.0],
                 (_, 1) => [0.0, 1.0],
-                (3, 2) => [SQRT_HALF, SQRT_HALF],
-                (4, 2) => [SQRT_HALF, 0.0],
+                (3, 2) => [SQRT_HALF, SQRT_HALF],          // L, R, C
+                (4, 2) => [SQRT_HALF, 0.0],                // FL, FR, BL, BR
                 (4, 3) => [0.0, SQRT_HALF],
-                (5, 2) => [SQRT_HALF, SQRT_HALF],
+                (5, 2) => [SQRT_HALF, SQRT_HALF],          // FL, FR, FC, BL, BR
                 (5, 3) => [SQRT_HALF, 0.0],
                 (5, 4) => [0.0, SQRT_HALF],
-                (_, 2) => [SQRT_HALF, SQRT_HALF],
-                (_, 3) => [0.0, 0.0],
-                (_, 4) | (_, 6) => [SQRT_HALF, 0.0],
-                (_, 5) | (_, 7) => [0.0, SQRT_HALF],
+                (_, 2) => [SQRT_HALF, SQRT_HALF],          // 5.1/7.1 FC
+                (_, 3) => [0.0, 0.0],                      // 5.1/7.1 LFE
+                (_, 4) | (_, 6) => [SQRT_HALF, 0.0],       // BL / SL
+                (_, 5) | (_, 7) => [0.0, SQRT_HALF],       // BR / SR
                 _ => [HALF_SQRT_HALF, HALF_SQRT_HALF],
             };
             weights.push(w);
         }
     }
 
+    // Match un-attenuated ITU-R BS.775 / FFmpeg `-ac 2` loudness (target RMS <= sqrt(2.0) = 1.4142)
+    // so 5.1/6.1/7.1 tracks match 2-channel stereo perceived loudness without attenuation, while
+    // `soft_limit_downmix` caps rare simultaneous peaks cleanly below 0 dBFS.
     const SURROUND_RMS_CEIL: f32 = 1.414_213_6; // sqrt(2.0): exact un-attenuated 5.1 BS.775 energy
     let rms_l: f32 = weights.iter().map(|w| w[0] * w[0]).sum::<f32>().sqrt();
     let rms_r: f32 = weights.iter().map(|w| w[1] * w[1]).sum::<f32>().sqrt();
@@ -130,6 +217,9 @@ fn build_symphonia_downmix_weights(channels: Channels, ch_count: usize) -> Vec<[
 }
 
 
+/// A seekable `MediaSource` slice starting at a non-zero byte offset inside a `File`.
+/// Used to rescue containers (Ogg/Opus, FLAC, WAV, MP4, Matroska) that have prepended
+/// ID3v2 tags or garbage bytes before the real container magic header.
 struct SeekOffsetFile {
     file: File,
     base: u64,
@@ -211,6 +301,9 @@ fn find_magic_in_slice(buf: &[u8]) -> Option<usize> {
     None
 }
 
+/// Scans past prepended ID3v2 tags or leading garbage bytes to locate the first
+/// container magic signature (`OggS`, `fLaC`, `RIFF`, `FORM`, EBML, or MP4 `ftyp`).
+/// Returns `Some(offset)` only when `offset > 0`.
 fn find_container_magic_offset(file: &mut File) -> Option<u64> {
     file.seek(SeekFrom::Start(0)).ok()?;
     let mut hdr = [0u8; 10];
@@ -243,9 +336,42 @@ fn find_container_magic_offset(file: &mut File) -> Option<u64> {
     if abs > 0 { Some(abs) } else { None }
 }
 
+/// Parses Opus extradata from either an Ogg `OpusHead` (RFC 7845) or an MP4 `dOps` atom.
+/// Intentionally does NOT apply negative R128 `output_gain` attenuation so Opus tracks
+/// play at full native loudness (matching Musicolet / Android MediaCodec) unless the user
+/// explicitly enables ReplayGain / Smart LUFS leveling.
+fn parse_opus_extra_data(extra: &[u8], default_ch: usize, default_pre_skip: usize) -> (usize, usize, f32, u8) {
+    let mut opus_ch = default_ch.clamp(1, 8);
+    let mut pre_skip = default_pre_skip;
+    let mut gain_lin = 1.0_f32;
+    let mut mapping_family: u8 = if opus_ch > 2 { 1 } else { 0 };
+
+    if extra.len() >= 19 && &extra[0..8] == b"OpusHead" {
+        opus_ch = (extra[9] as usize).clamp(1, 8);
+        pre_skip = u16::from_le_bytes([extra[10], extra[11]]) as usize;
+        let gain_q78 = i16::from_le_bytes([extra[16], extra[17]]) as f32;
+        if gain_q78 > 0.0 {
+            let db = (gain_q78 / 256.0).min(6.0);
+            gain_lin = 10.0_f32.powf(db / 20.0);
+        }
+        mapping_family = extra[18];
+    } else if extra.len() >= 11 && extra[0] == 0 {
+        // ISOBMFF MP4 `dOps` box payload (version 0, big-endian)
+        opus_ch = (extra[1] as usize).clamp(1, 8);
+        pre_skip = u16::from_be_bytes([extra[2], extra[3]]) as usize;
+        let gain_q78 = i16::from_be_bytes([extra[8], extra[9]]) as f32;
+        if gain_q78 > 0.0 {
+            let db = (gain_q78 / 256.0).min(6.0);
+            gain_lin = 10.0_f32.powf(db / 20.0);
+        }
+        mapping_family = extra[10];
+    }
+    (opus_ch, pre_skip, gain_lin, mapping_family)
+}
+
 pub struct SymphoniaDecoder {
     reader: Box<dyn FormatReader>,
-    decoder: Box<dyn Decoder>,
+    decoder: InnerDecoder,
     track_id: u32,
     info: StreamFormat,
     pending: Vec<[f32; 2]>,
@@ -257,6 +383,9 @@ pub struct SymphoniaDecoder {
 
 impl SymphoniaDecoder {
     pub fn open(path: &Path) -> Result<Self, String> {
+        // Lift Symphonia's default 1 MiB metadata / 4 MiB visual caps so tracks with
+        // huge embedded cover art (e.g. 15-25 MB PNG/JPEG in Vorbis comments or ID3v2)
+        // never fail probing with "limit exceeded" / "unsupported feature".
         let fmt_opts = FormatOptions {
             enable_gapless: true,
             ..Default::default()
@@ -265,16 +394,20 @@ impl SymphoniaDecoder {
             limit_metadata_bytes: Limit::None,
             limit_visual_bytes: Limit::None,
         };
+
         let mut hint = Hint::new();
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             hint.with_extension(ext);
         }
+
         let file = File::open(path).map_err(|e| format!("open failed: {e}"))?;
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
         let first_attempt = symphonia::default::get_probe().format(&hint, mss, &fmt_opts, &meta_opts);
+
         let probed = match first_attempt {
             Ok(p) => p,
             Err(first_err) => {
+                // Retry without extension hint (rescues misnamed files, e.g. Opus in .webm/.mp3).
                 let retry_no_hint = File::open(path).ok().and_then(|f| {
                     let mss2 = MediaSourceStream::new(Box::new(f), Default::default());
                     symphonia::default::get_probe()
@@ -284,6 +417,7 @@ impl SymphoniaDecoder {
                 if let Some(p) = retry_no_hint {
                     p
                 } else {
+                    // Retry after skipping prepended ID3v2 tags or junk bytes to container magic.
                     let retry_resync = File::open(path).ok().and_then(|mut f| {
                         let offset = find_container_magic_offset(&mut f)?;
                         let sliced = SeekOffsetFile::new(f, offset).ok()?;
@@ -306,7 +440,9 @@ impl SymphoniaDecoder {
             .iter()
             .find(|t| {
                 t.codec_params.codec != CODEC_TYPE_NULL
-                    && (t.codec_params.sample_rate.is_some() || t.codec_params.channels.is_some())
+                    && (t.codec_params.sample_rate.is_some()
+                        || t.codec_params.channels.is_some()
+                        || t.codec_params.codec == CODEC_TYPE_OPUS)
             })
             .or_else(|| {
                 reader
@@ -318,12 +454,49 @@ impl SymphoniaDecoder {
 
         let track_id = track.id;
         let cp = track.codec_params.clone();
-        let decoder = symphonia::default::get_codecs()
-            .make(&cp, &DecoderOptions::default())
-            .map_err(|e| format!("codec init failed: {e}"))?;
-
-        let sr = cp.sample_rate.unwrap_or(44100);
-        let ch = cp.channels.map(|c| c.count() as u16).unwrap_or(2);
+        let is_opus = cp.codec == CODEC_TYPE_OPUS;
+        let (decoder, sr, ch) = if is_opus {
+            let default_ch = cp.channels.map(|c| c.count()).unwrap_or(2).clamp(1, 8);
+            let default_pre_skip = cp.delay.unwrap_or(0) as usize;
+            let (opus_ch, pre_skip, gain_lin, mapping_family) =
+                if let Some(extra) = cp.extra_data.as_deref() {
+                    parse_opus_extra_data(extra, default_ch, default_pre_skip)
+                } else {
+                    (default_ch, default_pre_skip, 1.0_f32, if default_ch > 2 { 1 } else { 0 })
+                };
+            let inner = if mapping_family != 0 || opus_ch > 2 {
+                let eff_family = if mapping_family == 0 { 1 } else { mapping_family };
+                let dec = opus_pure::OpusMSDecoder::new(48_000, opus_ch, eff_family)
+                    .map_err(|e| format!("opus multistream ({opus_ch}ch, family {eff_family}) init failed: {e:?}"))?;
+                InnerDecoder::OpusMultiStream {
+                    dec,
+                    channels: opus_ch,
+                    gain_lin,
+                    skip_remaining: pre_skip,
+                    pcm: vec![0.0_f32; opus_pure::MAX_PACKET_SAMPLES * opus_ch],
+                }
+            } else {
+                let dec = opus_pure::OpusDecoder::new(48_000, opus_ch)
+                    .map_err(|e| format!("opus init failed: {e:?}"))?;
+                InnerDecoder::Opus {
+                    dec,
+                    channels: opus_ch,
+                    gain_lin,
+                    skip_remaining: pre_skip,
+                    pcm: vec![0.0_f32; opus_pure::MAX_PACKET_SAMPLES * opus_ch],
+                }
+            };
+            (inner, 48_000_u32, opus_ch as u16)
+        } else {
+            let dec = symphonia::default::get_codecs()
+                .make(&cp, &DecoderOptions::default())
+                .map_err(|e| format!("codec init failed: {e}"))?;
+            (
+                InnerDecoder::Symphonia(dec),
+                cp.sample_rate.unwrap_or(44100),
+                cp.channels.map(|c| c.count() as u16).unwrap_or(2),
+            )
+        };
         let bd = cp.bits_per_sample.unwrap_or(16);
         let duration = match (cp.n_frames, cp.time_base) {
             (Some(n), Some(tb)) => {
@@ -381,12 +554,21 @@ impl SymphoniaDecoder {
                     return false;
                 }
                 Err(SymError::ResetRequired) => {
+                    // Support chained Ogg Vorbis / Opus streams instead of cutting off early.
                     consecutive_resets += 1;
                     if consecutive_resets > 8 {
                         self.eof = true;
                         return false;
                     }
-                    self.decoder.reset();
+                    match &mut self.decoder {
+                        InnerDecoder::Symphonia(sym_dec) => sym_dec.reset(),
+                        InnerDecoder::Opus { dec, .. } => {
+                            let _ = dec.reset_state();
+                        }
+                        InnerDecoder::OpusMultiStream { dec, .. } => {
+                            let _ = dec.reset_state();
+                        }
+                    }
                     continue;
                 }
                 Err(_) => {
@@ -397,74 +579,166 @@ impl SymphoniaDecoder {
             if packet.track_id() != self.track_id {
                 continue;
             }
-            match self.decoder.decode(&packet) {
-                Ok(decoded) => {
-                    consecutive_errors = 0;
-                    consecutive_resets = 0;
-                    let spec = *decoded.spec();
-                    if spec.rate > 0 && spec.rate != self.info.sample_rate {
-                        self.info.sample_rate = spec.rate;
+            match &mut self.decoder {
+                InnerDecoder::Opus {
+                    dec,
+                    channels,
+                    gain_lin,
+                    skip_remaining,
+                    pcm,
+                } => {
+                    let buf = packet.buf();
+                    if buf.is_empty() || buf.starts_with(b"OpusHead") || buf.starts_with(b"OpusTags") {
+                        continue;
                     }
-                    let ch = spec.channels.count().max(1);
-                    if ch as u16 != self.info.channels {
-                        self.info.channels = ch as u16;
-                    }
-                    let need_new = self
-                        .sample_buf
-                        .as_ref()
-                        .map(|b| b.capacity() < decoded.capacity())
-                        .unwrap_or(true);
-                    let sb = if need_new {
-                        self.sample_buf
-                            .insert(SampleBuffer::<f32>::new(decoded.capacity() as u64, spec))
-                    } else {
-                        self.sample_buf
-                            .get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec))
-                    };
-                    sb.copy_interleaved_ref(decoded);
-                    let samples = sb.samples();
-                    self.pending.clear();
-                    self.pending_pos = 0;
-                    if ch == 1 {
-                        for &s in samples {
-                            let v = sanitize_sample(s);
-                            self.pending.push([v, v]);
-                        }
-                    } else if ch == 2 {
-                        for chunk in samples.chunks_exact(2) {
-                            self.pending.push([
-                                sanitize_sample(chunk[0]),
-                                sanitize_sample(chunk[1]),
-                            ]);
-                        }
-                    } else {
-                        let weights = build_symphonia_downmix_weights(spec.channels, ch);
-                        for chunk in samples.chunks_exact(ch) {
-                            let mut l = 0.0_f32;
-                            let mut r = 0.0_f32;
-                            for (&s, w) in chunk.iter().zip(weights.iter()) {
-                                l += s * w[0];
-                                r += s * w[1];
+                    let ch = *channels;
+                    let gain = *gain_lin;
+                    match dec.decode(buf, opus_pure::MAX_PACKET_SAMPLES, pcm) {
+                        Ok(samples_per_ch) => {
+                            consecutive_errors = 0;
+                            consecutive_resets = 0;
+                            let skip = (*skip_remaining).min(samples_per_ch);
+                            *skip_remaining -= skip;
+                            self.pending.clear();
+                            self.pending_pos = 0;
+                            for i in skip..samples_per_ch {
+                                let base = i * ch;
+                                let (l, r) = if ch == 1 {
+                                    let s = sanitize_sample(pcm[base] * gain);
+                                    (s, s)
+                                } else {
+                                    (
+                                        sanitize_sample(pcm[base] * gain),
+                                        sanitize_sample(pcm[base + 1] * gain),
+                                    )
+                                };
+                                self.pending.push([l, r]);
                             }
-                            self.pending.push([soft_limit_downmix(l), soft_limit_downmix(r)]);
+                            if !self.pending.is_empty() {
+                                return true;
+                            }
+                            continue;
                         }
-                    }
-                    if !self.pending.is_empty() {
-                        return true;
+                        Err(_) => {
+                            consecutive_errors += 1;
+                            if consecutive_errors >= 64 {
+                                self.eof = true;
+                                return false;
+                            }
+                            continue;
+                        }
                     }
                 }
-                Err(SymError::DecodeError(_)) => {
-                    consecutive_errors += 1;
-                    if consecutive_errors >= 64 {
+                InnerDecoder::OpusMultiStream {
+                    dec,
+                    channels,
+                    gain_lin,
+                    skip_remaining,
+                    pcm,
+                } => {
+                    let buf = packet.buf();
+                    if buf.is_empty() || buf.starts_with(b"OpusHead") || buf.starts_with(b"OpusTags") {
+                        continue;
+                    }
+                    let ch = *channels;
+                    let gain = *gain_lin;
+                    match dec.decode(buf, opus_pure::MAX_PACKET_SAMPLES, pcm) {
+                        Ok(samples_per_ch) => {
+                            consecutive_errors = 0;
+                            consecutive_resets = 0;
+                            let skip = (*skip_remaining).min(samples_per_ch);
+                            *skip_remaining -= skip;
+                            self.pending.clear();
+                            self.pending_pos = 0;
+                            for i in skip..samples_per_ch {
+                                let base = i * ch;
+                                let frame = &pcm[base..base + ch];
+                                self.pending.push(downmix_vorbis_order_to_stereo(frame, gain));
+                            }
+                            if !self.pending.is_empty() {
+                                return true;
+                            }
+                            continue;
+                        }
+                        Err(_) => {
+                            consecutive_errors += 1;
+                            if consecutive_errors >= 64 {
+                                self.eof = true;
+                                return false;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                InnerDecoder::Symphonia(sym_dec) => match sym_dec.decode(&packet) {
+                    Ok(decoded) => {
+                        consecutive_errors = 0;
+                        consecutive_resets = 0;
+                        let spec = *decoded.spec();
+                        if spec.rate > 0 && spec.rate != self.info.sample_rate {
+                            self.info.sample_rate = spec.rate;
+                        }
+                        let ch = spec.channels.count().max(1);
+                        if ch as u16 != self.info.channels {
+                            self.info.channels = ch as u16;
+                        }
+                        let need_new = self
+                            .sample_buf
+                            .as_ref()
+                            .map(|b| b.capacity() < decoded.capacity())
+                            .unwrap_or(true);
+                        let sb = if need_new {
+                            self.sample_buf
+                                .insert(SampleBuffer::<f32>::new(decoded.capacity() as u64, spec))
+                        } else {
+                            self.sample_buf
+                                .get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec))
+                        };
+                        sb.copy_interleaved_ref(decoded);
+                        let samples = sb.samples();
+                        self.pending.clear();
+                        self.pending_pos = 0;
+                        if ch == 1 {
+                            for &s in samples {
+                                let v = sanitize_sample(s);
+                                self.pending.push([v, v]);
+                            }
+                        } else if ch == 2 {
+                            for chunk in samples.chunks_exact(2) {
+                                self.pending.push([
+                                    sanitize_sample(chunk[0]),
+                                    sanitize_sample(chunk[1]),
+                                ]);
+                            }
+                        } else {
+                            let weights = build_symphonia_downmix_weights(spec.channels, ch);
+                            for chunk in samples.chunks_exact(ch) {
+                                let mut l = 0.0_f32;
+                                let mut r = 0.0_f32;
+                                for (&s, w) in chunk.iter().zip(weights.iter()) {
+                                    l += s * w[0];
+                                    r += s * w[1];
+                                }
+                                self.pending.push([soft_limit_downmix(l), soft_limit_downmix(r)]);
+                            }
+                        }
+                        if !self.pending.is_empty() {
+                            return true;
+                        }
+                    }
+                    Err(SymError::DecodeError(_)) => {
+                        consecutive_errors += 1;
+                        if consecutive_errors >= 64 {
+                            self.eof = true;
+                            return false;
+                        }
+                        continue;
+                    }
+                    Err(_) => {
                         self.eof = true;
                         return false;
                     }
-                    continue;
-                }
-                Err(_) => {
-                    self.eof = true;
-                    return false;
-                }
+                },
             }
         }
     }
@@ -502,7 +776,17 @@ impl AudioDecoder for SymphoniaDecoder {
                 },
             )
             .map_err(|e| format!("seek failed: {e}"))?;
-        self.decoder.reset();
+        match &mut self.decoder {
+            InnerDecoder::Symphonia(sym_dec) => sym_dec.reset(),
+            InnerDecoder::Opus { dec, skip_remaining, .. } => {
+                let _ = dec.reset_state();
+                *skip_remaining = 0;
+            }
+            InnerDecoder::OpusMultiStream { dec, skip_remaining, .. } => {
+                let _ = dec.reset_state();
+                *skip_remaining = 0;
+            }
+        }
         self.pending.clear();
         self.pending_pos = 0;
         self.eof = false;
@@ -515,7 +799,26 @@ impl AudioDecoder for SymphoniaDecoder {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+mod desktop_subprocesses {
+    use super::*;
+
+    pub fn kill_process_tree(child: &mut Child) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let pid = child.id().to_string();
+            let mut tk = Command::new("taskkill");
+            tk.creation_flags(0x08000000)
+                .args(["/PID", &pid, "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let _ = tk.status();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
 struct ProbedAudio {
     sample_rate: u32,
     bit_depth: u32,
@@ -951,32 +1254,6 @@ pub fn find_binary(name: &str) -> Option<String> {
     None
 }
 
-pub fn open_decoder(
-    path_or_url: &str,
-    headers: HashMap<String, String>,
-    start_sec: f64,
-    known_duration: f64,
-) -> Result<Box<dyn AudioDecoder>, String> {
-    if !path_or_url.starts_with("http://") && !path_or_url.starts_with("https://") {
-        let p = Path::new(path_or_url);
-        if let Ok(mut dec) = SymphoniaDecoder::open(p) {
-            if start_sec > 0.05 {
-                let _ = dec.seek(start_sec);
-            }
-            return Ok(Box::new(dec));
-        }
-    }
-    let ffmpeg = find_binary("ffmpeg")
-        .ok_or_else(|| "FFmpeg not found (needed for streams or exotic codecs)".to_string())?;
-    let dec = FfmpegPipeDecoder::open(
-        path_or_url.to_string(),
-        headers,
-        ffmpeg,
-        start_sec,
-        known_duration,
-    )?;
-    Ok(Box::new(dec))
-}
 
 /// Bulletproof zero-disk streaming decoder: pipes `yt-dlp -o -` directly into `ffmpeg -i pipe:0`
 /// purely in RAM so yt-dlp handles SABR, PO tokens, TLS, cookies, and 403 retries natively.
@@ -1094,7 +1371,7 @@ impl YtDlpPipeDecoder {
         let mut ff_child = match ff.spawn() {
             Ok(c) => c,
             Err(e) => {
-                crate::library::streaming::kill_process_tree(&mut yt_child);
+                kill_process_tree(&mut yt_child);
                 return Err(format!("failed to launch ffmpeg ({}): {e}", self.ffmpeg_bin));
             }
         };
@@ -1120,7 +1397,7 @@ impl YtDlpPipeDecoder {
             let _ = ff.wait();
         }
         if let Some(mut yt) = self.ytdlp_child.take() {
-            crate::library::streaming::kill_process_tree(&mut yt);
+            kill_process_tree(&mut yt);
         }
         if let Some(h) = self.ffmpeg_err_thread.take() {
             let _ = h.join();
@@ -1214,6 +1491,7 @@ pub fn open_ytdlp_pipe_decoder(
     Ok(Box::new(dec))
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1252,10 +1530,599 @@ mod tests {
         assert!(p128.lossless);
     }
 }
+}
+pub use desktop_subprocesses::{find_binary, open_ytdlp_pipe_decoder, FfmpegPipeDecoder, YtDlpPipeDecoder};
+
+
+/// Lightweight, spec-compliant streaming Ogg Opus decoder (RFC 3533 / RFC 7845) that
+/// skips arbitrarily large `OpusTags` metadata/cover-art packets without buffering them
+/// in RAM. Rescues Ogg Opus files with multi-megabyte embedded artwork that exceed
+/// Symphonia's Ogg packet buffer limit and Android MediaExtractor's header buffer cap.
+struct StreamingOggOpusDecoder {
+    reader: BufReader<File>,
+    file_len: u64,
+    serial: u32,
+    first_audio_offset: u64,
+    pre_skip: usize,
+    decoder: InnerDecoder,
+    info: StreamFormat,
+    packet_queue: VecDeque<Vec<u8>>,
+    packet_buf: Vec<u8>,
+    pending: Vec<[f32; 2]>,
+    pending_pos: usize,
+    discard_samples: usize,
+    eof: bool,
+}
+
+struct OggPage {
+    header_type: u8,
+    granule_pos: u64,
+    serial: u32,
+    segments: Vec<u8>,
+    body: Vec<u8>,
+}
+
+impl StreamingOggOpusDecoder {
+    const MAX_AUDIO_PACKET_BYTES: usize = 256 * 1024;
+
+    fn read_page_at_current(reader: &mut BufReader<File>, skip_body: bool) -> Result<Option<OggPage>, String> {
+        let mut hdr = [0u8; 27];
+        match reader.read_exact(&mut hdr) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(e) => return Err(format!("ogg io error: {e}")),
+        }
+        if &hdr[0..4] != b"OggS" || hdr[4] != 0 {
+            // Attempt forward resync to next "OggS" page boundary within 64 KiB
+            let cur = reader.stream_position().unwrap_or(0);
+            let rewind = cur.saturating_sub(26);
+            reader.seek(SeekFrom::Start(rewind)).map_err(|e| format!("ogg seek: {e}"))?;
+            let mut window = vec![0u8; 65_536];
+            let n = reader.read(&mut window).map_err(|e| format!("ogg resync io: {e}"))?;
+            if n < 27 {
+                return Ok(None);
+            }
+            let mut found = None;
+            for i in 0..=n - 4 {
+                if &window[i..i + 4] == b"OggS" && i + 4 < n && window[i + 4] == 0 {
+                    found = Some(rewind + i as u64);
+                    break;
+                }
+            }
+            let Some(pos) = found else {
+                return Ok(None);
+            };
+            reader.seek(SeekFrom::Start(pos)).map_err(|e| format!("ogg seek: {e}"))?;
+            match reader.read_exact(&mut hdr) {
+                Ok(()) => {}
+                Err(_) => return Ok(None),
+            }
+            if &hdr[0..4] != b"OggS" || hdr[4] != 0 {
+                return Ok(None);
+            }
+        }
+        let header_type = hdr[5];
+        let granule_pos = u64::from_le_bytes([
+            hdr[6], hdr[7], hdr[8], hdr[9], hdr[10], hdr[11], hdr[12], hdr[13],
+        ]);
+        let serial = u32::from_le_bytes([hdr[14], hdr[15], hdr[16], hdr[17]]);
+        let num_segs = hdr[26] as usize;
+        let mut segments = vec![0u8; num_segs];
+        if num_segs > 0 {
+            reader
+                .read_exact(&mut segments)
+                .map_err(|e| format!("ogg lacing io: {e}"))?;
+        }
+        let body_len: usize = segments.iter().map(|&s| s as usize).sum();
+        let body = if skip_body {
+            if body_len > 0 {
+                reader
+                    .seek(SeekFrom::Current(body_len as i64))
+                    .map_err(|e| format!("ogg skip io: {e}"))?;
+            }
+            Vec::new()
+        } else {
+            let mut b = vec![0u8; body_len];
+            if body_len > 0 {
+                reader
+                    .read_exact(&mut b)
+                    .map_err(|e| format!("ogg body io: {e}"))?;
+            }
+            b
+        };
+        Ok(Some(OggPage {
+            header_type,
+            granule_pos,
+            serial,
+            segments,
+            body,
+        }))
+    }
+
+    fn scan_last_granule(reader: &mut BufReader<File>, file_len: u64, serial: u32) -> Option<u64> {
+        let scan_start = file_len.saturating_sub(65_536);
+        reader.seek(SeekFrom::Start(scan_start)).ok()?;
+        let mut buf = Vec::new();
+        reader.read_to_end(&mut buf).ok()?;
+        let mut last: Option<u64> = None;
+        let mut i = 0usize;
+        while i + 27 <= buf.len() {
+            if &buf[i..i + 4] == b"OggS" && buf[i + 4] == 0 {
+                let s = u32::from_le_bytes([buf[i + 14], buf[i + 15], buf[i + 16], buf[i + 17]]);
+                let g = u64::from_le_bytes([
+                    buf[i + 6], buf[i + 7], buf[i + 8], buf[i + 9], buf[i + 10], buf[i + 11],
+                    buf[i + 12], buf[i + 13],
+                ]);
+                if s == serial && g != u64::MAX {
+                    last = Some(g);
+                }
+                let nsegs = buf[i + 26] as usize;
+                if i + 27 + nsegs <= buf.len() {
+                    let body: usize = buf[i + 27..i + 27 + nsegs].iter().map(|&x| x as usize).sum();
+                    i = i.saturating_add(27 + nsegs + body);
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        last
+    }
+
+    fn open(path: &Path, known_duration: f64) -> Result<Self, String> {
+        let mut raw_file = File::open(path).map_err(|e| format!("open failed: {e}"))?;
+        let file_len = raw_file.metadata().map(|m| m.len()).unwrap_or(0);
+        let start_offset = {
+            let mut magic = [0u8; 4];
+            let has_ogg_at_zero = raw_file.read_exact(&mut magic).is_ok() && &magic == b"OggS";
+            if has_ogg_at_zero {
+                0u64
+            } else {
+                find_container_magic_offset(&mut raw_file).unwrap_or(0)
+            }
+        };
+        raw_file
+            .seek(SeekFrom::Start(start_offset))
+            .map_err(|e| format!("seek failed: {e}"))?;
+        let mut reader = BufReader::with_capacity(64 * 1024, raw_file);
+
+        // Page 0: must contain OpusHead (BOS)
+        let first_page = Self::read_page_at_current(&mut reader, false)?
+            .ok_or_else(|| "not an ogg stream".to_string())?;
+        if first_page.body.len() < 19 || &first_page.body[0..8] != b"OpusHead" {
+            return Err("not an Ogg Opus stream".to_string());
+        }
+        let serial = first_page.serial;
+        let (opus_ch, pre_skip, gain_lin, mapping_family) =
+            parse_opus_extra_data(&first_page.body, 2, 0);
+
+        // Stream past packet #1 (OpusTags) without buffering its body into RAM.
+        let mut packet_queue: VecDeque<Vec<u8>> = VecDeque::new();
+        let mut packet_buf: Vec<u8> = Vec::new();
+        let mut skipping_tags = true;
+        let mut first_audio_offset = reader.stream_position().unwrap_or(start_offset);
+
+        while skipping_tags {
+            let page_start = reader.stream_position().unwrap_or(start_offset);
+            let Some(page) = Self::read_page_at_current(&mut reader, true)? else {
+                return Err("unexpected EOF inside OpusTags".to_string());
+            };
+            if page.serial != serial {
+                continue;
+            }
+            let mut tags_ended_at: Option<usize> = None;
+            for (idx, &seg) in page.segments.iter().enumerate() {
+                if seg < 255 {
+                    tags_ended_at = Some(idx);
+                    break;
+                }
+            }
+            if let Some(end_idx) = tags_ended_at {
+                skipping_tags = false;
+                if end_idx + 1 < page.segments.len() {
+                    // Rare muxer placed audio packets on the same page right after OpusTags.
+                    let tags_bytes: usize = page.segments[..=end_idx].iter().map(|&s| s as usize).sum();
+                    let header_bytes = 27 + page.segments.len();
+                    first_audio_offset = page_start;
+                    reader
+                        .seek(SeekFrom::Start(page_start + (header_bytes + tags_bytes) as u64))
+                        .map_err(|e| format!("ogg seek after tags: {e}"))?;
+                    for &seg in &page.segments[end_idx + 1..] {
+                        let len = seg as usize;
+                        if len > 0 {
+                            let start = packet_buf.len();
+                            packet_buf.resize(start + len, 0);
+                            reader
+                                .read_exact(&mut packet_buf[start..start + len])
+                                .map_err(|e| format!("ogg tail packet io: {e}"))?;
+                        }
+                        if seg < 255 && !packet_buf.is_empty() {
+                            packet_queue.push_back(std::mem::take(&mut packet_buf));
+                        }
+                    }
+                } else {
+                    first_audio_offset = reader.stream_position().unwrap_or(page_start);
+                }
+            }
+        }
+
+        let decoder = if mapping_family != 0 || opus_ch > 2 {
+            let eff_family = if mapping_family == 0 { 1 } else { mapping_family };
+            let dec = opus_pure::OpusMSDecoder::new(48_000, opus_ch, eff_family)
+                .map_err(|e| format!("opus multistream ({opus_ch}ch, family {eff_family}) init failed: {e:?}"))?;
+            InnerDecoder::OpusMultiStream {
+                dec,
+                channels: opus_ch,
+                gain_lin,
+                skip_remaining: pre_skip,
+                pcm: vec![0.0_f32; opus_pure::MAX_PACKET_SAMPLES * opus_ch],
+            }
+        } else {
+            let dec = opus_pure::OpusDecoder::new(48_000, opus_ch)
+                .map_err(|e| format!("opus init failed: {e:?}"))?;
+            InnerDecoder::Opus {
+                dec,
+                channels: opus_ch,
+                gain_lin,
+                skip_remaining: pre_skip,
+                pcm: vec![0.0_f32; opus_pure::MAX_PACKET_SAMPLES * opus_ch],
+            }
+        };
+
+        let saved_pos = reader.stream_position().unwrap_or(first_audio_offset);
+        let duration = if known_duration > 0.0 {
+            known_duration
+        } else if let Some(last_g) = Self::scan_last_granule(&mut reader, file_len, serial) {
+            last_g.saturating_sub(pre_skip as u64) as f64 / 48_000.0
+        } else {
+            0.0
+        };
+        let _ = reader.seek(SeekFrom::Start(saved_pos));
+
+        let info = StreamFormat {
+            codec: "OPUS".to_string(),
+            sample_rate: 48_000,
+            bit_depth: 16,
+            channels: opus_ch as u16,
+            bitrate: 0,
+            duration,
+            lossless: false,
+        };
+
+        Ok(Self {
+            reader,
+            file_len,
+            serial,
+            first_audio_offset,
+            pre_skip,
+            decoder,
+            info,
+            packet_queue,
+            packet_buf,
+            pending: Vec::new(),
+            pending_pos: 0,
+            discard_samples: 0,
+            eof: false,
+        })
+    }
+
+    fn next_audio_packet(&mut self) -> Option<Vec<u8>> {
+        loop {
+            if let Some(pkt) = self.packet_queue.pop_front() {
+                return Some(pkt);
+            }
+            let page = match Self::read_page_at_current(&mut self.reader, false) {
+                Ok(Some(p)) => p,
+                _ => {
+                    self.eof = true;
+                    return None;
+                }
+            };
+            if page.serial != self.serial {
+                continue;
+            }
+            if (page.header_type & 0x01) == 0 {
+                self.packet_buf.clear();
+            }
+            let mut offset = 0usize;
+            for &seg in &page.segments {
+                let len = seg as usize;
+                let end = (offset + len).min(page.body.len());
+                if self.packet_buf.len() + (end - offset) <= Self::MAX_AUDIO_PACKET_BYTES {
+                    self.packet_buf.extend_from_slice(&page.body[offset..end]);
+                } else {
+                    self.packet_buf.clear();
+                }
+                offset = end;
+                if seg < 255 {
+                    let pkt = std::mem::take(&mut self.packet_buf);
+                    if !pkt.is_empty()
+                        && !pkt.starts_with(b"OpusHead")
+                        && !pkt.starts_with(b"OpusTags")
+                    {
+                        self.packet_queue.push_back(pkt);
+                    }
+                }
+            }
+        }
+    }
+
+    fn decode_next_packet(&mut self) -> bool {
+        let mut consecutive_errors: u32 = 0;
+        loop {
+            let Some(buf) = self.next_audio_packet() else {
+                self.eof = true;
+                return false;
+            };
+            match &mut self.decoder {
+                InnerDecoder::Opus {
+                    dec,
+                    channels,
+                    gain_lin,
+                    skip_remaining,
+                    pcm,
+                } => {
+                    let ch = *channels;
+                    let gain = *gain_lin;
+                    match dec.decode(&buf, opus_pure::MAX_PACKET_SAMPLES, pcm) {
+                        Ok(samples_per_ch) => {
+                            consecutive_errors = 0;
+                            let skip1 = (*skip_remaining).min(samples_per_ch);
+                            *skip_remaining -= skip1;
+                            let rem = samples_per_ch - skip1;
+                            let skip2 = self.discard_samples.min(rem);
+                            self.discard_samples -= skip2;
+                            let start_i = skip1 + skip2;
+                            self.pending.clear();
+                            self.pending_pos = 0;
+                            for i in start_i..samples_per_ch {
+                                let base = i * ch;
+                                let (l, r) = if ch == 1 {
+                                    let s = sanitize_sample(pcm[base] * gain);
+                                    (s, s)
+                                } else {
+                                    (
+                                        sanitize_sample(pcm[base] * gain),
+                                        sanitize_sample(pcm[base + 1] * gain),
+                                    )
+                                };
+                                self.pending.push([l, r]);
+                            }
+                            if !self.pending.is_empty() {
+                                return true;
+                            }
+                        }
+                        Err(_) => {
+                            consecutive_errors += 1;
+                            if consecutive_errors >= 64 {
+                                self.eof = true;
+                                return false;
+                            }
+                        }
+                    }
+                }
+                InnerDecoder::OpusMultiStream {
+                    dec,
+                    channels,
+                    gain_lin,
+                    skip_remaining,
+                    pcm,
+                } => {
+                    let ch = *channels;
+                    let gain = *gain_lin;
+                    match dec.decode(&buf, opus_pure::MAX_PACKET_SAMPLES, pcm) {
+                        Ok(samples_per_ch) => {
+                            consecutive_errors = 0;
+                            let skip1 = (*skip_remaining).min(samples_per_ch);
+                            *skip_remaining -= skip1;
+                            let rem = samples_per_ch - skip1;
+                            let skip2 = self.discard_samples.min(rem);
+                            self.discard_samples -= skip2;
+                            let start_i = skip1 + skip2;
+                            self.pending.clear();
+                            self.pending_pos = 0;
+                            for i in start_i..samples_per_ch {
+                                let base = i * ch;
+                                let frame = &pcm[base..base + ch];
+                                self.pending.push(downmix_vorbis_order_to_stereo(frame, gain));
+                            }
+                            if !self.pending.is_empty() {
+                                return true;
+                            }
+                        }
+                        Err(_) => {
+                            consecutive_errors += 1;
+                            if consecutive_errors >= 64 {
+                                self.eof = true;
+                                return false;
+                            }
+                        }
+                    }
+                }
+                InnerDecoder::Symphonia(_) => {
+                    self.eof = true;
+                    return false;
+                }
+            }
+        }
+    }
+
+    fn find_page_granule_at(&mut self, offset: u64) -> Option<(u64, u64)> {
+        self.reader.seek(SeekFrom::Start(offset)).ok()?;
+        let mut scanned = 0usize;
+        while scanned < 64 {
+            scanned += 1;
+            let page = Self::read_page_at_current(&mut self.reader, true).ok()??;
+            if page.serial == self.serial && page.granule_pos != u64::MAX {
+                let end_pos = self.reader.stream_position().ok()?;
+                return Some((end_pos, page.granule_pos));
+            }
+        }
+        None
+    }
+}
+
+impl AudioDecoder for StreamingOggOpusDecoder {
+    fn format(&self) -> StreamFormat {
+        self.info.clone()
+    }
+
+    fn read_frames(&mut self, max_frames: usize) -> Vec<[f32; 2]> {
+        let mut out = Vec::with_capacity(max_frames);
+        while out.len() < max_frames {
+            if self.pending_pos < self.pending.len() {
+                let avail = self.pending.len() - self.pending_pos;
+                let take = (max_frames - out.len()).min(avail);
+                out.extend_from_slice(&self.pending[self.pending_pos..self.pending_pos + take]);
+                self.pending_pos += take;
+            } else if self.eof || !self.decode_next_packet() {
+                break;
+            }
+        }
+        out
+    }
+
+    fn seek(&mut self, seconds: f64) -> Result<(), String> {
+        let sec = seconds.max(0.0);
+        let target_granule = (sec * 48_000.0) as u64 + self.pre_skip as u64;
+        // 80 ms Opus pre-roll (3840 samples) so decoder state warms up click-free
+        let preroll_target = target_granule.saturating_sub(3840);
+
+        self.packet_queue.clear();
+        self.packet_buf.clear();
+        self.pending.clear();
+        self.pending_pos = 0;
+        self.eof = false;
+        match &mut self.decoder {
+            InnerDecoder::Opus { dec, skip_remaining, .. } => {
+                let _ = dec.reset_state();
+                *skip_remaining = 0;
+            }
+            InnerDecoder::OpusMultiStream { dec, skip_remaining, .. } => {
+                let _ = dec.reset_state();
+                *skip_remaining = 0;
+            }
+            InnerDecoder::Symphonia(_) => {}
+        }
+
+        if sec <= 0.05 {
+            self.reader
+                .seek(SeekFrom::Start(self.first_audio_offset))
+                .map_err(|e| format!("ogg seek start: {e}"))?;
+            self.discard_samples = self.pre_skip;
+            return Ok(());
+        }
+
+        let mut lo = self.first_audio_offset;
+        let mut hi = self.file_len;
+        let mut best_pos = self.first_audio_offset;
+        let mut best_granule: u64 = 0;
+
+        for _ in 0..24 {
+            if hi.saturating_sub(lo) <= 8192 {
+                break;
+            }
+            let mid = lo + (hi - lo) / 2;
+            match self.find_page_granule_at(mid) {
+                Some((page_end, g)) => {
+                    if g <= preroll_target {
+                        best_pos = page_end;
+                        best_granule = g;
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                None => {
+                    hi = mid;
+                }
+            }
+        }
+
+        self.reader
+            .seek(SeekFrom::Start(best_pos))
+            .map_err(|e| format!("ogg seek target: {e}"))?;
+        self.discard_samples = target_granule.saturating_sub(best_granule) as usize;
+        Ok(())
+    }
+}
+
+pub fn open_decoder(
+    path_or_url: &str,
+    headers: HashMap<String, String>,
+    start_sec: f64,
+    known_duration: f64,
+) -> Result<Box<dyn AudioDecoder>, String> {
+    let mut symphonia_err: Option<String> = None;
+    if !path_or_url.starts_with("http://") && !path_or_url.starts_with("https://") {
+        let p = Path::new(path_or_url);
+        match SymphoniaDecoder::open(p) {
+            Ok(mut dec) => {
+                if start_sec > 0.05 {
+                    let _ = dec.seek(start_sec);
+                }
+                return Ok(Box::new(dec));
+            }
+            Err(e) => {
+                if let Ok(mut ogg_dec) = StreamingOggOpusDecoder::open(p, known_duration) {
+                    if start_sec > 0.05 {
+                        let _ = ogg_dec.seek(start_sec);
+                    }
+                    return Ok(Box::new(ogg_dec));
+                }
+                symphonia_err = Some(e);
+            }
+        }
+    }
+        let _ = symphonia_err;
+    let ffmpeg = find_binary("ffmpeg")
+        .ok_or_else(|| "FFmpeg not found (needed for streams or exotic codecs)".to_string())?;
+    let dec = FfmpegPipeDecoder::open(
+        path_or_url.to_string(),
+        headers,
+        ffmpeg,
+        start_sec,
+        known_duration,
+    )?;
+    Ok(Box::new(dec))
+}
 
 #[cfg(test)]
-mod container_resync_tests {
+mod universal_decoder_tests {
     use super::*;
+
+    #[test]
+    fn opus_head_does_not_attenuate_negative_r128_gain() {
+        // OpusHead with -9.0 dB Q7.8 output_gain (-2304 = 0xF700 LE)
+        let mut head = vec![0u8; 19];
+        head[0..8].copy_from_slice(b"OpusHead");
+        head[8] = 1; // version
+        head[9] = 2; // stereo
+        head[10..12].copy_from_slice(&312u16.to_le_bytes()); // pre-skip
+        head[16..18].copy_from_slice(&(-2304i16).to_le_bytes()); // -9 dB
+        head[18] = 0; // mapping family
+        let (ch, skip, gain, family) = parse_opus_extra_data(&head, 2, 0);
+        assert_eq!(ch, 2);
+        assert_eq!(skip, 312);
+        assert!((gain - 1.0).abs() < 1e-6, "negative R128 gain should not attenuate: {gain}");
+        assert_eq!(family, 0);
+    }
+
+    #[test]
+    fn opus_dops_mp4_atom_parses_correctly() {
+        // MP4 dOps atom: version=0, ch=6, pre_skip=384 (BE), input_sr=48000, gain=0, family=1
+        let mut dops = vec![0u8; 11];
+        dops[0] = 0;
+        dops[1] = 6;
+        dops[2..4].copy_from_slice(&384u16.to_be_bytes());
+        dops[4..8].copy_from_slice(&48000u32.to_be_bytes());
+        dops[8..10].copy_from_slice(&0i16.to_be_bytes());
+        dops[10] = 1;
+        let (ch, skip, gain, family) = parse_opus_extra_data(&dops, 2, 0);
+        assert_eq!(ch, 6);
+        assert_eq!(skip, 384);
+        assert!((gain - 1.0).abs() < 1e-6);
+        assert_eq!(family, 1);
+    }
 
     #[test]
     fn container_magic_scanner_finds_ogg_flac_and_mp4() {
@@ -1267,5 +2134,78 @@ mod container_resync_tests {
         mp4[12..16].copy_from_slice(&[0, 0, 0, 24]);
         mp4[16..20].copy_from_slice(b"ftyp");
         assert_eq!(find_magic_in_slice(&mp4), Some(12));
+    }
+
+    fn build_ogg_page(header_type: u8, granule: u64, serial: u32, seq: u32, segments: &[u8], body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(27 + segments.len() + body.len());
+        out.extend_from_slice(b"OggS");
+        out.push(0); // version
+        out.push(header_type);
+        out.extend_from_slice(&granule.to_le_bytes());
+        out.extend_from_slice(&serial.to_le_bytes());
+        out.extend_from_slice(&seq.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // CRC placeholder
+        out.push(segments.len() as u8);
+        out.extend_from_slice(segments);
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn streaming_ogg_opus_handles_oversized_opus_tags_packet() {
+        let mut data = Vec::new();
+        let serial = 0x1234_5678u32;
+        let mut seq = 0u32;
+
+        // Page 0: OpusHead (2ch, pre_skip=0, 48kHz, family=0)
+        let mut head = vec![0u8; 19];
+        head[0..8].copy_from_slice(b"OpusHead");
+        head[8] = 1;
+        head[9] = 2;
+        head[12..16].copy_from_slice(&48_000u32.to_le_bytes());
+        data.extend_from_slice(&build_ogg_page(0x02, 0, serial, seq, &[19], &head));
+        seq += 1;
+
+        // Pages 1..38: ~2.3 MiB OpusTags packet spanning 37 pages (exceeds Symphonia's max packet buffer)
+        let mut first_tags_body = vec![b'A'; 255 * 255];
+        first_tags_body[0..8].copy_from_slice(b"OpusTags");
+        let full_segs = vec![255u8; 255];
+        data.extend_from_slice(&build_ogg_page(0x00, 0, serial, seq, &full_segs, &first_tags_body));
+        seq += 1;
+        let cont_body = vec![b'B'; 255 * 255];
+        for _ in 0..35 {
+            data.extend_from_slice(&build_ogg_page(0x01, 0, serial, seq, &full_segs, &cont_body));
+            seq += 1;
+        }
+        // Final OpusTags page terminating packet #1 with segment < 255
+        data.extend_from_slice(&build_ogg_page(0x01, 0, serial, seq, &[16], &[0u8; 16]));
+        seq += 1;
+
+        // Page 38 & 39: 8 valid RFC 6716 20ms stereo CELT silent Opus frames (7680 samples total)
+        let opus_pkt = [0xFCu8, 0xFF, 0xFE];
+        let mut audio_body = Vec::new();
+        let mut audio_segs = Vec::new();
+        for _ in 0..4 {
+            audio_segs.push(opus_pkt.len() as u8);
+            audio_body.extend_from_slice(&opus_pkt);
+        }
+        data.extend_from_slice(&build_ogg_page(0x00, 3840, serial, seq, &audio_segs, &audio_body));
+        seq += 1;
+        data.extend_from_slice(&build_ogg_page(0x04, 7680, serial, seq, &audio_segs, &audio_body));
+
+        let tmp = std::env::temp_dir().join("beats_oversized_opustags_test.opus");
+        std::fs::write(&tmp, &data).expect("write temp opus");
+
+        let mut dec = open_decoder(tmp.to_str().unwrap(), HashMap::new(), 0.0, 0.0)
+            .expect("open_decoder should rescue oversized OpusTags via StreamingOggOpusDecoder");
+        assert_eq!(dec.format().sample_rate, 48_000);
+        assert_eq!(dec.format().channels, 2);
+        let frames = dec.read_frames(8192);
+        assert!(frames.len() >= 3840, "expected decoded frames, got {}", frames.len());
+        dec.seek(0.0).expect("seek to 0 should succeed");
+        let after_seek = dec.read_frames(1024);
+        assert!(!after_seek.is_empty(), "should decode frames after seek");
+
+        let _ = std::fs::remove_file(&tmp);
     }
 }

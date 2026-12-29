@@ -16,6 +16,7 @@ const MAX_UPLOADS_PER_FRAME: usize = 3;
 const MAX_MISSING_ENTRIES: usize = 512;
 const REMOTE_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
 const THUMB_DIM: u32 = 128;
+const HD_DIM: u32 = 512;
 
 fn art_http_client() -> Option<&'static reqwest::blocking::Client> {
     static CLIENT: OnceLock<Option<reqwest::blocking::Client>> = OnceLock::new();
@@ -37,6 +38,7 @@ struct ArtJob {
     source: String,
     thumb: Option<String>,
     folder_art_names: String,
+    hd: bool,
 }
 
 struct WorkerQueue {
@@ -52,12 +54,16 @@ struct CacheEntry {
 
 pub struct ArtCache {
     textures: HashMap<i64, CacheEntry>,
+    hd_texture: Option<(i64, TextureHandle)>,
+    hd_wanted: Option<i64>,
+    hd_in_flight: Option<i64>,
+    hd_missing: HashSet<i64>,
     lru_tick: u64,
     in_flight: HashSet<i64>,
     missing: HashSet<i64>,
     remote_retry_after: HashMap<i64, Instant>,
     queue: Arc<(Mutex<WorkerQueue>, Condvar)>,
-    rx: Receiver<(i64, bool, Option<(ColorImage, Color32)>)>,
+    rx: Receiver<(i64, bool, bool, Option<(ColorImage, Color32)>)>,
 }
 
 impl ArtCache {
@@ -96,7 +102,7 @@ impl ArtCache {
                     };
                     let is_remote = job.source != "local";
                     let decoded = decode_job_thumb(&job);
-                    if tx.send((job.id, is_remote, decoded)).is_err() {
+                    if tx.send((job.id, is_remote, job.hd, decoded)).is_err() {
                         break;
                     }
                     if let Some(ctx) = wake_ctx {
@@ -107,6 +113,10 @@ impl ArtCache {
 
         Self {
             textures: HashMap::with_capacity(MAX_CACHED_TEXTURES),
+            hd_texture: None,
+            hd_wanted: None,
+            hd_in_flight: None,
+            hd_missing: HashSet::new(),
             lru_tick: 0,
             in_flight: HashSet::new(),
             missing: HashSet::new(),
@@ -118,6 +128,16 @@ impl ArtCache {
 
     pub fn invalidate(&mut self, track_id: i64) {
         self.textures.remove(&track_id);
+        if self.hd_texture.as_ref().is_some_and(|(id, _)| *id == track_id) {
+            self.hd_texture = None;
+        }
+        if self.hd_wanted == Some(track_id) {
+            self.hd_wanted = None;
+        }
+        if self.hd_in_flight == Some(track_id) {
+            self.hd_in_flight = None;
+        }
+        self.hd_missing.remove(&track_id);
         self.missing.remove(&track_id);
         self.remote_retry_after.remove(&track_id);
     }
@@ -125,6 +145,14 @@ impl ArtCache {
     /// Release cached cover textures when minimized/idle, optionally keeping only the active track.
     pub fn trim_to(&mut self, keep_id: Option<i64>) {
         self.textures.retain(|&k, _| Some(k) == keep_id);
+        if self.hd_texture.as_ref().is_some_and(|(id, _)| Some(*id) != keep_id) {
+            self.hd_texture = None;
+        }
+        if self.hd_wanted != keep_id {
+            self.hd_wanted = None;
+        }
+        self.hd_in_flight = None;
+        self.hd_missing.clear();
         self.missing.clear();
         self.remote_retry_after.clear();
         if let Ok(mut q) = self.queue.0.lock() {
@@ -142,9 +170,36 @@ impl ArtCache {
         }
         let mut uploaded = 0usize;
         while uploaded < MAX_UPLOADS_PER_FRAME {
-            let Ok((id, is_remote, img_opt)) = self.rx.try_recv() else {
+            let Ok((id, is_remote, is_hd, img_opt)) = self.rx.try_recv() else {
                 break;
             };
+            if is_hd {
+                if self.hd_in_flight == Some(id) {
+                    self.hd_in_flight = None;
+                }
+                if let Some((img, _ambient)) = img_opt {
+                    // Drop stale HD decode if user already skipped to another track (0 wasted GPU upload).
+                    if self.hd_wanted == Some(id) {
+                        uploaded += 1;
+                        self.remote_retry_after.remove(&id);
+                        // Single-slot HD texture (~1 MB RGBA): replacing drops the previous GPU texture immediately.
+                        let tex = ctx.load_texture(format!("art_hd_{id}"), img, TextureOptions::LINEAR);
+                        self.hd_texture = Some((id, tex));
+                    }
+                } else if is_remote {
+                    if self.remote_retry_after.len() >= MAX_MISSING_ENTRIES {
+                        self.remote_retry_after.clear();
+                    }
+                    self.remote_retry_after
+                        .insert(id, Instant::now() + REMOTE_RETRY_COOLDOWN);
+                } else {
+                    if self.hd_missing.len() >= MAX_MISSING_ENTRIES {
+                        self.hd_missing.clear();
+                    }
+                    self.hd_missing.insert(id);
+                }
+                continue;
+            }
             self.in_flight.remove(&id);
             if let Some((img, ambient)) = img_opt {
                 uploaded += 1;
@@ -213,7 +268,13 @@ impl ArtCache {
                 // never builds an unbounded backlog.
                 while q.pending.len() >= MAX_PENDING_JOBS {
                     if let Some(evicted) = q.pending.pop_front() {
-                        self.in_flight.remove(&evicted.id);
+                        if evicted.hd {
+                            if self.hd_in_flight == Some(evicted.id) {
+                                self.hd_in_flight = None;
+                            }
+                        } else {
+                            self.in_flight.remove(&evicted.id);
+                        }
                     } else {
                         break;
                     }
@@ -224,12 +285,59 @@ impl ArtCache {
                     source: track.source.clone(),
                     thumb: track.thumb.clone(),
                     folder_art_names: folder_art_names.to_string(),
+                    hd: false,
                 });
                 self.in_flight.insert(track.id);
                 cvar.notify_one();
             }
         }
         None
+    }
+
+    /// High-resolution single-slot cover texture (512px CatmullRom) strictly for the active
+    /// Now Playing hero. Falls back instantaneously to the 128px cached thumbnail while decoding
+    /// so there is zero blank flash and at most ~1 MB of extra VRAM in use at any time.
+    pub fn get_hd(&mut self, track: &Track, folder_art_names: &str) -> Option<&TextureHandle> {
+        self.hd_wanted = Some(track.id);
+        if self.hd_texture.as_ref().is_some_and(|(id, _)| *id == track.id) {
+            return self.hd_texture.as_ref().map(|(_, tex)| tex);
+        }
+        let remote_cooling = self
+            .remote_retry_after
+            .get(&track.id)
+            .is_some_and(|until| Instant::now() < *until);
+        if self.hd_in_flight != Some(track.id)
+            && !self.hd_missing.contains(&track.id)
+            && !self.missing.contains(&track.id)
+            && !remote_cooling
+        {
+            let (lock, cvar) = &*self.queue;
+            if let Ok(mut q) = lock.lock() {
+                // Drop any superseded queued HD job so rapid track skipping never piles up HD decodes.
+                q.pending.retain(|j| !j.hd);
+                while q.pending.len() >= MAX_PENDING_JOBS {
+                    if let Some(evicted) = q.pending.pop_front() {
+                        if !evicted.hd {
+                            self.in_flight.remove(&evicted.id);
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                q.pending.push_back(ArtJob {
+                    id: track.id,
+                    path: track.path.clone(),
+                    source: track.source.clone(),
+                    thumb: track.thumb.clone(),
+                    folder_art_names: folder_art_names.to_string(),
+                    hd: true,
+                });
+                self.hd_in_flight = Some(track.id);
+                cvar.notify_one();
+            }
+        }
+        // Instant 128px fallback while the 512px HD texture finishes decoding (~10-25 ms)
+        self.get(track, folder_art_names)
     }
 }
 
@@ -297,8 +405,16 @@ fn decode_job_thumb(job: &ArtJob) -> Option<(ColorImage, Color32)> {
                 .map(|b| b.to_vec())
         })
     }?;
-    let img = decode_square_thumb(&bytes, THUMB_DIM)?;
-    let ambient = extract_ambient_color(&img);
+    let img = if job.hd {
+        decode_square_hd(&bytes, HD_DIM)?
+    } else {
+        decode_square_thumb(&bytes, THUMB_DIM)?
+    };
+    let ambient = if job.hd {
+        Color32::TRANSPARENT
+    } else {
+        extract_ambient_color(&img)
+    };
     Some((img, ambient))
 }
 
@@ -380,6 +496,25 @@ pub fn decode_square_thumb(raw: &[u8], max_dim: u32) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_unmultiplied(
         [w as usize, h as usize],
         resized.as_raw(),
+    ))
+}
+
+fn decode_square_hd(raw: &[u8], max_dim: u32) -> Option<ColorImage> {
+    let img = crop_to_square(image::load_from_memory(raw).ok()?);
+    let side = img.width().min(img.height());
+    // Avoid upscaling small embedded covers beyond their native resolution (prevents soft haloing).
+    let target = side.clamp(THUMB_DIM, max_dim);
+    let rgba = if img.width() == target && img.height() == target {
+        img.to_rgba8()
+    } else {
+        img.resize_exact(target, target, image::imageops::FilterType::CatmullRom)
+            .to_rgba8()
+    };
+    drop(img);
+    let (w, h) = rgba.dimensions();
+    Some(ColorImage::from_rgba_unmultiplied(
+        [w as usize, h as usize],
+        rgba.as_raw(),
     ))
 }
 

@@ -412,10 +412,34 @@ impl Player {
         let Some(ref cur) = self.current else {
             return 0;
         };
-        let sims = self.lib.similar_tracks(cur, count);
-        let ids: Vec<i64> = sims.into_iter().map(|t| t.id).collect();
-        let n = ids.len();
-        self.add_to_queue(&ids, s);
+        if count == 0 {
+            return 0;
+        }
+        let existing: std::collections::HashSet<i64> = self.queue.iter().copied().collect();
+        let pool = self.lib.similar_tracks(cur, count.saturating_mul(4).max(60));
+        let mut remaining: Vec<Track> = pool
+            .into_iter()
+            .filter(|t| !existing.contains(&t.id))
+            .collect();
+
+        // Lightweight artist anti-clumping: avoid scheduling the exact same artist back-to-back
+        // when other high-scoring candidates are available.
+        let mut picked: Vec<i64> = Vec::with_capacity(count);
+        let mut last_artist = cur.artist.trim().to_lowercase();
+        while picked.len() < count && !remaining.is_empty() {
+            let idx = remaining
+                .iter()
+                .position(|t| t.artist.trim().to_lowercase() != last_artist)
+                .unwrap_or(0);
+            let chosen = remaining.remove(idx);
+            last_artist = chosen.artist.trim().to_lowercase();
+            picked.push(chosen.id);
+        }
+
+        let n = picked.len();
+        if n > 0 {
+            self.add_to_queue(&picked, s);
+        }
         n
     }
 

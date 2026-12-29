@@ -1,9 +1,9 @@
-# Beats — Engineering Architecture & Developer Reference (`v2.0.7`)
+# Beats — Engineering Architecture & Developer Reference (`v2.0.8`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 36 Rust files (incl. `build.rs`) · ~21,300 LOC · **Stable Release:** `v2.0.7`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 36 Rust files (incl. `build.rs`) · ~21,300 LOC · **Stable Release:** `v2.0.8`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
-This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v2.0.7`.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v2.0.8`.
 
 ---
 
@@ -606,3 +606,9 @@ Every item below was encountered and solved during Beats development. Future mai
 - **Transparent Soft-Limiter Knee (`src/audio/dsp.rs`)**: Raised optional limiter knee from `0.89` (`-1.0 dBFS`) to `0.96` (`-0.35 dBFS`, ceiling `0.995`) while keeping default flat/EQ-off playback 100% bit-transparent.
 - **Resilient Probing & Large Artwork Support (`src/audio/decoder.rs`)**: Lifted Symphonia's default 1 MiB metadata / 4 MiB visual caps (`Limit::None`), enabled gapless probing, added hint-free retry and `SeekOffsetFile` container-magic resync past prepended ID3v2/junk bytes, and upgraded multi-channel downmixing to un-attenuated ITU-R BS.775 stereo loudness with `soft_limit_downmix`.
 - **Expanded Scanner Formats (`src/config.rs`)**: Added `mp2`, `m4b`, `3gp`, `3ga`, `amr`, `awb`, and `ac3` to `AUDIO_EXTS`.
+
+### 13.34 Release `v2.0.8` — Native Opus/Ogg Hardening, Crisp 512px Now Playing Art, Obsidian Liquid Glass & Smart Queue Scoring
+- **Native Opus & Oversized-Art Ogg Decoding (`Cargo.toml`, `src/audio/decoder.rs`)**: Added pure-Rust `opus-pure = "0.2"` directly into `SymphoniaDecoder` (1–8ch Opus in Ogg, WebM, Matroska, and MP4 with ITU-R BS.775 downmix and zero negative R128 attenuation) plus `StreamingOggOpusDecoder` (RFC 3533/7845 streaming Ogg Opus reader that skips arbitrarily large `OpusTags` cover art with 0 RAM overhead). Standard local formats now decode natively without spawning `ffmpeg.exe`.
+- **Single-Slot HD Now Playing Cover Art (`src/ui/art.rs`, `src/ui/app/now_playing.rs`)**: Added `ArtCache::get_hd` (`HD_DIM = 512`, `FilterType::CatmullRom`, no-upscale guard) decoded on the existing `beats-art-worker` thread. Displays crisp artwork on Now Playing with instant 128px fallback and at most ~1 MB extra VRAM for the active track only.
+- **Refined Obsidian Liquid Glass Pill (`src/ui/style.rs`)**: Tuned `paint_liquid_glass_pill` with smoother capsule geometry (`SLICES = 24`, `ARC_STEPS = 16`), restrained translucent obsidian fill (`alpha 28 -> 11 -> 18`), crisp inner top-edge optical highlight, and a tighter 1px specular rim (`alpha 78 -> 18 -> 38`).
+- **Multi-Signal Song Suggestions & Queue Anti-Clumping (`src/library/db.rs`, `src/player.rs`)**: Upgraded `similar_tracks` with zero-overhead SQL scoring across exact/collaborator artist tokens, album continuity, genre, release era proximity, favorites, play affinity, and freshness jitter; upgraded `add_similar` with queue deduplication and back-to-back artist anti-clumping.

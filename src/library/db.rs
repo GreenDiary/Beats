@@ -1028,16 +1028,89 @@ impl Library {
         }
     }
 
+    /// Multi-signal zero-overhead SQL recommendation engine:
+    /// ranks local tracks by exact/collaborator artist match, album continuity, genre,
+    /// release era proximity, favorites, and listener play affinity with light freshness jitter.
     pub fn similar_tracks(&self, seed: &Track, limit: usize) -> Vec<Track> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let primary_artist = seed
+            .artist
+            .split(|c: char| matches!(c, ',' | '&' | ';' | '/'))
+            .next()
+            .unwrap_or(&seed.artist)
+            .split(" feat.")
+            .next()
+            .unwrap_or(&seed.artist)
+            .split(" ft.")
+            .next()
+            .unwrap_or(&seed.artist)
+            .trim()
+            .to_lowercase();
+        let primary_like = if primary_artist.len() >= 2 {
+            format!("%{primary_artist}%")
+        } else {
+            String::new()
+        };
+        let album_artist_lc = seed.albumartist.trim().to_lowercase();
+        let artist_lc = seed.artist.trim().to_lowercase();
+        let album_lc = seed.album.trim().to_lowercase();
+        let genre_lc = seed.genre.trim().to_lowercase();
+
+        let scored = self.query_tracks(
+            r#"
+            SELECT * FROM tracks
+            WHERE source = 'local' AND id != ?1
+              AND (
+                    LOWER(artist) = ?2
+                 OR (?3 != '' AND LOWER(albumartist) = ?3)
+                 OR (?4 != '' AND (LOWER(artist) LIKE ?4 OR LOWER(albumartist) LIKE ?4))
+                 OR (?5 != '' AND LOWER(album) = ?5)
+                 OR (?6 != '' AND LOWER(genre) = ?6)
+                 OR (?7 > 0 AND year > 0 AND ABS(year - ?7) <= 5)
+              )
+            ORDER BY (
+                (CASE WHEN LOWER(artist) = ?2 OR (?3 != '' AND LOWER(albumartist) = ?3) THEN 50 ELSE 0 END)
+              + (CASE WHEN ?4 != '' AND (LOWER(artist) LIKE ?4 OR LOWER(albumartist) LIKE ?4) THEN 35 ELSE 0 END)
+              + (CASE WHEN ?5 != '' AND LOWER(album) = ?5 THEN 25 ELSE 0 END)
+              + (CASE WHEN ?6 != '' AND LOWER(genre) = ?6 THEN 20 ELSE 0 END)
+              + (CASE WHEN ?7 > 0 AND year > 0 AND ABS(year - ?7) <= 3 THEN 14
+                      WHEN ?7 > 0 AND year > 0 AND ABS(year - ?7) <= 7 THEN 7 ELSE 0 END)
+              + (CASE WHEN favorite != 0 THEN 10 ELSE 0 END)
+              + MIN(play_count, 10)
+              + (RANDOM() & 15)
+            ) DESC
+            LIMIT ?8
+            "#,
+            params![
+                seed.id,
+                artist_lc,
+                album_artist_lc,
+                primary_like,
+                album_lc,
+                genre_lc,
+                seed.year,
+                limit as i64,
+            ],
+        );
+
+        if !scored.is_empty() {
+            return scored;
+        }
+        // Graceful fallback for completely untagged tracks (no genre/year/shared artist)
         self.query_tracks(
             r#"
             SELECT * FROM tracks
             WHERE source = 'local' AND id != ?1
-              AND (artist = ?2 OR (genre != '' AND genre = ?3))
-            ORDER BY RANDOM()
-            LIMIT ?4
+            ORDER BY (
+                (CASE WHEN favorite != 0 THEN 12 ELSE 0 END)
+              + MIN(play_count, 10)
+              + (RANDOM() & 31)
+            ) DESC
+            LIMIT ?2
             "#,
-            params![seed.id, seed.artist, seed.genre, limit as i64],
+            params![seed.id, limit as i64],
         )
     }
 }

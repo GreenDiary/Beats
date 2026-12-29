@@ -136,7 +136,7 @@ impl BeatsApp {
                                     ui.vertical_centered(|ui| {
                                         let tex = cur
                                             .as_ref()
-                                            .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
+                                            .and_then(|t| self.art.get_hd(t, &self.settings.folder_art_names));
                                         paint_vinyl_hero(ui, hero_sz, tex, playing, ui.input(|i| i.time));
                                         ui.add_space(10.0);
                                         let title = cur.as_ref().map(|t| t.title.as_str()).unwrap_or("Nothing playing");
@@ -183,7 +183,7 @@ impl BeatsApp {
                                     ui.add_space(pad_y);
                                     let tex = cur
                                         .as_ref()
-                                        .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
+                                        .and_then(|t| self.art.get_hd(t, &self.settings.folder_art_names));
                                     paint_vinyl_hero(ui, hero_sz, tex, playing, ui.input(|i| i.time));
                                     ui.add_space(12.0);
                                     let title = cur.as_ref().map(|t| t.title.as_str()).unwrap_or("Nothing playing");
@@ -229,7 +229,7 @@ impl BeatsApp {
                             ui.vertical_centered(|ui| {
                                 let tex = cur
                                     .as_ref()
-                                    .and_then(|t| self.art.get(t, &self.settings.folder_art_names));
+                                    .and_then(|t| self.art.get_hd(t, &self.settings.folder_art_names));
                                 paint_vinyl_hero(ui, hero_sz, tex, playing, ui.input(|i| i.time));
                                 ui.add_space(10.0);
                                 let title = cur.as_ref().map(|t| t.title.as_str()).unwrap_or("Nothing playing");
