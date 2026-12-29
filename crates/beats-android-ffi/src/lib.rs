@@ -5,7 +5,7 @@ pub mod types;
 
 use crate::engine::{AndroidAudioEngine, AndroidEngineEvent, AndroidTrackSource};
 use crate::types::{
-    AndroidMediaDecoderBridge, BeatsEventListener, BeatsFfiError, FfiAlbumSummary, FfiArtistSummary, FfiAudioSettings,
+    AndroidAudioOutputBridge, AndroidMediaDecoderBridge, BeatsEventListener, BeatsFfiError, FfiAlbumSummary, FfiArtistSummary, FfiAudioSettings,
     FfiEqState, FfiFolderSummary, FfiGenreSummary, FfiLibraryStats, FfiLoudnessMode, FfiLyrics,
     FfiPlaybackSnapshot, FfiPlaylist, FfiRepeatMode, FfiSearchResults, FfiSleepMode, FfiSmartList,
     FfiSongSort, FfiTrack,
@@ -772,6 +772,18 @@ impl BeatsCoreHandle {
         self.engine.set_media_decoder_bridge(Arc::from(bridge));
     }
 
+    /// Registers Android's native `AudioTrack` (`PCM_16BIT`) + `AudioEffect` session output bridge
+    /// so OEM audio processing (Dolby Atmos, Dirac, system EQ) attaches automatically.
+    pub fn register_audio_output(&self, bridge: Box<dyn AndroidAudioOutputBridge>) {
+        self.engine.set_audio_output_bridge(Arc::from(bridge));
+    }
+
+    /// Non-blocking lock-free PCM pull called by Kotlin's `AudioTrack` writer thread.
+    /// Never locks `CoreState` mutex, preventing any possible FFI deadlock.
+    pub fn pull_output_pcm_i16(&self, max_frames: u32) -> Vec<u8> {
+        self.engine.pull_output_pcm_i16(max_frames)
+    }
+
     pub fn list_eq_presets(&self) -> Vec<String> {
         EQ_PRESETS.iter().map(|(n, _)| (*n).to_string()).collect()
     }
@@ -870,6 +882,11 @@ impl BeatsCoreHandle {
         st.settings.save();
         self.engine.set_gapless(st.settings.gapless);
         self.engine.set_crossfade(st.settings.crossfade);
+        if let Some(ref cur) = st.current {
+            self.engine
+                .set_track_gain(compute_leveling_gain(cur, &st.settings));
+        }
+        self.preload_next_locked(&st);
     }
 
     // --- Library, Smart Lists, Search & Cover Art ---

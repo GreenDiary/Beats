@@ -1,7 +1,7 @@
 //! Lean Android audio playback thread: Symphonia decode -> LinearResampler -> 10-band DspChain
 //! -> lock-free SpscAudioRing -> Oboe/AAudio output, with gapless preload and configurable crossfade.
-use crate::oboe_backend::{OboeOutput, OutputSharedState};
-use crate::types::AndroidMediaDecoderBridge;
+use crate::oboe_backend::{AudioPullState, OboeOutput, OutputSharedState};
+use crate::types::{AndroidAudioOutputBridge, AndroidMediaDecoderBridge};
 use beats_core::audio::decoder::{open_decoder, AudioDecoder, StreamFormat};
 use beats_core::audio::dsp::{DspChain, DspParams, LinearResampler};
 use beats_core::audio::ring::{SpscAudioRing, RING_CAP};
@@ -151,6 +151,7 @@ enum EngineCmd {
         load_seq: u64,
     },
     SetDsp(DspParams),
+    SetTrackGain(f32),
     SetGapless(bool),
     SetCrossfade(f32),
     EnsureOutput,
@@ -169,8 +170,11 @@ pub struct AndroidAudioEngine {
     base_pos_bits: Arc<AtomicU64>,
     current_sr: Arc<AtomicU32>,
     callback_ticks: Arc<AtomicU64>,
+    stream_error: Arc<AtomicBool>,
     ring: Arc<SpscAudioRing>,
+    pull_state: Arc<Mutex<AudioPullState>>,
     media_decoder_bridge: Arc<Mutex<Option<Arc<dyn AndroidMediaDecoderBridge>>>>,
+    audio_output_bridge: Arc<Mutex<Option<Arc<dyn AndroidAudioOutputBridge>>>>,
 }
 
 impl AndroidAudioEngine {
@@ -190,8 +194,15 @@ impl AndroidAudioEngine {
         let base_pos_bits = Arc::new(AtomicU64::new(0.0_f64.to_bits()));
         let current_sr = Arc::new(AtomicU32::new(48_000));
         let callback_ticks = Arc::new(AtomicU64::new(0));
+        let stream_error = Arc::new(AtomicBool::new(false));
         let ring = Arc::new(SpscAudioRing::new());
+        let pull_state = Arc::new(Mutex::new(AudioPullState::new(
+            48_000,
+            ring.flush_gen().wrapping_sub(1),
+        )));
         let media_decoder_bridge: Arc<Mutex<Option<Arc<dyn AndroidMediaDecoderBridge>>>> =
+            Arc::new(Mutex::new(None));
+        let audio_output_bridge: Arc<Mutex<Option<Arc<dyn AndroidAudioOutputBridge>>>> =
             Arc::new(Mutex::new(None));
 
         let paused_c = Arc::clone(&paused);
@@ -203,8 +214,11 @@ impl AndroidAudioEngine {
         let base_c = Arc::clone(&base_pos_bits);
         let sr_c = Arc::clone(&current_sr);
         let ticks_c = Arc::clone(&callback_ticks);
+        let err_c = Arc::clone(&stream_error);
         let ring_c = Arc::clone(&ring);
+        let pull_c = Arc::clone(&pull_state);
         let bridge_c = Arc::clone(&media_decoder_bridge);
+        let out_bridge_c = Arc::clone(&audio_output_bridge);
 
         thread::Builder::new()
             .name("beats-android-audio".into())
@@ -223,8 +237,11 @@ impl AndroidAudioEngine {
                     base_c,
                     sr_c,
                     ticks_c,
+                    err_c,
                     ring_c,
+                    pull_c,
                     bridge_c,
+                    out_bridge_c,
                     on_event,
                 );
             })
@@ -241,8 +258,11 @@ impl AndroidAudioEngine {
             base_pos_bits,
             current_sr,
             callback_ticks,
+            stream_error,
             ring,
+            pull_state,
             media_decoder_bridge,
+            audio_output_bridge,
         }
     }
 
@@ -252,6 +272,28 @@ impl AndroidAudioEngine {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         *slot = Some(bridge);
+    }
+
+    pub fn set_audio_output_bridge(&self, bridge: Arc<dyn AndroidAudioOutputBridge>) {
+        let mut slot = self
+            .audio_output_bridge
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *slot = Some(bridge);
+    }
+
+    pub fn pull_output_pcm_i16(&self, max_frames: u32) -> Vec<u8> {
+        let shared = OutputSharedState {
+            ring: Arc::clone(&self.ring),
+            paused: Arc::clone(&self.paused),
+            volume_bits: Arc::clone(&self.volume_bits),
+            ducked: Arc::clone(&self.ducked),
+            played_frames: Arc::clone(&self.played_frames),
+            callback_ticks: Arc::clone(&self.callback_ticks),
+            stream_error: Arc::clone(&self.stream_error),
+        };
+        let mut pull = self.pull_state.lock().unwrap_or_else(|p| p.into_inner());
+        pull.pull_pcm_i16_le(&shared, max_frames as usize)
     }
 
     pub fn load(&self, src: AndroidTrackSource, start_sec: f64, auto_play: bool) {
@@ -318,6 +360,10 @@ impl AndroidAudioEngine {
         let _ = self.cmd_tx.send(EngineCmd::SetDsp(params));
     }
 
+    pub fn set_track_gain(&self, gain_linear: f32) {
+        let _ = self.cmd_tx.send(EngineCmd::SetTrackGain(gain_linear));
+    }
+
     pub fn set_gapless(&self, enabled: bool) {
         let _ = self.cmd_tx.send(EngineCmd::SetGapless(enabled));
     }
@@ -354,6 +400,38 @@ struct ActiveDecoder {
     decoded_eof: bool,
 }
 
+enum OutputSink {
+    Bridge {
+        bridge: Arc<dyn AndroidAudioOutputBridge>,
+        sample_rate: u32,
+    },
+    Oboe(OboeOutput),
+}
+
+impl OutputSink {
+    fn sample_rate(&self) -> u32 {
+        match self {
+            Self::Bridge { sample_rate, .. } => *sample_rate,
+            Self::Oboe(o) => o.sample_rate(),
+        }
+    }
+
+    fn is_healthy(&self) -> bool {
+        match self {
+            Self::Bridge { bridge, .. } => bridge.is_output_healthy(),
+            Self::Oboe(o) => o.is_healthy(),
+        }
+    }
+}
+
+impl Drop for OutputSink {
+    fn drop(&mut self) {
+        if let Self::Bridge { bridge, .. } = self {
+            bridge.close_output();
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn audio_worker(
     cmd_rx: Receiver<EngineCmd>,
@@ -369,12 +447,15 @@ fn audio_worker(
     base_pos_bits: Arc<AtomicU64>,
     current_sr: Arc<AtomicU32>,
     callback_ticks: Arc<AtomicU64>,
+    stream_error: Arc<AtomicBool>,
     ring: Arc<SpscAudioRing>,
+    pull_state: Arc<Mutex<AudioPullState>>,
     media_decoder_bridge: Arc<Mutex<Option<Arc<dyn AndroidMediaDecoderBridge>>>>,
+    audio_output_bridge: Arc<Mutex<Option<Arc<dyn AndroidAudioOutputBridge>>>>,
     on_event: Arc<dyn Fn(AndroidEngineEvent) + Send + Sync>,
 ) {
     let mut dsp = DspChain::new(initial_dsp);
-    let mut output: Option<OboeOutput> = None;
+    let mut output: Option<OutputSink> = None;
     let mut active: Option<ActiveDecoder> = None;
     let mut last_src: Option<AndroidTrackSource> = None;
     let mut next_src: Option<AndroidTrackSource> = None;
@@ -382,13 +463,34 @@ fn audio_worker(
     let mut pending: Vec<[f32; 2]> = Vec::new();
     let mut pending_pos: usize = 0;
     let mut worker_gen: u64 = 0;
-    let stream_error = Arc::new(AtomicBool::new(false));
     let mut last_tick: u64 = callback_ticks.load(Ordering::Relaxed);
     let mut stall_since: Option<Instant> = None;
     let mut paused_since: Option<Instant> = None;
     let mut last_reopen_attempt: Option<Instant> = None;
 
-    let open_output = |pref_sr: u32| -> Result<OboeOutput, String> {
+    let open_output = |pref_sr: u32| -> Result<OutputSink, String> {
+        let bridge_opt = audio_output_bridge
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(bridge) = bridge_opt {
+            stream_error.store(false, Ordering::Release);
+            {
+                let mut pull = pull_state.lock().unwrap_or_else(|p| p.into_inner());
+                pull.reset(pref_sr, ring.flush_gen().wrapping_sub(1));
+            }
+            let actual_sr = bridge.open_output(pref_sr);
+            if actual_sr >= 8_000 {
+                if actual_sr != pref_sr {
+                    let mut pull = pull_state.lock().unwrap_or_else(|p| p.into_inner());
+                    pull.set_sample_rate(actual_sr);
+                }
+                return Ok(OutputSink::Bridge {
+                    bridge,
+                    sample_rate: actual_sr,
+                });
+            }
+        }
         OboeOutput::open(
             pref_sr,
             OutputSharedState {
@@ -401,6 +503,7 @@ fn audio_worker(
                 stream_error: Arc::clone(&stream_error),
             },
         )
+        .map(OutputSink::Oboe)
     };
 
     let build_resampler = |src_sr: u32, dst_sr: u32| -> Option<LinearResampler> {
@@ -411,7 +514,7 @@ fn audio_worker(
         }
     };
 
-    let reopen_stream = |output: &mut Option<OboeOutput>,
+    let reopen_stream = |output: &mut Option<OutputSink>,
                          active: &mut Option<ActiveDecoder>,
                          next_dec: &mut Option<ActiveDecoder>,
                          pending: &mut Vec<[f32; 2]>,
@@ -489,6 +592,14 @@ fn audio_worker(
                     paused_since = None;
                 }
                 EngineCmd::SetDsp(p) => dsp.update_params(p),
+                EngineCmd::SetTrackGain(g) => {
+                    if let Some(ref mut a) = active {
+                        a.src.gain_linear = g;
+                    }
+                    if let Some(ref mut ls) = last_src {
+                        ls.gain_linear = g;
+                    }
+                }
                 EngineCmd::SetGapless(g) => gapless = g,
                 EngineCmd::SetCrossfade(s) => crossfade_sec = s.clamp(0.0, 12.0),
                 EngineCmd::PreloadNext(src) => {

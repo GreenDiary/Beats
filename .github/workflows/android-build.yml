@@ -40,8 +40,8 @@ jobs:
             echo "Tag release detected: android-v$RAW_VER (versionCode=$VER_CODE)"
           else
             echo "is_tag=false" >> "$GITHUB_OUTPUT"
-            echo "version_name=1.0.5" >> "$GITHUB_OUTPUT"
-            echo "version_code=10005" >> "$GITHUB_OUTPUT"
+            echo "version_name=1.0.6" >> "$GITHUB_OUTPUT"
+            echo "version_code=10006" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Install Rust toolchain (aarch64-linux-android)

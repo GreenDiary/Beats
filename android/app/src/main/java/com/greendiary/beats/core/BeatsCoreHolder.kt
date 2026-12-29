@@ -390,6 +390,11 @@ object BeatsCoreHolder {
                 runCatching { System.loadLibrary("c++_shared") }
                 core = BeatsCoreHandle(appContext.filesDir.absolutePath, listener)
                 core.registerMediaDecoder(AndroidMediaCodecBridge())
+                core.registerAudioOutput(
+                    AndroidAudioTrackOutput(appContext) { frames ->
+                        core.pullOutputPcmI16(frames)
+                    }
+                )
                 initError = null
             } catch (t: Throwable) {
                 val err = t.stackTraceToString()

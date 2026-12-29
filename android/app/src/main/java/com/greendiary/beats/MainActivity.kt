@@ -15,7 +15,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -34,10 +38,12 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -68,6 +74,7 @@ import com.greendiary.beats.ui.screens.SettingsScreen
 import com.greendiary.beats.ui.theme.BeatsColors
 import com.greendiary.beats.ui.theme.BeatsTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import uniffi.beats_android_ffi.FfiTrack
 
 class MainActivity : ComponentActivity() {
@@ -190,7 +197,20 @@ private fun BeatsAppRoot() {
     val ambientColor by BeatsCoreHolder.ambientColor.collectAsState()
     val libVer by BeatsCoreHolder.libraryVersion.collectAsState()
 
-    var activeTab by remember { mutableStateOf(BeatsRootTab.Home) }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { BeatsRootTab.entries.size })
+    val tabScope = rememberCoroutineScope()
+    val activeTab = BeatsRootTab.entries[pagerState.currentPage]
+    val navigateToTab: (BeatsRootTab) -> Unit = { target ->
+        tabScope.launch {
+            pagerState.animateScrollToPage(
+                page = target.ordinal,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            )
+        }
+    }
     var libraryInitialSubTab by remember { mutableStateOf(LibrarySubTab.Songs) }
     var detailTarget by remember { mutableStateOf<DetailTarget?>(null) }
     var showNowPlaying by remember { mutableStateOf(false) }
@@ -237,11 +257,20 @@ private fun BeatsAppRoot() {
         }
     }
 
-    BackHandler(enabled = showNowPlaying || showQueue || detailTarget != null) {
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(pagerState.currentPage) {
+        if (BeatsRootTab.entries[pagerState.currentPage] != BeatsRootTab.Search) {
+            focusManager.clearFocus()
+        }
+    }
+
+    BackHandler(
+        enabled = showNowPlaying || showQueue || (activeTab == BeatsRootTab.Library && detailTarget != null),
+    ) {
         when {
             showQueue -> showQueue = false
             showNowPlaying -> showNowPlaying = false
-            detailTarget != null -> detailTarget = null
+            activeTab == BeatsRootTab.Library && detailTarget != null -> detailTarget = null
         }
     }
 
@@ -254,41 +283,47 @@ private fun BeatsAppRoot() {
             // Main full-bleed borderless Obsidian + Ambient surface
             Box(modifier = Modifier.weight(1f)) {
                 AmbientObsidianSurface(ambientColor = ambientColor) {
-                    when (activeTab) {
-                        BeatsRootTab.Home -> HomeScreen(
-                            onOpenDetail = { target ->
-                                detailTarget = target
-                                activeTab = BeatsRootTab.Library
-                            },
-                            onSeeAllSongs = {
-                                detailTarget = null
-                                libraryInitialSubTab = LibrarySubTab.Songs
-                                activeTab = BeatsRootTab.Library
-                            },
-                            onTrackMore = { actionTrack = it },
-                        )
+                    HorizontalPager(
+                        state = pagerState,
+                        beyondViewportPageCount = 1,
+                        modifier = Modifier.fillMaxSize(),
+                    ) { page ->
+                        when (BeatsRootTab.entries[page]) {
+                            BeatsRootTab.Home -> HomeScreen(
+                                onOpenDetail = { target ->
+                                    detailTarget = target
+                                    navigateToTab(BeatsRootTab.Library)
+                                },
+                                onSeeAllSongs = {
+                                    detailTarget = null
+                                    libraryInitialSubTab = LibrarySubTab.Songs
+                                    navigateToTab(BeatsRootTab.Library)
+                                },
+                                onTrackMore = { actionTrack = it },
+                            )
 
-                        BeatsRootTab.Library -> LibraryScreen(
-                            detailTarget = detailTarget,
-                            initialSubTab = libraryInitialSubTab,
-                            onOpenDetail = { detailTarget = it },
-                            onCloseDetail = { detailTarget = null },
-                            onPickFolder = { folderPicker.launch(null) },
-                            onTrackMore = { actionTrack = it },
-                        )
+                            BeatsRootTab.Library -> LibraryScreen(
+                                detailTarget = detailTarget,
+                                initialSubTab = libraryInitialSubTab,
+                                onOpenDetail = { detailTarget = it },
+                                onCloseDetail = { detailTarget = null },
+                                onPickFolder = { folderPicker.launch(null) },
+                                onTrackMore = { actionTrack = it },
+                            )
 
-                        BeatsRootTab.Search -> SearchScreen(
-                            onOpenDetail = { target ->
-                                detailTarget = target
-                                activeTab = BeatsRootTab.Library
-                            },
-                            onTrackMore = { actionTrack = it },
-                        )
+                            BeatsRootTab.Search -> SearchScreen(
+                                onOpenDetail = { target ->
+                                    detailTarget = target
+                                    navigateToTab(BeatsRootTab.Library)
+                                },
+                                onTrackMore = { actionTrack = it },
+                            )
 
-                        BeatsRootTab.Settings -> SettingsScreen(
-                            onPickFolder = { folderPicker.launch(null) },
-                            onShowToast = { BeatsCoreHolder.showToast(it) },
-                        )
+                            BeatsRootTab.Settings -> SettingsScreen(
+                                onPickFolder = { folderPicker.launch(null) },
+                                onShowToast = { BeatsCoreHolder.showToast(it) },
+                            )
+                        }
                     }
                 }
             }
@@ -312,11 +347,12 @@ private fun BeatsAppRoot() {
             // 4-destination Liquid Glass Bottom Nav
             BeatsBottomNav(
                 activeTab = activeTab,
+                pageOffset = pagerState.currentPage + pagerState.currentPageOffsetFraction,
                 onSelectTab = { tab ->
                     if (tab == BeatsRootTab.Library && activeTab == BeatsRootTab.Library) {
                         detailTarget = null
                     }
-                    activeTab = tab
+                    navigateToTab(tab)
                 },
             )
         }

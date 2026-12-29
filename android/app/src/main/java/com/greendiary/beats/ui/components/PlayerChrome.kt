@@ -5,17 +5,19 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,30 +36,26 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.greendiary.beats.core.BeatsCoreHolder
 import com.greendiary.beats.ui.theme.BeatsColors
 import uniffi.beats_android_ffi.FfiPlaybackSnapshot
 import java.util.Locale
+import kotlin.math.abs
 
 /**
- * Full-width borderless Mini-Player with interactive seamless seek bar along the top edge,
- * ambient gradient wash, 44dp cover, title + artist · badge, heart + play/pause.
+ * Full-width borderless Mini-Player with a passive (non-interactive) progress hairline along
+ * the top edge so tapping anywhere on the strip opens Now Playing without accidental seeks.
  */
 @Composable
 fun MiniPlayerBar(
@@ -70,13 +68,7 @@ fun MiniPlayerBar(
 ) {
     val track = snapshot.currentTrack ?: return
     val duration = snapshot.durationSec.coerceAtLeast(0.0)
-    var barWidthPx by remember { mutableFloatStateOf(1f) }
-    var scrubFrac by remember(track.id) { mutableFloatStateOf(0f) }
-    var scrubbing by remember(track.id) { mutableStateOf(false) }
-
-    val progress = if (scrubbing) {
-        scrubFrac
-    } else if (duration > 0.0) {
+    val progress = if (duration > 0.0) {
         (positionSec / duration).toFloat().coerceIn(0f, 1f)
     } else 0f
 
@@ -101,52 +93,19 @@ fun MiniPlayerBar(
             )
             .clickable(onClick = onOpenNowPlaying),
     ) {
-        // Interactive top progress hairline (seamless seek by tap or drag)
+        // Passive top progress hairline (display-only; taps pass through to open Now Playing)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(6.dp)
-                .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-                .pointerInput(track.id, duration) {
-                    if (duration <= 0.0) return@pointerInput
-                    detectTapGestures { offset ->
-                        val f = (offset.x / barWidthPx).coerceIn(0f, 1f)
-                        BeatsCoreHolder.seekSec(f * duration)
-                    }
-                }
-                .pointerInput(track.id, duration) {
-                    if (duration <= 0.0) return@pointerInput
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            scrubbing = true
-                            scrubFrac = (offset.x / barWidthPx).coerceIn(0f, 1f)
-                        },
-                        onDragEnd = {
-                            BeatsCoreHolder.seekSec(scrubFrac * duration)
-                            scrubbing = false
-                        },
-                        onDragCancel = { scrubbing = false },
-                        onHorizontalDrag = { change, _ ->
-                            change.consume()
-                            scrubFrac = (change.position.x / barWidthPx).coerceIn(0f, 1f)
-                        },
-                    )
-                },
-            contentAlignment = Alignment.TopStart,
+                .height(2.5.dp)
+                .background(Color(0x28FFFFFF)),
         ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(if (scrubbing) 4.dp else 2.5.dp)
-                    .background(Color(0x28FFFFFF)),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(progress)
-                        .height(if (scrubbing) 4.dp else 2.5.dp)
-                        .background(BeatsColors.Chalk),
-                )
-            }
+                    .fillMaxWidth(progress)
+                    .height(2.5.dp)
+                    .background(BeatsColors.Chalk),
+            )
         }
         Row(
             modifier = Modifier
@@ -165,7 +124,7 @@ fun MiniPlayerBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val badge = track.qualityBadge?.takeIf { it.isNotBlank() } ?: track.codec
+                val badge = track.qualityBadge.takeIf { it.isNotBlank() } ?: track.codec
                 val sub = buildString {
                     append(track.artist.ifBlank { "Unknown Artist" })
                     if (badge.isNotBlank()) {
@@ -217,14 +176,21 @@ enum class BeatsRootTab(val label: String, val icon: ImageVector) {
 
 /**
  * 4-destination Liquid Glass bottom navigation bar:
- * Active destination glows inside a translucent frosted liquid-glass capsule with luminous specular rim.
+ * The translucent frosted glass capsule glides smoothly in lockstep with HorizontalPager
+ * during both swipe gestures and bottom-bar tab taps.
  */
 @Composable
 fun BeatsBottomNav(
     activeTab: BeatsRootTab,
     onSelectTab: (BeatsRootTab) -> Unit,
+    pageOffset: Float = activeTab.ordinal.toFloat(),
 ) {
-    Row(
+    val tabs = BeatsRootTab.entries
+    val clampedOffset = pageOffset.coerceIn(0f, (tabs.size - 1).toFloat())
+    val capsuleShape = RoundedCornerShape(999.dp)
+    val gap = 6.dp
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .background(
@@ -235,69 +201,79 @@ fun BeatsBottomNav(
             .navigationBarsPadding()
             .height(68.dp)
             .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        BeatsRootTab.entries.forEach { tab ->
-            val selected = tab == activeTab
-            val interactionSource = remember { MutableInteractionSource() }
-            val capsuleShape = RoundedCornerShape(999.dp)
+        val slotWidth = (maxWidth - gap * (tabs.size - 1)) / tabs.size
+        val pillOffsetX = (slotWidth + gap) * clampedOffset
 
-            val pillModifier = if (selected) {
-                Modifier
-                    .weight(1f)
-                    .clip(capsuleShape)
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color(0x36FFFFFF),
-                                0.48f to Color(0x18FFFFFF),
-                                1.0f to Color(0x24FFFFFF),
-                            )
+        // Sliding Liquid Glass active pill behind the tab labels
+        Box(
+            modifier = Modifier
+                .offset(x = pillOffsetX)
+                .width(slotWidth)
+                .fillMaxHeight()
+                .clip(capsuleShape)
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color(0x36FFFFFF),
+                            0.48f to Color(0x18FFFFFF),
+                            1.0f to Color(0x24FFFFFF),
                         )
                     )
-                    .border(
-                        width = 1.dp,
-                        brush = Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color(0x66FFFFFF),
-                                0.55f to Color(0x1CFFFFFF),
-                                1.0f to Color(0x3DFFFFFF),
-                            )
-                        ),
-                        shape = capsuleShape,
-                    )
-            } else {
-                Modifier
-                    .weight(1f)
-                    .clip(capsuleShape)
-            }
+                )
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color(0x66FFFFFF),
+                            0.55f to Color(0x1CFFFFFF),
+                            1.0f to Color(0x3DFFFFFF),
+                        )
+                    ),
+                    shape = capsuleShape,
+                ),
+        )
 
-            Column(
-                modifier = pillModifier
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        onClick = { onSelectTab(tab) },
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            tabs.forEach { tab ->
+                val proximity = (1f - abs(clampedOffset - tab.ordinal)).coerceIn(0f, 1f)
+                val tint = lerp(BeatsColors.Ash, BeatsColors.Chalk, proximity)
+                val selected = tab == activeTab
+                val interactionSource = remember { MutableInteractionSource() }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(capsuleShape)
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = { onSelectTab(tab) },
+                        )
+                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = tab.icon,
+                        contentDescription = tab.label,
+                        tint = tint,
+                        modifier = Modifier.size(22.dp),
                     )
-                    .padding(vertical = 6.dp, horizontal = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Icon(
-                    imageVector = tab.icon,
-                    contentDescription = tab.label,
-                    tint = if (selected) BeatsColors.Chalk else BeatsColors.Ash,
-                    modifier = Modifier.size(22.dp),
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = tab.label,
-                    color = if (selected) BeatsColors.Chalk else BeatsColors.Ash,
-                    fontSize = 11.5.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = tab.label,
+                        color = tint,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }

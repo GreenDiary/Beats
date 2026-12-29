@@ -1,11 +1,10 @@
 //! Android Oboe (AAudio / OpenSL ES) real-time output stream pulling lock-free from `SpscAudioRing`.
 //! Includes a no-op host stub so `uniffi-bindgen` builds cleanly on Linux/Windows hosts.
 use beats_core::audio::ring::SpscAudioRing;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
-#[cfg(target_os = "android")]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
+#[derive(Clone)]
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub struct OutputSharedState {
     pub ring: Arc<SpscAudioRing>,
@@ -225,3 +224,153 @@ pub use android_impl::OboeOutput;
 
 #[cfg(not(target_os = "android"))]
 pub use host_stub::OboeOutput;
+
+
+/// Lock-free stereo ring-buffer consumer state used by Android's native `AudioTrack`
+/// (`ENCODING_PCM_16BIT`) output bridge. Applies 25 ms click-free pause/resume ramping,
+/// focus ducking, and TPDF-dithered `f32 -> i16` quantization with unity full-scale output.
+pub struct AudioPullState {
+    local_gen: u64,
+    fade_gain: f32,
+    fade_step: f32,
+    dither_rng: u32,
+}
+
+impl AudioPullState {
+    pub fn new(sample_rate: u32, initial_gen: u64) -> Self {
+        let fade_samples = (sample_rate.max(8_000) as f32 * 0.025).max(1.0);
+        Self {
+            local_gen: initial_gen,
+            fade_gain: 0.0,
+            fade_step: 1.0 / fade_samples,
+            dither_rng: 0x9E37_79B9,
+        }
+    }
+
+    pub fn reset(&mut self, sample_rate: u32, initial_gen: u64) {
+        let fade_samples = (sample_rate.max(8_000) as f32 * 0.025).max(1.0);
+        self.local_gen = initial_gen;
+        self.fade_gain = 0.0;
+        self.fade_step = 1.0 / fade_samples;
+    }
+
+    pub fn set_sample_rate(&mut self, sample_rate: u32) {
+        let fade_samples = (sample_rate.max(8_000) as f32 * 0.025).max(1.0);
+        self.fade_step = 1.0 / fade_samples;
+    }
+
+    #[inline]
+    fn next_rand_unit(&mut self) -> f32 {
+        let mut x = self.dither_rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.dither_rng = if x == 0 { 0x9E37_79B9 } else { x };
+        // Scale top 24 bits to [0.0, 1.0)
+        ((self.dither_rng >> 8) as f32) * (1.0 / 16_777_216.0)
+    }
+
+    #[inline]
+    fn quantize_i16_tpdf(&mut self, s: f32) -> i16 {
+        let clean = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
+        let tpdf = self.next_rand_unit() - self.next_rand_unit(); // [-1.0, 1.0] LSB
+        let scaled = (clean * 32_767.0 + tpdf).round().clamp(-32_768.0, 32_767.0);
+        scaled as i16
+    }
+
+    pub fn pull_pcm_i16_le(&mut self, shared: &OutputSharedState, max_frames: usize) -> Vec<u8> {
+        let frames = max_frames.clamp(1, 16_384);
+        shared.callback_ticks.fetch_add(1, Ordering::Relaxed);
+        shared.ring.sync_flush_head(&mut self.local_gen);
+
+        let is_paused = shared.paused.load(Ordering::Relaxed);
+        let base_vol = f32::from_bits(shared.volume_bits.load(Ordering::Relaxed));
+        let duck = if shared.ducked.load(Ordering::Relaxed) {
+            0.25_f32
+        } else {
+            1.0_f32
+        };
+        let target_vol = base_vol * duck;
+        let mut played: u64 = 0;
+        let mut out = Vec::with_capacity(frames * 4);
+
+        for _ in 0..frames {
+            if is_paused && self.fade_gain <= 0.0001 {
+                out.extend_from_slice(&[0u8; 4]);
+                continue;
+            }
+            let popped = shared.ring.pop_stereo(&mut self.local_gen);
+            let (l, r) = popped.unwrap_or((0.0, 0.0));
+            if is_paused {
+                self.fade_gain = (self.fade_gain - self.fade_step).max(0.0);
+            } else {
+                self.fade_gain = (self.fade_gain + self.fade_step).min(1.0);
+                if popped.is_some() {
+                    played += 1;
+                }
+            }
+            let g = target_vol * self.fade_gain;
+            let li = self.quantize_i16_tpdf(l * g);
+            let ri = self.quantize_i16_tpdf(r * g);
+            out.extend_from_slice(&li.to_le_bytes());
+            out.extend_from_slice(&ri.to_le_bytes());
+        }
+
+        if played > 0 {
+            shared.played_frames.fetch_add(played, Ordering::Relaxed);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod pull_tests {
+    use super::*;
+
+    fn make_shared(paused: bool, ducked: bool) -> OutputSharedState {
+        OutputSharedState {
+            ring: Arc::new(SpscAudioRing::new()),
+            paused: Arc::new(AtomicBool::new(paused)),
+            volume_bits: Arc::new(AtomicU32::new(1.0_f32.to_bits())),
+            ducked: Arc::new(AtomicBool::new(ducked)),
+            played_frames: Arc::new(AtomicU64::new(0)),
+            callback_ticks: Arc::new(AtomicU64::new(0)),
+            stream_error: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[test]
+    fn pull_pcm_i16_reaches_unity_full_scale() {
+        let shared = make_shared(false, false);
+        let frames: Vec<[f32; 2]> = vec![[0.5, -0.5]; 2048];
+        shared.ring.push_slice(&frames);
+        let mut pull = AudioPullState::new(48_000, shared.ring.flush_gen().wrapping_sub(1));
+        let bytes = pull.pull_pcm_i16_le(&shared, 2048);
+        assert_eq!(bytes.len(), 2048 * 4);
+        assert_eq!(shared.played_frames.load(Ordering::Relaxed), 2048);
+        // After 25ms (1200 frames) fade-in, sample should be ~+16384 / -16384
+        let idx = 1800 * 4;
+        let l = i16::from_le_bytes([bytes[idx], bytes[idx + 1]]);
+        let r = i16::from_le_bytes([bytes[idx + 2], bytes[idx + 3]]);
+        assert!((l - 16_384).abs() <= 4, "expected ~16384, got {l}");
+        assert!((r + 16_384).abs() <= 4, "expected ~-16384, got {r}");
+    }
+
+    #[test]
+    fn pull_pcm_i16_applies_ducking_and_pause_silence() {
+        let shared = make_shared(false, true);
+        let frames: Vec<[f32; 2]> = vec![[0.8, 0.8]; 2048];
+        shared.ring.push_slice(&frames);
+        let mut pull = AudioPullState::new(48_000, shared.ring.flush_gen().wrapping_sub(1));
+        let bytes = pull.pull_pcm_i16_le(&shared, 2048);
+        let idx = 1800 * 4;
+        let l = i16::from_le_bytes([bytes[idx], bytes[idx + 1]]);
+        // 0.8 * 0.25 * 32767 = ~6553
+        assert!((l - 6553).abs() <= 8, "expected ~6553 ducked, got {l}");
+
+        shared.paused.store(true, Ordering::Release);
+        let _fade = pull.pull_pcm_i16_le(&shared, 1500);
+        let silent = pull.pull_pcm_i16_le(&shared, 64);
+        assert!(silent.iter().all(|&b| b == 0), "paused output must be silent");
+    }
+}

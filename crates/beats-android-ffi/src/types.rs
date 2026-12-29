@@ -358,3 +358,15 @@ pub trait AndroidMediaDecoderBridge: Send + Sync {
     fn seek_to(&self, handle: i64, seconds: f64) -> bool;
     fn close_track(&self, handle: i64);
 }
+
+#[uniffi::export(callback_interface)]
+pub trait AndroidAudioOutputBridge: Send + Sync {
+    /// Opens an Android `AudioTrack` (`ENCODING_PCM_16BIT`, `USAGE_MEDIA`, `CONTENT_TYPE_MUSIC`)
+    /// and broadcasts `ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION`. Returns actual sample rate in Hz,
+    /// or `0` if opening failed.
+    fn open_output(&self, preferred_sample_rate: u32) -> u32;
+    /// Stops and releases the active `AudioTrack` and broadcasts `ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION`.
+    fn close_output(&self);
+    /// Returns true while the `AudioTrack` writer thread and hardware track are healthy.
+    fn is_output_healthy(&self) -> bool;
+}
