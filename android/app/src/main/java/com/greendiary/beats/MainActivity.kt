@@ -406,11 +406,11 @@ private fun BeatsAppRoot() {
             },
             onGoToAlbum = {
                 detailTarget = DetailTarget.Album(trackForSheet.album, trackForSheet.albumArtist)
-                activeTab = BeatsRootTab.Library
+                navigateToTab(BeatsRootTab.Library)
             },
             onGoToArtist = {
                 detailTarget = DetailTarget.Artist(trackForSheet.artist)
-                activeTab = BeatsRootTab.Library
+                navigateToTab(BeatsRootTab.Library)
             },
             onRemoveFromPlaylist = currentPlId?.let { pid ->
                 {
