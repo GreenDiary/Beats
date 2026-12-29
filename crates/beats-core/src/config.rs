@@ -29,8 +29,8 @@ pub const AUDIO_EXTS: &[&str] = &[
 
 #[cfg(not(feature = "desktop-subprocesses"))]
 pub const AUDIO_EXTS: &[&str] = &[
-    "mp3", "flac", "wav", "ogg", "oga", "opus", "m4a", "mp4", "aac",
-    "aif", "aiff", "alac", "mka", "webm",
+    "mp3", "mp2", "flac", "wav", "ogg", "oga", "opus", "m4a", "m4b", "mp4", "aac",
+    "aif", "aiff", "alac", "mka", "webm", "3gp", "3ga", "amr", "awb", "ac3", "wma",
 ];
 
 pub fn is_audio_ext(ext: &str) -> bool {

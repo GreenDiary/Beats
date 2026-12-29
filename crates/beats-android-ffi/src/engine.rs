@@ -1,17 +1,128 @@
 //! Lean Android audio playback thread: Symphonia decode -> LinearResampler -> 10-band DspChain
 //! -> lock-free SpscAudioRing -> Oboe/AAudio output, with gapless preload and configurable crossfade.
 use crate::oboe_backend::{OboeOutput, OutputSharedState};
-use beats_core::audio::decoder::{open_decoder, AudioDecoder};
+use crate::types::AndroidMediaDecoderBridge;
+use beats_core::audio::decoder::{open_decoder, AudioDecoder, StreamFormat};
 use beats_core::audio::dsp::{DspChain, DspParams, LinearResampler};
 use beats_core::audio::ring::{SpscAudioRing, RING_CAP};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const DECODE_CHUNK: usize = 2048;
+
+struct AndroidBridgeDecoder {
+    bridge: Arc<dyn AndroidMediaDecoderBridge>,
+    handle: i64,
+    info: StreamFormat,
+}
+
+impl AndroidBridgeDecoder {
+    fn open(
+        bridge: Arc<dyn AndroidMediaDecoderBridge>,
+        path: &str,
+        start_sec: f64,
+    ) -> Result<Self, String> {
+        let res = bridge.open_track(path.to_string(), start_sec.max(0.0));
+        if let Some(err) = res.error {
+            return Err(err);
+        }
+        if res.handle <= 0 {
+            return Err("Android MediaCodec returned invalid handle".to_string());
+        }
+        let sr = if res.sample_rate >= 8_000 {
+            res.sample_rate
+        } else {
+            48_000
+        };
+        Ok(Self {
+            bridge,
+            handle: res.handle,
+            info: StreamFormat {
+                codec: res.codec,
+                sample_rate: sr,
+                bit_depth: 16,
+                channels: res.channels.max(1),
+                bitrate: 0,
+                duration: res.duration_sec.max(0.0),
+                lossless: false,
+            },
+        })
+    }
+}
+
+impl AudioDecoder for AndroidBridgeDecoder {
+    fn format(&self) -> StreamFormat {
+        let mut fmt = self.info.clone();
+        let live_sr = self.bridge.current_sample_rate(self.handle);
+        if live_sr >= 8_000 {
+            fmt.sample_rate = live_sr;
+        }
+        fmt
+    }
+
+    fn read_frames(&mut self, max_frames: usize) -> Vec<[f32; 2]> {
+        let want = max_frames.clamp(1, 16_384) as u32;
+        let bytes = self.bridge.read_pcm(self.handle, want);
+        if bytes.len() < 8 {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(bytes.len() / 8);
+        for chunk in bytes.chunks_exact(8) {
+            let l = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            let r = f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+            out.push([
+                if l.is_finite() { l.clamp(-4.0, 4.0) } else { 0.0 },
+                if r.is_finite() { r.clamp(-4.0, 4.0) } else { 0.0 },
+            ]);
+        }
+        out
+    }
+
+    fn seek(&mut self, seconds: f64) -> Result<(), String> {
+        if self.bridge.seek_to(self.handle, seconds.max(0.0)) {
+            Ok(())
+        } else {
+            Err("Android MediaCodec seek failed".to_string())
+        }
+    }
+}
+
+impl Drop for AndroidBridgeDecoder {
+    fn drop(&mut self) {
+        self.bridge.close_track(self.handle);
+    }
+}
+
+fn open_android_decoder(
+    path: &str,
+    start_sec: f64,
+    known_duration: f64,
+    bridge_slot: &Arc<Mutex<Option<Arc<dyn AndroidMediaDecoderBridge>>>>,
+) -> Result<Box<dyn AudioDecoder>, String> {
+    match open_decoder(path, HashMap::new(), start_sec, known_duration) {
+        Ok(dec) => Ok(dec),
+        Err(sym_err) => {
+            let bridge = bridge_slot
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            if let Some(b) = bridge {
+                match AndroidBridgeDecoder::open(b, path, start_sec) {
+                    Ok(dec) => Ok(Box::new(dec)),
+                    Err(mc_err) => Err(format!(
+                        "{sym_err}; Android MediaCodec fallback failed: {mc_err}"
+                    )),
+                }
+            } else {
+                Err(sym_err)
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AndroidTrackSource {
@@ -59,6 +170,7 @@ pub struct AndroidAudioEngine {
     current_sr: Arc<AtomicU32>,
     callback_ticks: Arc<AtomicU64>,
     ring: Arc<SpscAudioRing>,
+    media_decoder_bridge: Arc<Mutex<Option<Arc<dyn AndroidMediaDecoderBridge>>>>,
 }
 
 impl AndroidAudioEngine {
@@ -79,6 +191,8 @@ impl AndroidAudioEngine {
         let current_sr = Arc::new(AtomicU32::new(48_000));
         let callback_ticks = Arc::new(AtomicU64::new(0));
         let ring = Arc::new(SpscAudioRing::new());
+        let media_decoder_bridge: Arc<Mutex<Option<Arc<dyn AndroidMediaDecoderBridge>>>> =
+            Arc::new(Mutex::new(None));
 
         let paused_c = Arc::clone(&paused);
         let has_active_c = Arc::clone(&has_active);
@@ -90,6 +204,7 @@ impl AndroidAudioEngine {
         let sr_c = Arc::clone(&current_sr);
         let ticks_c = Arc::clone(&callback_ticks);
         let ring_c = Arc::clone(&ring);
+        let bridge_c = Arc::clone(&media_decoder_bridge);
 
         thread::Builder::new()
             .name("beats-android-audio".into())
@@ -109,6 +224,7 @@ impl AndroidAudioEngine {
                     sr_c,
                     ticks_c,
                     ring_c,
+                    bridge_c,
                     on_event,
                 );
             })
@@ -126,7 +242,16 @@ impl AndroidAudioEngine {
             current_sr,
             callback_ticks,
             ring,
+            media_decoder_bridge,
         }
+    }
+
+    pub fn set_media_decoder_bridge(&self, bridge: Arc<dyn AndroidMediaDecoderBridge>) {
+        let mut slot = self
+            .media_decoder_bridge
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *slot = Some(bridge);
     }
 
     pub fn load(&self, src: AndroidTrackSource, start_sec: f64, auto_play: bool) {
@@ -245,6 +370,7 @@ fn audio_worker(
     current_sr: Arc<AtomicU32>,
     callback_ticks: Arc<AtomicU64>,
     ring: Arc<SpscAudioRing>,
+    media_decoder_bridge: Arc<Mutex<Option<Arc<dyn AndroidMediaDecoderBridge>>>>,
     on_event: Arc<dyn Fn(AndroidEngineEvent) + Send + Sync>,
 ) {
     let mut dsp = DspChain::new(initial_dsp);
@@ -422,7 +548,7 @@ fn audio_worker(
                     } else {
                         start_sec.max(0.0)
                     };
-                    match open_decoder(&src.path, HashMap::new(), safe_start, src.duration) {
+                    match open_android_decoder(&src.path, safe_start, src.duration, &media_decoder_bridge) {
                         Ok(dec) => {
                             let fmt = dec.format();
                             let pref_sr = if fmt.sample_rate > 0 {
@@ -608,7 +734,7 @@ fn audio_worker(
                 pending.clear();
                 pending_pos = 0;
                 dsp.reset();
-                if let Ok(dec) = open_decoder(&src.path, HashMap::new(), sec, src.duration) {
+                if let Ok(dec) = open_android_decoder(&src.path, sec, src.duration, &media_decoder_bridge) {
                     let out_sr = {
                         let sr = current_sr.load(Ordering::Relaxed);
                         if sr >= 8_000 { sr } else { 48_000 }
@@ -651,7 +777,7 @@ fn audio_worker(
         // Pre-open next decoder for gapless/crossfade when nearing EOF
         if (gapless || crossfade_sec > 0.05) && next_dec.is_none() {
             if let Some(ref ns) = next_src {
-                if let Ok(dec) = open_decoder(&ns.path, HashMap::new(), 0.0, ns.duration) {
+                if let Ok(dec) = open_android_decoder(&ns.path, 0.0, ns.duration, &media_decoder_bridge) {
                     let out_sr = {
                         let sr = current_sr.load(Ordering::Relaxed);
                         if sr >= 8_000 { sr } else { 48_000 }

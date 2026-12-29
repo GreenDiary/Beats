@@ -23,7 +23,7 @@ mod android_impl {
     use oboe::{
         AudioOutputCallback, AudioOutputStreamSafe, AudioStream, AudioStreamAsync, AudioStreamBase,
         AudioStreamBuilder, AudioStreamSafe, ContentType, DataCallbackResult, Error, Output,
-        PerformanceMode, SharingMode, Stereo, StreamState, Usage,
+        PerformanceMode, SessionId, SharingMode, Stereo, StreamState, Usage,
     };
 
     struct RingCallback {
@@ -144,6 +144,7 @@ mod android_impl {
                 .set_sharing_mode(SharingMode::Shared)
                 .set_usage(Usage::Media)
                 .set_content_type(ContentType::Music)
+                .set_session_id(SessionId::Allocate)
                 .set_format::<f32>()
                 .set_channel_count::<Stereo>()
                 .set_sample_rate(sr as i32)
@@ -157,6 +158,7 @@ mod android_impl {
                     .set_sharing_mode(SharingMode::Shared)
                     .set_usage(Usage::Media)
                     .set_content_type(ContentType::Music)
+                    .set_session_id(SessionId::Allocate)
                     .set_format::<f32>()
                     .set_channel_count::<Stereo>()
                     .set_callback(make_cb(shared_fallback))

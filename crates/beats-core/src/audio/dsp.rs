@@ -330,12 +330,13 @@ impl DspChain {
                 r *= bal_r;
             }
             if self.params.limiter {
-                const T: f32 = 0.89;
+                const T: f32 = 0.96;
+                const HEADROOM: f32 = 0.995 - T;
                 if l.abs() > T {
-                    l = l.signum() * (T + (1.0 - T) * ((l.abs() - T) / (1.0 - T)).tanh());
+                    l = l.signum() * (T + HEADROOM * ((l.abs() - T) / HEADROOM).tanh());
                 }
                 if r.abs() > T {
-                    r = r.signum() * (T + (1.0 - T) * ((r.abs() - T) / (1.0 - T)).tanh());
+                    r = r.signum() * (T + HEADROOM * ((r.abs() - T) / HEADROOM).tanh());
                 }
             }
             frame[0] = l;

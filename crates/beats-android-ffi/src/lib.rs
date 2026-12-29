@@ -5,7 +5,7 @@ pub mod types;
 
 use crate::engine::{AndroidAudioEngine, AndroidEngineEvent, AndroidTrackSource};
 use crate::types::{
-    BeatsEventListener, BeatsFfiError, FfiAlbumSummary, FfiArtistSummary, FfiAudioSettings,
+    AndroidMediaDecoderBridge, BeatsEventListener, BeatsFfiError, FfiAlbumSummary, FfiArtistSummary, FfiAudioSettings,
     FfiEqState, FfiFolderSummary, FfiGenreSummary, FfiLibraryStats, FfiLoudnessMode, FfiLyrics,
     FfiPlaybackSnapshot, FfiPlaylist, FfiRepeatMode, FfiSearchResults, FfiSleepMode, FfiSmartList,
     FfiSongSort, FfiTrack,
@@ -35,6 +35,13 @@ struct CoreState {
 }
 
 fn dsp_from_settings(s: &Settings) -> DspParams {
+    // Keep the DSP chain 100% bit-transparent (bypassed) whenever EQ is off or flat,
+    // matching Windows Beats and Musicolet. Engage the transparent soft-clipper only
+    // when active positive EQ/preamp/bass boost could push peaks above 0 dBFS.
+    let has_positive_boost = s.eq_enabled
+        && (s.eq_preamp > 0.05
+            || s.bass_boost > 0.05
+            || s.eq_gains.iter().any(|&g| g > 0.05));
     DspParams {
         eq_enabled: s.eq_enabled,
         eq_gains: s.eq_gains,
@@ -44,7 +51,7 @@ fn dsp_from_settings(s: &Settings) -> DspParams {
         mono: false,
         stereo_width: 1.0,
         balance: 0.0,
-        limiter: true,
+        limiter: has_positive_boost,
     }
 }
 
@@ -747,7 +754,7 @@ impl BeatsCoreHandle {
             preset_name: st.settings.eq_preset.clone(),
             gains_db: st.settings.eq_gains.to_vec(),
             preamp_db: st.settings.eq_preamp,
-            bass_boost_pct: st.settings.bass_boost * 100.0,
+            bass_boost_pct: (st.settings.bass_boost / 12.0 * 100.0).clamp(0.0, 100.0),
         }
     }
 
@@ -757,6 +764,12 @@ impl BeatsCoreHandle {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+
+    /// Registers Android's native `MediaExtractor` + `MediaCodec` fallback decoder so every
+    /// OS-supported codec (HE-AAC/xHE-AAC, AMR, AC-3, WMA, exotic containers) plays seamlessly.
+    pub fn register_media_decoder(&self, bridge: Box<dyn AndroidMediaDecoderBridge>) {
+        self.engine.set_media_decoder_bridge(Arc::from(bridge));
     }
 
     pub fn list_eq_presets(&self) -> Vec<String> {
@@ -813,7 +826,7 @@ impl BeatsCoreHandle {
 
     pub fn set_bass_boost_pct(&self, pct: f32) {
         let mut st = self.lock_state("set_bass_boost_pct");
-        st.settings.bass_boost = (pct / 100.0).clamp(0.0, 1.0);
+        st.settings.bass_boost = (pct.clamp(0.0, 100.0) / 100.0) * 12.0;
         st.settings.save();
         self.engine.update_dsp(dsp_from_settings(&st.settings));
     }

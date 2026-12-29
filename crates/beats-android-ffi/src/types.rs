@@ -101,7 +101,7 @@ impl From<&Track> for FfiTrack {
             lossless: t.lossless,
             is_hires,
             quality_badge,
-            spec_line: parts.join(" Â· "),
+            spec_line: parts.join(" · "),
         }
     }
 }
@@ -338,4 +338,23 @@ pub trait BeatsEventListener: Send + Sync {
     fn on_scan_progress(&self, scanned: u32, total: u32, finished: bool);
     fn on_toast(&self, message: String);
     fn on_audio_error(&self, message: String);
+}
+
+#[derive(Debug, Clone, Record)]
+pub struct FfiMediaOpenResult {
+    pub handle: i64,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub duration_sec: f64,
+    pub codec: String,
+    pub error: Option<String>,
+}
+
+#[uniffi::export(callback_interface)]
+pub trait AndroidMediaDecoderBridge: Send + Sync {
+    fn open_track(&self, path: String, start_sec: f64) -> FfiMediaOpenResult;
+    fn read_pcm(&self, handle: i64, max_frames: u32) -> Vec<u8>;
+    fn current_sample_rate(&self, handle: i64) -> u32;
+    fn seek_to(&self, handle: i64, seconds: f64) -> bool;
+    fn close_track(&self, handle: i64);
 }

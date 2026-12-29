@@ -1,8 +1,7 @@
 //! Multi-format audio decoder: Symphonia native decoding + FFmpeg subprocess pipe fallback.
 use std::collections::HashMap;
 use std::fs::File;
-#[cfg(feature = "desktop-subprocesses")]
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 #[cfg(feature = "desktop-subprocesses")]
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
@@ -16,8 +15,8 @@ use symphonia::core::audio::{Channels, SampleBuffer};
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL, CODEC_TYPE_OPUS};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
+use symphonia::core::meta::{Limit, MetadataOptions};
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 
@@ -221,6 +220,159 @@ fn build_symphonia_downmix_weights(channels: Channels, ch_count: usize) -> Vec<[
     weights
 }
 
+
+/// A seekable `MediaSource` slice starting at a non-zero byte offset inside a `File`.
+/// Used to rescue containers (Ogg/Opus, FLAC, WAV, MP4, Matroska) that have prepended
+/// ID3v2 tags or garbage bytes before the real container magic header.
+struct SeekOffsetFile {
+    file: File,
+    base: u64,
+    len: u64,
+    pos: u64,
+}
+
+impl SeekOffsetFile {
+    fn new(mut file: File, base: u64) -> std::io::Result<Self> {
+        let total = file.metadata()?.len();
+        let clamped_base = base.min(total);
+        let len = total.saturating_sub(clamped_base);
+        file.seek(SeekFrom::Start(clamped_base))?;
+        Ok(Self {
+            file,
+            base: clamped_base,
+            len,
+            pos: 0,
+        })
+    }
+}
+
+impl Read for SeekOffsetFile {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.file.read(buf)?;
+        self.pos = self.pos.saturating_add(n as u64);
+        Ok(n)
+    }
+}
+
+impl Seek for SeekOffsetFile {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        let target: i128 = match pos {
+            SeekFrom::Start(n) => n as i128,
+            SeekFrom::Current(d) => self.pos as i128 + d as i128,
+            SeekFrom::End(d) => self.len as i128 + d as i128,
+        };
+        if target < 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "seek before start of container slice",
+            ));
+        }
+        let rel = (target as u64).min(self.len);
+        self.file.seek(SeekFrom::Start(self.base + rel))?;
+        self.pos = rel;
+        Ok(rel)
+    }
+}
+
+impl MediaSource for SeekOffsetFile {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.len)
+    }
+}
+
+fn find_magic_in_slice(buf: &[u8]) -> Option<usize> {
+    if buf.len() < 4 {
+        return None;
+    }
+    for i in 0..=buf.len() - 4 {
+        let w = &buf[i..i + 4];
+        if w == b"OggS"
+            || w == b"fLaC"
+            || w == b"RIFF"
+            || w == b"FORM"
+            || w == [0x1A, 0x45, 0xDF, 0xA3]
+        {
+            return Some(i);
+        }
+        if i >= 4 && w == b"ftyp" {
+            return Some(i - 4);
+        }
+    }
+    None
+}
+
+/// Scans past prepended ID3v2 tags or leading garbage bytes to locate the first
+/// container magic signature (`OggS`, `fLaC`, `RIFF`, `FORM`, EBML, or MP4 `ftyp`).
+/// Returns `Some(offset)` only when `offset > 0`.
+fn find_container_magic_offset(file: &mut File) -> Option<u64> {
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut hdr = [0u8; 10];
+    let n = file.read(&mut hdr).ok()?;
+    if n < 10 {
+        return None;
+    }
+    let mut scan_start: u64 = 0;
+    if &hdr[0..3] == b"ID3" && hdr[3] < 0xFF && hdr[4] < 0xFF {
+        let syncsafe = (((hdr[6] & 0x7F) as u64) << 21)
+            | (((hdr[7] & 0x7F) as u64) << 14)
+            | (((hdr[8] & 0x7F) as u64) << 7)
+            | ((hdr[9] & 0x7F) as u64);
+        let footer = if (hdr[5] & 0x10) != 0 { 10 } else { 0 };
+        scan_start = 10 + syncsafe + footer;
+    }
+    let scan_len: usize = if scan_start > 0 { 65_536 } else { 262_144 };
+    file.seek(SeekFrom::Start(scan_start)).ok()?;
+    let mut buf = vec![0u8; scan_len];
+    let mut filled = 0usize;
+    while filled < scan_len {
+        match file.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(k) => filled += k,
+            Err(_) => break,
+        }
+    }
+    let rel = find_magic_in_slice(&buf[..filled])?;
+    let abs = scan_start + rel as u64;
+    if abs > 0 { Some(abs) } else { None }
+}
+
+/// Parses Opus extradata from either an Ogg `OpusHead` (RFC 7845) or an MP4 `dOps` atom.
+/// Intentionally does NOT apply negative R128 `output_gain` attenuation so Opus tracks
+/// play at full native loudness (matching Musicolet / Android MediaCodec) unless the user
+/// explicitly enables ReplayGain / Smart LUFS leveling.
+fn parse_opus_extra_data(extra: &[u8], default_ch: usize, default_pre_skip: usize) -> (usize, usize, f32, u8) {
+    let mut opus_ch = default_ch.clamp(1, 8);
+    let mut pre_skip = default_pre_skip;
+    let mut gain_lin = 1.0_f32;
+    let mut mapping_family: u8 = if opus_ch > 2 { 1 } else { 0 };
+
+    if extra.len() >= 19 && &extra[0..8] == b"OpusHead" {
+        opus_ch = (extra[9] as usize).clamp(1, 8);
+        pre_skip = u16::from_le_bytes([extra[10], extra[11]]) as usize;
+        let gain_q78 = i16::from_le_bytes([extra[16], extra[17]]) as f32;
+        if gain_q78 > 0.0 {
+            let db = (gain_q78 / 256.0).min(6.0);
+            gain_lin = 10.0_f32.powf(db / 20.0);
+        }
+        mapping_family = extra[18];
+    } else if extra.len() >= 11 && extra[0] == 0 {
+        // ISOBMFF MP4 `dOps` box payload (version 0, big-endian)
+        opus_ch = (extra[1] as usize).clamp(1, 8);
+        pre_skip = u16::from_be_bytes([extra[2], extra[3]]) as usize;
+        let gain_q78 = i16::from_be_bytes([extra[8], extra[9]]) as f32;
+        if gain_q78 > 0.0 {
+            let db = (gain_q78 / 256.0).min(6.0);
+            gain_lin = 10.0_f32.powf(db / 20.0);
+        }
+        mapping_family = extra[10];
+    }
+    (opus_ch, pre_skip, gain_lin, mapping_family)
+}
+
 pub struct SymphoniaDecoder {
     reader: Box<dyn FormatReader>,
     decoder: InnerDecoder,
@@ -235,15 +387,56 @@ pub struct SymphoniaDecoder {
 
 impl SymphoniaDecoder {
     pub fn open(path: &Path) -> Result<Self, String> {
-        let file = File::open(path).map_err(|e| format!("open failed: {e}"))?;
-        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+        // Lift Symphonia's default 1 MiB metadata / 4 MiB visual caps so tracks with
+        // huge embedded cover art (e.g. 15-25 MB PNG/JPEG in Vorbis comments or ID3v2)
+        // never fail probing with "limit exceeded" / "unsupported feature".
+        let fmt_opts = FormatOptions {
+            enable_gapless: true,
+            ..Default::default()
+        };
+        let meta_opts = MetadataOptions {
+            limit_metadata_bytes: Limit::None,
+            limit_visual_bytes: Limit::None,
+        };
+
         let mut hint = Hint::new();
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             hint.with_extension(ext);
         }
-        let probed = symphonia::default::get_probe()
-            .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
-            .map_err(|e| format!("probe failed: {e}"))?;
+
+        let file = File::open(path).map_err(|e| format!("open failed: {e}"))?;
+        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+        let first_attempt = symphonia::default::get_probe().format(&hint, mss, &fmt_opts, &meta_opts);
+
+        let probed = match first_attempt {
+            Ok(p) => p,
+            Err(first_err) => {
+                // Retry without extension hint (rescues misnamed files, e.g. Opus in .webm/.mp3).
+                let retry_no_hint = File::open(path).ok().and_then(|f| {
+                    let mss2 = MediaSourceStream::new(Box::new(f), Default::default());
+                    symphonia::default::get_probe()
+                        .format(&Hint::new(), mss2, &fmt_opts, &meta_opts)
+                        .ok()
+                });
+                if let Some(p) = retry_no_hint {
+                    p
+                } else {
+                    // Retry after skipping prepended ID3v2 tags or junk bytes to container magic.
+                    let retry_resync = File::open(path).ok().and_then(|mut f| {
+                        let offset = find_container_magic_offset(&mut f)?;
+                        let sliced = SeekOffsetFile::new(f, offset).ok()?;
+                        let mss3 = MediaSourceStream::new(Box::new(sliced), Default::default());
+                        symphonia::default::get_probe()
+                            .format(&Hint::new(), mss3, &fmt_opts, &meta_opts)
+                            .ok()
+                    });
+                    match retry_resync {
+                        Some(p) => p,
+                        None => return Err(format!("probe failed: {first_err}")),
+                    }
+                }
+            }
+        };
         let reader = probed.format;
 
         let track = reader
@@ -267,21 +460,14 @@ impl SymphoniaDecoder {
         let cp = track.codec_params.clone();
         let is_opus = cp.codec == CODEC_TYPE_OPUS;
         let (decoder, sr, ch) = if is_opus {
-            let mut opus_ch = cp.channels.map(|c| c.count()).unwrap_or(2).clamp(1, 8);
-            let mut pre_skip = cp.delay.unwrap_or(0) as usize;
-            let mut gain_lin = 1.0_f32;
-            let mut mapping_family: u8 = if opus_ch > 2 { 1 } else { 0 };
-            if let Some(extra) = cp.extra_data.as_deref() {
-                if extra.len() >= 19 && &extra[0..8] == b"OpusHead" {
-                    opus_ch = (extra[9] as usize).clamp(1, 8);
-                    pre_skip = u16::from_le_bytes([extra[10], extra[11]]) as usize;
-                    let gain_q78 = i16::from_le_bytes([extra[16], extra[17]]) as f32;
-                    if gain_q78 != 0.0 {
-                        gain_lin = 10.0_f32.powf(gain_q78 / (20.0 * 256.0));
-                    }
-                    mapping_family = extra[18];
-                }
-            }
+            let default_ch = cp.channels.map(|c| c.count()).unwrap_or(2).clamp(1, 8);
+            let default_pre_skip = cp.delay.unwrap_or(0) as usize;
+            let (opus_ch, pre_skip, gain_lin, mapping_family) =
+                if let Some(extra) = cp.extra_data.as_deref() {
+                    parse_opus_extra_data(extra, default_ch, default_pre_skip)
+                } else {
+                    (default_ch, default_pre_skip, 1.0_f32, if default_ch > 2 { 1 } else { 0 })
+                };
             let inner = if mapping_family != 0 || opus_ch > 2 {
                 let eff_family = if mapping_family == 0 { 1 } else { mapping_family };
                 let dec = opus_pure::OpusMSDecoder::new(48_000, opus_ch, eff_family)
@@ -1396,3 +1582,53 @@ pub fn open_decoder(
     }
 }
 
+#[cfg(test)]
+mod universal_decoder_tests {
+    use super::*;
+
+    #[test]
+    fn opus_head_does_not_attenuate_negative_r128_gain() {
+        // OpusHead with -9.0 dB Q7.8 output_gain (-2304 = 0xF700 LE)
+        let mut head = vec![0u8; 19];
+        head[0..8].copy_from_slice(b"OpusHead");
+        head[8] = 1; // version
+        head[9] = 2; // stereo
+        head[10..12].copy_from_slice(&312u16.to_le_bytes()); // pre-skip
+        head[16..18].copy_from_slice(&(-2304i16).to_le_bytes()); // -9 dB
+        head[18] = 0; // mapping family
+        let (ch, skip, gain, family) = parse_opus_extra_data(&head, 2, 0);
+        assert_eq!(ch, 2);
+        assert_eq!(skip, 312);
+        assert!((gain - 1.0).abs() < 1e-6, "negative R128 gain should not attenuate: {gain}");
+        assert_eq!(family, 0);
+    }
+
+    #[test]
+    fn opus_dops_mp4_atom_parses_correctly() {
+        // MP4 dOps atom: version=0, ch=6, pre_skip=384 (BE), input_sr=48000, gain=0, family=1
+        let mut dops = vec![0u8; 11];
+        dops[0] = 0;
+        dops[1] = 6;
+        dops[2..4].copy_from_slice(&384u16.to_be_bytes());
+        dops[4..8].copy_from_slice(&48000u32.to_be_bytes());
+        dops[8..10].copy_from_slice(&0i16.to_be_bytes());
+        dops[10] = 1;
+        let (ch, skip, gain, family) = parse_opus_extra_data(&dops, 2, 0);
+        assert_eq!(ch, 6);
+        assert_eq!(skip, 384);
+        assert!((gain - 1.0).abs() < 1e-6);
+        assert_eq!(family, 1);
+    }
+
+    #[test]
+    fn container_magic_scanner_finds_ogg_flac_and_mp4() {
+        let mut buf = vec![0u8; 64];
+        buf[20..24].copy_from_slice(b"OggS");
+        assert_eq!(find_magic_in_slice(&buf), Some(20));
+
+        let mut mp4 = vec![0u8; 64];
+        mp4[12..16].copy_from_slice(&[0, 0, 0, 24]);
+        mp4[16..20].copy_from_slice(b"ftyp");
+        assert_eq!(find_magic_in_slice(&mp4), Some(12));
+    }
+}

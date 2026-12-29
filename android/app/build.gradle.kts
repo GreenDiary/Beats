@@ -24,8 +24,8 @@ android {
         applicationId = "com.greendiary.beats"
         minSdk = 33
         targetSdk = 35
-        versionCode = envVersionCode ?: 10004
-        versionName = envVersionName.ifEmpty { "1.0.4" }
+        versionCode = envVersionCode ?: 10005
+        versionName = envVersionName.ifEmpty { "1.0.5" }
 
         ndk {
             abiFilters += "arm64-v8a"

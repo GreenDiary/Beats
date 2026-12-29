@@ -381,6 +381,7 @@ object BeatsCoreHolder {
                 }
 
                 override fun onAudioError(message: String) {
+                    BeatsDiagnostics.record("ERROR", "Audio", message)
                     _toast.tryEmit("Audio error: $message")
                 }
             }
@@ -388,6 +389,7 @@ object BeatsCoreHolder {
             try {
                 runCatching { System.loadLibrary("c++_shared") }
                 core = BeatsCoreHandle(appContext.filesDir.absolutePath, listener)
+                core.registerMediaDecoder(AndroidMediaCodecBridge())
                 initError = null
             } catch (t: Throwable) {
                 val err = t.stackTraceToString()
