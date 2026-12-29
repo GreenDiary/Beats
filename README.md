@@ -8,7 +8,7 @@
 *A fast, borderless, local-first lossless music player for Windows 11 and Android — powered by a shared native Rust audio core.*
 
 [![Windows Release](https://img.shields.io/github/v/release/GreenDiary/Beats?style=for-the-badge&color=1ED760&label=Windows&labelColor=121212)](https://github.com/GreenDiary/Beats/releases/latest)
-[![Android Release](https://img.shields.io/badge/Android-android--v1.0.3-1ED760?style=for-the-badge&logo=android&logoColor=white&labelColor=121212)](https://github.com/GreenDiary/Beats/releases)
+[![Android Release](https://img.shields.io/badge/Android-android--v1.0.5-1ED760?style=for-the-badge&logo=android&logoColor=white&labelColor=121212)](https://github.com/GreenDiary/Beats/releases)
 [![Built with Rust](https://img.shields.io/badge/Rust-Native%20Core-DEA584?style=for-the-badge&logo=rust&logoColor=white&labelColor=121212)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-FFFFFF?style=for-the-badge&labelColor=121212)](LICENSE)
 
@@ -27,7 +27,7 @@
 Beats brings audiophile-grade playback, real-time DSP, and a borderless AMOLED interface to your own local library — with **zero ads, zero telemetry, and zero Electron bloat**, powered by one shared native Rust core (`beats-core`) across desktop and mobile.
 
 - **Featherweight Native Performance** — Native Rust on Windows (**15–20 MB idle RAM**, **55–60 MB active**, **~20 MB** binary) and a stripped native `arm64-v8a` Rust + Jetpack Compose APK (**~15 MB**) on Android.
-- **Bit-Perfect & Low-Latency Audio** — Lock-free `SpscAudioRing` feeding **WASAPI Exclusive** on Windows 11 and **Oboe / AAudio** on Android, with gapless playback, crossfade, and ReplayGain / Smart LUFS leveling.
+- **Audiophile & Low-Latency Audio** — Lock-free `SpscAudioRing` feeding **Bit-Perfect WASAPI Exclusive** on Windows 11 and **Oboe / AAudio (Shared mode, 44.1/48 kHz)** on Android, with gapless playback, crossfade, and ReplayGain / Smart LUFS leveling.
 - **One Equalizer, Two Devices** — Shared 10-band RBJ biquad parametric EQ with built-in presets, preamp, and bass boost on both Windows and Android.
 - **Synced Lyrics Everywhere** — Embedded tags, `.lrc` sidecars, and cascading online lookup (`LRCLIB` → `Unison`) with tap/click-to-seek and full Indic, RTL, SEA, and Latin script support.
 
@@ -73,7 +73,7 @@ Beats brings audiophile-grade playback, real-time DSP, and a borderless AMOLED i
   <p><b>Instant Global Search</b><br /><sub>Jump straight to any song, album, artist, or playlist in milliseconds.</sub></p>
   <br />
   <img src="docs/assets/catalog.webp" alt="Complete Beats Cross-Platform Showcase" width="100%" />
-  <p><b>The Complete Cross-Platform Suite</b><br /><sub>Windows 11 (`v2.0.6`) and Android (`android-v1.0.3`) side by side.</sub></p>
+  <p><b>The Complete Cross-Platform Suite</b><br /><sub>Windows 11 (`v2.0.7`) and Android (`android-v1.0.5`) side by side.</sub></p>
 </div>
 
 ---
@@ -97,9 +97,9 @@ Beats brings audiophile-grade playback, real-time DSP, and a borderless AMOLED i
 
 | Package | File | Best For |
 | :--- | :--- | :--- |
-| **Windows Installer** | `Beats-2.0.6-setup-x64.exe` | Standard Windows installation with Start Menu shortcuts and automatic updates. |
-| **Single-File Portable** | `Beats-2.0.6-portable-x64.exe` | Zero-install — drop anywhere and run immediately. |
-| **Portable Bundle** | `Beats-2.0.6-portable-x64.zip` | Portable executable with documentation and MIT license. |
+| **Windows Installer** | `Beats-2.0.7-setup-x64.exe` | Standard Windows installation with Start Menu shortcuts and automatic updates. |
+| **Single-File Portable** | `Beats-2.0.7-portable-x64.exe` | Zero-install — drop anywhere and run immediately. |
+| **Portable Bundle** | `Beats-2.0.7-portable-x64.zip` | Portable executable with documentation and MIT license. |
 
 > **Optional Windows Streaming & Rare Formats**: YouTube Music streaming and playlist import detect `yt-dlp.exe` (1-click download in **Settings → Streaming**) and `ffmpeg.exe` (`winget install Gyan.FFmpeg` for APE, WavPack, DSF/DSD, and WMA).
 
@@ -107,7 +107,7 @@ Beats brings audiophile-grade playback, real-time DSP, and a borderless AMOLED i
 
 | Package | File | Best For |
 | :--- | :--- | :--- |
-| **Signed Release APK** | `Beats-Android-1.0.3-arm64.apk` | Direct install on Android 13–15+ (`arm64-v8a`) with built-in in-app self-updates via **Settings → About → Check for Updates**. |
+| **Signed Release APK** | `Beats-Android-1.0.5-arm64.apk` | Direct install on Android 13–15+ (`arm64-v8a`) with built-in in-app self-updates via **Settings → About → Check for Updates**. |
 
 ---
 

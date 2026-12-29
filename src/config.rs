@@ -5,13 +5,14 @@ use std::fs;
 use std::path::PathBuf;
 
 pub const APP_NAME: &str = "Beats";
-pub const APP_VERSION: &str = "2.0.6";
+pub const APP_VERSION: &str = "2.0.7";
 pub const APP_REPO: &str = "https://github.com/GreenDiary/Beats";
 pub const APP_ID: &str = "GreenDiary.Beats";
 
 pub const AUDIO_EXTS: &[&str] = &[
-    "mp3", "flac", "wav", "ogg", "oga", "opus", "m4a", "mp4", "aac",
-    "wma", "aif", "aiff", "ape", "wv", "alac", "dsf", "mka", "webm",
+    "mp3", "mp2", "flac", "wav", "ogg", "oga", "opus", "m4a", "m4b", "mp4", "aac",
+    "wma", "aif", "aiff", "ape", "wv", "alac", "dsf", "mka", "webm", "3gp", "3ga",
+    "amr", "awb", "ac3",
 ];
 
 pub fn is_audio_ext(ext: &str) -> bool {

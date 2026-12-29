@@ -1,7 +1,7 @@
 //! Multi-format audio decoder: Symphonia native decoding + FFmpeg subprocess pipe fallback.
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
@@ -11,8 +11,8 @@ use symphonia::core::audio::{Channels, SampleBuffer};
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
+use symphonia::core::meta::{Limit, MetadataOptions};
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 
@@ -45,6 +45,24 @@ fn sanitize_sample(s: f32) -> f32 {
         s.clamp(-4.0, 4.0)
     } else {
         0.0
+    }
+}
+
+
+/// Transparent C1-continuous soft-knee peak limiter for multi-channel downmixes:
+/// 100% linear (bit-transparent) below 0.88 (-1.1 dBFS), smoothly saturating rare
+/// simultaneous multi-channel transients into [0.88, 0.995] with zero hard clipping.
+#[inline]
+fn soft_limit_downmix(s: f32) -> f32 {
+    let s = sanitize_sample(s);
+    const KNEE: f32 = 0.88;
+    const HEADROOM: f32 = 0.115;
+    let a = s.abs();
+    if a <= KNEE {
+        s
+    } else {
+        let over = (a - KNEE) / HEADROOM;
+        s.signum() * (KNEE + HEADROOM * over.tanh())
     }
 }
 
@@ -97,17 +115,132 @@ fn build_symphonia_downmix_weights(channels: Channels, ch_count: usize) -> Vec<[
         }
     }
 
-    let sum_l: f32 = weights.iter().map(|w| w[0]).sum();
-    let sum_r: f32 = weights.iter().map(|w| w[1]).sum();
-    let norm = sum_l.max(sum_r).max(1.0);
-    if norm > 1.0 {
-        let inv = 1.0 / norm;
+    const SURROUND_RMS_CEIL: f32 = 1.414_213_6; // sqrt(2.0): exact un-attenuated 5.1 BS.775 energy
+    let rms_l: f32 = weights.iter().map(|w| w[0] * w[0]).sum::<f32>().sqrt();
+    let rms_r: f32 = weights.iter().map(|w| w[1] * w[1]).sum::<f32>().sqrt();
+    let max_rms = rms_l.max(rms_r);
+    if max_rms > SURROUND_RMS_CEIL {
+        let inv = SURROUND_RMS_CEIL / max_rms;
         for w in &mut weights {
             w[0] *= inv;
             w[1] *= inv;
         }
     }
     weights
+}
+
+
+struct SeekOffsetFile {
+    file: File,
+    base: u64,
+    len: u64,
+    pos: u64,
+}
+
+impl SeekOffsetFile {
+    fn new(mut file: File, base: u64) -> std::io::Result<Self> {
+        let total = file.metadata()?.len();
+        let clamped_base = base.min(total);
+        let len = total.saturating_sub(clamped_base);
+        file.seek(SeekFrom::Start(clamped_base))?;
+        Ok(Self {
+            file,
+            base: clamped_base,
+            len,
+            pos: 0,
+        })
+    }
+}
+
+impl Read for SeekOffsetFile {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.file.read(buf)?;
+        self.pos = self.pos.saturating_add(n as u64);
+        Ok(n)
+    }
+}
+
+impl Seek for SeekOffsetFile {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        let target: i128 = match pos {
+            SeekFrom::Start(n) => n as i128,
+            SeekFrom::Current(d) => self.pos as i128 + d as i128,
+            SeekFrom::End(d) => self.len as i128 + d as i128,
+        };
+        if target < 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "seek before start of container slice",
+            ));
+        }
+        let rel = (target as u64).min(self.len);
+        self.file.seek(SeekFrom::Start(self.base + rel))?;
+        self.pos = rel;
+        Ok(rel)
+    }
+}
+
+impl MediaSource for SeekOffsetFile {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.len)
+    }
+}
+
+fn find_magic_in_slice(buf: &[u8]) -> Option<usize> {
+    if buf.len() < 4 {
+        return None;
+    }
+    for i in 0..=buf.len() - 4 {
+        let w = &buf[i..i + 4];
+        if w == b"OggS"
+            || w == b"fLaC"
+            || w == b"RIFF"
+            || w == b"FORM"
+            || w == [0x1A, 0x45, 0xDF, 0xA3]
+        {
+            return Some(i);
+        }
+        if i >= 4 && w == b"ftyp" {
+            return Some(i - 4);
+        }
+    }
+    None
+}
+
+fn find_container_magic_offset(file: &mut File) -> Option<u64> {
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut hdr = [0u8; 10];
+    let n = file.read(&mut hdr).ok()?;
+    if n < 10 {
+        return None;
+    }
+    let mut scan_start: u64 = 0;
+    if &hdr[0..3] == b"ID3" && hdr[3] < 0xFF && hdr[4] < 0xFF {
+        let syncsafe = (((hdr[6] & 0x7F) as u64) << 21)
+            | (((hdr[7] & 0x7F) as u64) << 14)
+            | (((hdr[8] & 0x7F) as u64) << 7)
+            | ((hdr[9] & 0x7F) as u64);
+        let footer = if (hdr[5] & 0x10) != 0 { 10 } else { 0 };
+        scan_start = 10 + syncsafe + footer;
+    }
+    let scan_len: usize = if scan_start > 0 { 65_536 } else { 262_144 };
+    file.seek(SeekFrom::Start(scan_start)).ok()?;
+    let mut buf = vec![0u8; scan_len];
+    let mut filled = 0usize;
+    while filled < scan_len {
+        match file.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(k) => filled += k,
+            Err(_) => break,
+        }
+    }
+    let rel = find_magic_in_slice(&buf[..filled])?;
+    let abs = scan_start + rel as u64;
+    if abs > 0 { Some(abs) } else { None }
 }
 
 pub struct SymphoniaDecoder {
@@ -124,15 +257,48 @@ pub struct SymphoniaDecoder {
 
 impl SymphoniaDecoder {
     pub fn open(path: &Path) -> Result<Self, String> {
-        let file = File::open(path).map_err(|e| format!("open failed: {e}"))?;
-        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+        let fmt_opts = FormatOptions {
+            enable_gapless: true,
+            ..Default::default()
+        };
+        let meta_opts = MetadataOptions {
+            limit_metadata_bytes: Limit::None,
+            limit_visual_bytes: Limit::None,
+        };
         let mut hint = Hint::new();
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             hint.with_extension(ext);
         }
-        let probed = symphonia::default::get_probe()
-            .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
-            .map_err(|e| format!("probe failed: {e}"))?;
+        let file = File::open(path).map_err(|e| format!("open failed: {e}"))?;
+        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+        let first_attempt = symphonia::default::get_probe().format(&hint, mss, &fmt_opts, &meta_opts);
+        let probed = match first_attempt {
+            Ok(p) => p,
+            Err(first_err) => {
+                let retry_no_hint = File::open(path).ok().and_then(|f| {
+                    let mss2 = MediaSourceStream::new(Box::new(f), Default::default());
+                    symphonia::default::get_probe()
+                        .format(&Hint::new(), mss2, &fmt_opts, &meta_opts)
+                        .ok()
+                });
+                if let Some(p) = retry_no_hint {
+                    p
+                } else {
+                    let retry_resync = File::open(path).ok().and_then(|mut f| {
+                        let offset = find_container_magic_offset(&mut f)?;
+                        let sliced = SeekOffsetFile::new(f, offset).ok()?;
+                        let mss3 = MediaSourceStream::new(Box::new(sliced), Default::default());
+                        symphonia::default::get_probe()
+                            .format(&Hint::new(), mss3, &fmt_opts, &meta_opts)
+                            .ok()
+                    });
+                    match retry_resync {
+                        Some(p) => p,
+                        None => return Err(format!("probe failed: {first_err}")),
+                    }
+                }
+            }
+        };
         let reader = probed.format;
 
         let track = reader
@@ -280,7 +446,7 @@ impl SymphoniaDecoder {
                                 l += s * w[0];
                                 r += s * w[1];
                             }
-                            self.pending.push([sanitize_sample(l), sanitize_sample(r)]);
+                            self.pending.push([soft_limit_downmix(l), soft_limit_downmix(r)]);
                         }
                     }
                     if !self.pending.is_empty() {
@@ -1084,5 +1250,22 @@ mod tests {
         let p128 = parse_ffprobe_output(dsd128).expect("should parse dsd128");
         assert_eq!(p128.sample_rate, 176400);
         assert!(p128.lossless);
+    }
+}
+
+#[cfg(test)]
+mod container_resync_tests {
+    use super::*;
+
+    #[test]
+    fn container_magic_scanner_finds_ogg_flac_and_mp4() {
+        let mut buf = vec![0u8; 64];
+        buf[20..24].copy_from_slice(b"OggS");
+        assert_eq!(find_magic_in_slice(&buf), Some(20));
+
+        let mut mp4 = vec![0u8; 64];
+        mp4[12..16].copy_from_slice(&[0, 0, 0, 24]);
+        mp4[16..20].copy_from_slice(b"ftyp");
+        assert_eq!(find_magic_in_slice(&mp4), Some(12));
     }
 }

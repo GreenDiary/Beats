@@ -1,9 +1,9 @@
-# Beats — Engineering Architecture & Developer Reference (`v2.0.6`)
+# Beats — Engineering Architecture & Developer Reference (`v2.0.7`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 36 Rust files (incl. `build.rs`) · ~21,300 LOC · **Stable Release:** `v2.0.6`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 36 Rust files (incl. `build.rs`) · ~21,300 LOC · **Stable Release:** `v2.0.7`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
-This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v2.0.6`.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v2.0.7`.
 
 ---
 
@@ -600,3 +600,9 @@ Every item below was encountered and solved during Beats development. Future mai
 - **Playing Track Row Green Accent & Title Parity (`src/ui/style.rs`, `src/ui/app/mod.rs`, `src/ui/app/library_views.rs`, `src/ui/app/queue.rs`)**: Replaced neutral grey `SURFACE_ACTIVE` playing-row fills with Android-matched subtle green accent `SURFACE_PLAYING_ROW` (`rgba(30, 215, 96, 28)` / `0x1C1ED760`) and `SURFACE_PLAYING_ROW_HOVER`, paired with `ACCENT_GREEN_TITLE` (`#2CD868`) across track lists, Home Recently Played, and the Queue drawer.
 - **Liquid Glass Sidebar & Home Pills (`src/ui/style.rs`)**: Added `paint_liquid_glass_pill` (frosted 3-stop vertical gradient fill + seamless 1px specular vertical-gradient rim border matching Android `BeatsBottomNav`) to `nothing_nav_button` (expanded and compact icon rail) and `home_circle_button`.
 - **Now Playing & About Layout Polish (`src/ui/app/now_playing.rs`, `src/ui/app/settings.rs`, `src/ui/visuals.rs`, `src/ui/app/library_views.rs`)**: Aligned artwork + metadata vertically with lyrics when the analyzer is hidden, refined About button layout, tightened lyrics spacing, and removed the redundant `"To get you started"` Home subtitle.
+
+### 13.33 Release `v2.0.7` — Windowed-Sinc Polyphase Resampler, Resilient Probing & Surround Loudness Parity
+- **48-Tap Blackman-Harris Windowed-Sinc Resampler (`src/audio/dsp.rs`)**: Replaced 2-point linear interpolation with a 48-tap / 128-phase Blackman-Harris polyphase filter (`-110.3 dB` ultrasonic alias rejection at 30 kHz, zero per-chunk heap allocations) with 6 golden DSP & resampler unit tests.
+- **Transparent Soft-Limiter Knee (`src/audio/dsp.rs`)**: Raised optional limiter knee from `0.89` (`-1.0 dBFS`) to `0.96` (`-0.35 dBFS`, ceiling `0.995`) while keeping default flat/EQ-off playback 100% bit-transparent.
+- **Resilient Probing & Large Artwork Support (`src/audio/decoder.rs`)**: Lifted Symphonia's default 1 MiB metadata / 4 MiB visual caps (`Limit::None`), enabled gapless probing, added hint-free retry and `SeekOffsetFile` container-magic resync past prepended ID3v2/junk bytes, and upgraded multi-channel downmixing to un-attenuated ITU-R BS.775 stereo loudness with `soft_limit_downmix`.
+- **Expanded Scanner Formats (`src/config.rs`)**: Added `mp2`, `m4b`, `3gp`, `3ga`, `amr`, `awb`, and `ac3` to `AUDIO_EXTS`.
