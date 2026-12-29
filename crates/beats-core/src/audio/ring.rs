@@ -71,6 +71,11 @@ impl SpscAudioRing {
 
     /// Immediately advance `head` to `tail` when no consumer audio stream is running
     /// (e.g. Oboe output is closed while paused) so repeated seeks never fill the ring.
+    ///
+    /// # Contract
+    /// Caller MUST guarantee that no consumer audio callback is concurrently executing
+    /// (the output stream has been stopped/dropped). Calling this concurrently with a live
+    /// consumer violates SPSC `head` ownership.
     #[inline]
     pub fn clear_when_stopped(&self) {
         let tail = self.tail.load(Ordering::Relaxed);
@@ -196,5 +201,182 @@ impl SpscAudioRing {
 impl Default for SpscAudioRing {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::thread;
+
+    #[test]
+    fn empty_and_full_capacity_bounds() {
+        let ring = SpscAudioRing::new();
+        let mut local_gen = ring.flush_gen();
+        assert!(ring.is_empty());
+        assert_eq!(ring.len(), 0);
+        assert_eq!(ring.pop_stereo(&mut local_gen), None);
+
+        let batch = vec![[0.25_f32, -0.25_f32]; RING_CAP + 128];
+        let pushed = ring.push_slice(&batch);
+        assert_eq!(pushed, RING_CAP);
+        assert_eq!(ring.len(), RING_CAP);
+        assert!(!ring.is_empty());
+        assert_eq!(ring.push_slice(&[[1.0, 1.0]]), 0);
+
+        for _ in 0..RING_CAP {
+            assert_eq!(ring.pop_stereo(&mut local_gen), Some((0.25, -0.25)));
+        }
+        assert!(ring.is_empty());
+        assert_eq!(ring.pop_stereo(&mut local_gen), None);
+    }
+
+    #[test]
+    fn wraparound_preserves_exact_fifo_order() {
+        let ring = SpscAudioRing::new();
+        let mut local_gen = ring.flush_gen();
+        let total = RING_CAP * 3 + 1234;
+        let chunk = 4096;
+        let mut produced = 0usize;
+        let mut consumed = 0usize;
+
+        while consumed < total {
+            let to_push = chunk.min(total - produced);
+            if to_push > 0 {
+                let frames: Vec<[f32; 2]> = (produced..produced + to_push)
+                    .map(|i| [i as f32, -(i as f32)])
+                    .collect();
+                let n = ring.push_slice(&frames);
+                produced += n;
+            }
+            for _ in 0..(chunk / 2) {
+                if let Some((l, r)) = ring.pop_stereo(&mut local_gen) {
+                    assert_eq!(l, consumed as f32);
+                    assert_eq!(r, -(consumed as f32));
+                    consumed += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        assert_eq!(produced, total);
+        assert_eq!(consumed, total);
+        assert!(ring.is_empty());
+    }
+
+    #[test]
+    fn flush_during_push_and_sync_flush_head() {
+        let ring = SpscAudioRing::new();
+        let mut local_gen = ring.flush_gen();
+
+        let pre: Vec<[f32; 2]> = (0..1024).map(|i| [i as f32, 0.0]).collect();
+        assert_eq!(ring.push_slice(&pre), 1024);
+        assert_eq!(ring.len(), 1024);
+
+        ring.request_flush();
+        assert_eq!(ring.len(), 0);
+        ring.sync_flush_head(&mut local_gen);
+        assert_eq!(ring.pop_stereo(&mut local_gen), None);
+
+        let post: Vec<[f32; 2]> = (5000..5064).map(|i| [i as f32, 1.0]).collect();
+        assert_eq!(ring.push_slice(&post), 64);
+        for i in 5000..5064 {
+            assert_eq!(ring.pop_stereo(&mut local_gen), Some((i as f32, 1.0)));
+        }
+        assert!(ring.is_empty());
+    }
+
+    #[test]
+    fn clear_when_stopped_allows_repeated_seeks_while_paused() {
+        let ring = SpscAudioRing::new();
+        let seek_chunk = vec![[0.5_f32, 0.5_f32]; 100_000];
+        // 10 seeks * 100k frames = 1,000,000 frames (> RING_CAP) with no consumer running
+        for _ in 0..10 {
+            ring.clear_when_stopped();
+            assert_eq!(ring.push_slice(&seek_chunk), 100_000);
+        }
+        ring.clear_when_stopped();
+        let final_frames = [[0.1_f32, -0.1_f32], [0.2_f32, -0.2_f32]];
+        assert_eq!(ring.push_slice(&final_frames), 2);
+
+        let mut local_gen = ring.flush_gen().wrapping_sub(1);
+        ring.sync_flush_head(&mut local_gen);
+        assert_eq!(ring.pop_stereo(&mut local_gen), Some((0.1, -0.1)));
+        assert_eq!(ring.pop_stereo(&mut local_gen), Some((0.2, -0.2)));
+        assert_eq!(ring.pop_stereo(&mut local_gen), None);
+    }
+
+    #[test]
+    fn pop_into_flush_and_batch_read() {
+        let ring = SpscAudioRing::new();
+        let mut local_gen = ring.flush_gen();
+        let frames: Vec<[f32; 2]> = (0..32).map(|i| [i as f32, 2.0]).collect();
+        assert_eq!(ring.push_slice(&frames), 32);
+
+        let mut out = Vec::new();
+        ring.pop_into(&mut out, 10, &mut local_gen);
+        assert_eq!(out.len(), 10);
+        assert_eq!(out[9], [9.0, 2.0]);
+
+        ring.request_flush();
+        let fresh = [[99.0_f32, 99.0_f32]];
+        assert_eq!(ring.push_slice(&fresh), 1);
+        ring.pop_into(&mut out, 10, &mut local_gen);
+        assert_eq!(out, vec![[99.0, 99.0]]);
+    }
+
+    #[test]
+    fn two_thread_spsc_stress() {
+        let ring = Arc::new(SpscAudioRing::new());
+        let ring_prod = Arc::clone(&ring);
+        let total_frames: usize = 500_000;
+
+        let producer = thread::spawn(move || {
+            let mut next = 1u32;
+            let mut buf = Vec::with_capacity(512);
+            while (next as usize) <= total_frames {
+                buf.clear();
+                for _ in 0..512 {
+                    if (next as usize) > total_frames {
+                        break;
+                    }
+                    let v = next as f32;
+                    buf.push([v, -v]);
+                    next += 1;
+                }
+                let mut offset = 0;
+                while offset < buf.len() {
+                    let pushed = ring_prod.push_slice(&buf[offset..]);
+                    offset += pushed;
+                    if offset < buf.len() {
+                        thread::yield_now();
+                    }
+                }
+                if next == 120_001 || next == 320_001 {
+                    ring_prod.request_flush();
+                }
+            }
+        });
+
+        let mut local_gen = ring.flush_gen();
+        let mut last_seen = 0.0_f32;
+        let mut seen_final = false;
+        while !seen_final {
+            if let Some((l, r)) = ring.pop_stereo(&mut local_gen) {
+                assert_eq!(l, -r, "stereo pair corruption detected");
+                assert!(
+                    l > last_seen,
+                    "out-of-order frame detected: {l} <= {last_seen}"
+                );
+                last_seen = l;
+                if l as usize == total_frames {
+                    seen_final = true;
+                }
+            } else {
+                thread::yield_now();
+            }
+        }
+        producer.join().expect("producer thread panicked");
     }
 }

@@ -1,5 +1,7 @@
 package com.greendiary.beats.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.greendiary.beats.R
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -298,7 +301,7 @@ fun NowPlayingSheet(
     val animatedAmbient by animateColorAsState(
         targetValue = ambient,
         animationSpec = tween(420),
-        label = "npAmbient",
+        label = stringResource(R.string.ui_npambient),
     )
 
     val sleepActive = snapshot.sleepMode != FfiSleepMode.Off
@@ -350,7 +353,7 @@ fun NowPlayingSheet(
                 IconButton(onClick = onDismiss, modifier = Modifier.size(38.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "Collapse",
+                        contentDescription = stringResource(R.string.ui_collapse),
                         tint = BeatsColors.Chalk,
                         modifier = Modifier.size(28.dp),
                     )
@@ -360,7 +363,7 @@ fun NowPlayingSheet(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = "PLAYING FROM LIBRARY",
+                        text = stringResource(R.string.ui_playing_from_library),
                         color = Color(0xB8FFFFFF),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -397,7 +400,7 @@ fun NowPlayingSheet(
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                 ) {
                     Text(
-                        text = "Artwork",
+                        text = stringResource(R.string.ui_artwork),
                         color = if (!showLyrics) BeatsColors.Chalk else BeatsColors.Ash,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -411,7 +414,7 @@ fun NowPlayingSheet(
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                 ) {
                     Text(
-                        text = "Lyrics",
+                        text = stringResource(R.string.ui_lyrics),
                         color = if (showLyrics) BeatsColors.Chalk else BeatsColors.Ash,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -532,13 +535,14 @@ fun NowPlayingSheet(
                 }
                 IconButton(
                     onClick = {
-                        BeatsCoreHolder.core.toggleFavorite(track.id)
-                        BeatsCoreHolder.refreshLibrary()
+                        BeatsCoreHolder.runCoreWrite("Favorite", afterWrite = { BeatsCoreHolder.refreshLibrary() }) { core ->
+                            core.toggleFavorite(track.id)
+                        }
                     },
                 ) {
                     Icon(
                         imageVector = if (track.favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = "Favorite",
+                        contentDescription = stringResource(R.string.ui_favorite),
                         tint = if (track.favorite) BeatsColors.SignalGreen else Color(0xB8FFFFFF),
                         modifier = Modifier.size(26.dp),
                     )
@@ -623,7 +627,10 @@ fun NowPlayingSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                IconButton(onClick = { BeatsCoreHolder.core.setShuffle(!snapshot.shuffle) }) {
+                IconButton(onClick = {
+                    val nextShuffle = !snapshot.shuffle
+                    BeatsCoreHolder.runCoreWrite("Transport") { core -> core.setShuffle(nextShuffle) }
+                }) {
                     LegacyShuffleIcon(
                         active = snapshot.shuffle,
                         tint = if (snapshot.shuffle) BeatsColors.SignalGreen else Color(0xB8FFFFFF),
@@ -632,7 +639,7 @@ fun NowPlayingSheet(
                 IconButton(onClick = { BeatsCoreHolder.prevTrack() }) {
                     Icon(
                         imageVector = Icons.Rounded.SkipPrevious,
-                        contentDescription = "Previous",
+                        contentDescription = stringResource(R.string.ui_previous),
                         tint = BeatsColors.Chalk,
                         modifier = Modifier.size(36.dp),
                     )
@@ -655,7 +662,7 @@ fun NowPlayingSheet(
                 IconButton(onClick = { BeatsCoreHolder.nextTrack() }) {
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = "Next",
+                        contentDescription = stringResource(R.string.ui_next),
                         tint = BeatsColors.Chalk,
                         modifier = Modifier.size(36.dp),
                     )
@@ -667,7 +674,7 @@ fun NowPlayingSheet(
                             FfiRepeatMode.ALL -> FfiRepeatMode.ONE
                             FfiRepeatMode.ONE -> FfiRepeatMode.OFF
                         }
-                        BeatsCoreHolder.core.setRepeat(nextRepeat)
+                        BeatsCoreHolder.runCoreWrite("Transport") { core -> core.setRepeat(nextRepeat) }
                     },
                 ) {
                     LegacyRepeatIcon(
@@ -710,7 +717,7 @@ fun NowPlayingSheet(
                 IconButton(onClick = onOpenQueue, modifier = Modifier.size(40.dp)) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                        contentDescription = "Queue",
+                        contentDescription = stringResource(R.string.ui_queue),
                         tint = Color(0xB8FFFFFF),
                         modifier = Modifier.size(23.dp),
                     )
@@ -757,7 +764,7 @@ private fun LyricsStage(
                 )
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    text = "Fetching lyrics…",
+                    text = stringResource(R.string.ui_fetching_lyrics),
                     color = BeatsColors.Chalk,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -765,14 +772,14 @@ private fun LyricsStage(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Querying LRCLIB & Unison",
+                    text = stringResource(R.string.ui_querying_lrclib_unison),
                     color = BeatsColors.Ash,
                     fontSize = 13.5.sp,
                     textAlign = TextAlign.Center,
                 )
             } else {
                 Text(
-                    text = "No lyrics found for this track",
+                    text = stringResource(R.string.ui_no_lyrics_found_for_this_track),
                     color = BeatsColors.Chalk,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -780,13 +787,13 @@ private fun LyricsStage(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Tap below to query LRCLIB / Unison or place a matching .lrc file beside the track.",
+                    text = stringResource(R.string.ui_tap_below_to_query_lrclib_unison_or_place),
                     color = BeatsColors.Ash,
                     fontSize = 13.5.sp,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(14.dp))
-                BeatsPill(label = "Fetch Lyrics", selected = true, onClick = onRetryFetch)
+                BeatsPill(label = stringResource(R.string.ui_fetch_lyrics), selected = true, onClick = onRetryFetch)
             }
         }
         return
@@ -810,7 +817,7 @@ private fun LyricsStage(
             contentPadding = PaddingValues(vertical = 36.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            itemsIndexed(lyrics.synced) { idx, line ->
+            itemsIndexed(lyrics.synced, key = { idx, line -> "$idx-${line.timeSec}" }) { idx, line ->
                 val isActive = idx == activeIdx
                 val sz = if (isActive) fontSp.sp else (fontSp * 0.78f).coerceAtLeast(14f).sp
                 Text(
@@ -823,8 +830,9 @@ private fun LyricsStage(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
+                        .heightIn(min = 48.dp)
                         .clickable { onSeekLine(line.timeSec) }
-                        .padding(vertical = 3.dp),
+                        .padding(vertical = 6.dp),
                 )
             }
         }
@@ -836,7 +844,7 @@ private fun LyricsStage(
             contentPadding = PaddingValues(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            itemsIndexed(lines) { _, line ->
+            itemsIndexed(lines, key = { idx, _ -> idx }) { _, line ->
                 Text(
                     text = line,
                     color = BeatsColors.ChalkSoft,
@@ -868,7 +876,7 @@ private fun SleepTimerSheet(
                 .padding(bottom = 26.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("Sleep Timer", color = BeatsColors.Chalk, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.ui_sleep_timer), color = BeatsColors.Chalk, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(4.dp))
             val options = listOf(
                 "Off" to FfiSleepMode.Off,
@@ -897,7 +905,7 @@ private fun SleepTimerSheet(
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                     )
                     if (active) {
-                        Text("Active", color = BeatsColors.SignalGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.ui_active), color = BeatsColors.SignalGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }

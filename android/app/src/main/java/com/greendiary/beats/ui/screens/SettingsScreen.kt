@@ -1,6 +1,9 @@
 package com.greendiary.beats.ui.screens
 
+import androidx.compose.ui.res.stringResource
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -45,6 +49,8 @@ import androidx.compose.ui.unit.sp
 import com.greendiary.beats.BuildConfig
 import com.greendiary.beats.R
 import com.greendiary.beats.core.BeatsCoreHolder
+import com.greendiary.beats.core.BeatsDiagnostics
+import com.greendiary.beats.core.LibraryRepository
 import com.greendiary.beats.core.InstallLaunchResult
 import com.greendiary.beats.core.UpdateChecker
 import com.greendiary.beats.core.UpdateInfo
@@ -66,9 +72,53 @@ fun SettingsScreen(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val res = BeatsCoreHolder.exportBackupJson()
+                res.onSuccess { json ->
+                    runCatching {
+                        ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(json.toByteArray(Charsets.UTF_8))
+                        }
+                    }.onSuccess {
+                        onShowToast("Backup exported")
+                    }.onFailure {
+                        onShowToast("Could not write backup file")
+                    }
+                }.onFailure {
+                    onShowToast("Backup export failed")
+                }
+            }
+        }
+    }
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val raw = runCatching {
+                    ctx.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                }.getOrNull()
+                if (raw.isNullOrBlank()) {
+                    onShowToast("Could not read backup file")
+                } else {
+                    BeatsCoreHolder.importBackupJson(raw)
+                        .onSuccess { sum ->
+                            onShowToast("Restored ${sum.playlistsRestored} playlists & ${sum.favoritesRestored} favorites")
+                        }
+                        .onFailure {
+                            onShowToast("Invalid backup file")
+                        }
+                }
+            }
+        }
+    }
     val settingsState by BeatsCoreHolder.audioSettings.collectAsState()
     val libVer by BeatsCoreHolder.libraryVersion.collectAsState()
-    val folders = remember(libVer) { BeatsCoreHolder.core.listFolders() }
+    val folders by produceState(initialValue = emptyList(), libVer) { value = LibraryRepository.listFolders() }
     val s = settingsState ?: return
 
     var activeTab by remember { mutableStateOf("Audio") }
@@ -86,7 +136,7 @@ fun SettingsScreen(
     ) {
         item {
             Text(
-                text = "Settings",
+                text = stringResource(R.string.ui_settings),
                 color = BeatsColors.Chalk,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
@@ -97,7 +147,7 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(bottom = 14.dp),
             ) {
-                items(SettingsSubTabs) { tab ->
+                items(SettingsSubTabs, key = { it }) { tab ->
                     BeatsPill(
                         label = tab,
                         selected = activeTab == tab,
@@ -112,22 +162,24 @@ fun SettingsScreen(
             "Audio" -> {
                 item {
                     SettingToggleRow(
-                        label = "Gapless playback",
+                        label = stringResource(R.string.ui_gapless_playback),
                         checked = s.gapless,
                         onCheckedChange = {
-                            BeatsCoreHolder.core.updateAudioSettings(s.copy(gapless = it))
-                            BeatsCoreHolder.refreshEqAndSettings()
+                            val updated = s.copy(gapless = it)
+                            BeatsCoreHolder.runCoreWrite("Settings", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                                core.updateAudioSettings(updated)
+                            }
                         },
                     )
                     val levelingOn = s.loudnessMode != FfiLoudnessMode.OFF
                     SettingToggleRow(
-                        label = "Loudness leveling",
+                        label = stringResource(R.string.ui_loudness_leveling),
                         checked = levelingOn,
                         onCheckedChange = { on ->
-                            BeatsCoreHolder.core.updateAudioSettings(
-                                s.copy(loudnessMode = if (on) FfiLoudnessMode.SMART_LUFS else FfiLoudnessMode.OFF)
-                            )
-                            BeatsCoreHolder.refreshEqAndSettings()
+                            val updated = s.copy(loudnessMode = if (on) FfiLoudnessMode.SMART_LUFS else FfiLoudnessMode.OFF)
+                            BeatsCoreHolder.runCoreWrite("Settings", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                                core.updateAudioSettings(updated)
+                            }
                         },
                     )
                     if (levelingOn) {
@@ -145,8 +197,10 @@ fun SettingsScreen(
                                     selected = s.loudnessMode == mode,
                                     small = true,
                                     onClick = {
-                                        BeatsCoreHolder.core.updateAudioSettings(s.copy(loudnessMode = mode))
-                                        BeatsCoreHolder.refreshEqAndSettings()
+                                        val updated = s.copy(loudnessMode = mode)
+                                        BeatsCoreHolder.runCoreWrite("Settings", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                                            core.updateAudioSettings(updated)
+                                        }
                                     },
                                 )
                             }
@@ -159,7 +213,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Crossfade duration", color = BeatsColors.ChalkSoft, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text(stringResource(R.string.ui_crossfade_duration), color = BeatsColors.ChalkSoft, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                             Text(
                                 text = "${s.crossfadeSec.roundToInt()} seconds (0–12 s)",
                                 color = BeatsColors.Ash,
@@ -171,8 +225,10 @@ fun SettingsScreen(
                             value = s.crossfadeSec,
                             valueRange = 0f..12f,
                             onValueChange = {
-                                BeatsCoreHolder.core.updateAudioSettings(s.copy(crossfadeSec = it.roundToInt().toFloat()))
-                                BeatsCoreHolder.refreshEqAndSettings()
+                                val updated = s.copy(crossfadeSec = it.roundToInt().toFloat())
+                                BeatsCoreHolder.runCoreWrite("Settings", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                                    core.updateAudioSettings(updated)
+                                }
                             },
                             modifier = Modifier.width(124.dp),
                         )
@@ -189,22 +245,24 @@ fun SettingsScreen(
             "Library" -> {
                 item {
                     SettingToggleRow(
-                        label = "Resume playback queue on startup",
+                        label = stringResource(R.string.ui_resume_playback_queue_on_startup),
                         checked = s.resumeSessionOnStart,
                         onCheckedChange = {
-                            BeatsCoreHolder.core.updateAudioSettings(s.copy(resumeSessionOnStart = it))
-                            BeatsCoreHolder.refreshEqAndSettings()
+                            val updated = s.copy(resumeSessionOnStart = it)
+                            BeatsCoreHolder.runCoreWrite("Settings", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                                core.updateAudioSettings(updated)
+                            }
                         },
                     )
                     Spacer(Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         BeatsPill(
-                            label = "Rescan All Folders",
+                            label = stringResource(R.string.ui_rescan_all_folders),
                             selected = true,
-                            onClick = { BeatsCoreHolder.core.startRescan() },
+                            onClick = { BeatsCoreHolder.runCoreWrite("Settings") { core -> core.startRescan() } },
                         )
                         BeatsPill(
-                            label = "+ Add Folder",
+                            label = stringResource(R.string.ui_add_folder),
                             onClick = onPickFolder,
                         )
                     }
@@ -218,7 +276,7 @@ fun SettingsScreen(
                     )
                     if (folders.isEmpty()) {
                         Text(
-                            text = "No folders added yet. Tap + Add Folder to scan your music.",
+                            text = stringResource(R.string.ui_no_folders_added_yet_tap_add_folder_to_sca),
                             color = BeatsColors.Ash,
                             fontSize = 13.5.sp,
                         )
@@ -251,13 +309,14 @@ fun SettingsScreen(
                             )
                         }
                         BeatsPill(
-                            label = "Remove",
+                            label = stringResource(R.string.ui_remove),
                             small = true,
                             textColorOverride = BeatsColors.MutedRose,
                             onClick = {
                                 BeatsCoreHolder.unregisterSafFolder(f.path)
-                                runCatching { BeatsCoreHolder.core.removeFolder(f.path) }
-                                BeatsCoreHolder.refreshLibrary()
+                                BeatsCoreHolder.runCoreWrite("Folder", afterWrite = { BeatsCoreHolder.refreshLibrary() }) { core ->
+                                    core.removeFolder(f.path)
+                                }
                             },
                         )
                     }
@@ -267,12 +326,29 @@ fun SettingsScreen(
             "Lyrics" -> {
                 item {
                     SettingToggleRow(
-                        label = "Auto-fetch synced lyrics",
-                        checked = s.autoFetchLyrics,
+                        label = stringResource(R.string.ui_offline_only_lyrics_never_query_online),
+                        checked = offlineLyricsOnly,
+                        onCheckedChange = { BeatsCoreHolder.setOfflineLyricsOnly(it) },
+                    )
+                    SettingToggleRow(
+                        label = stringResource(R.string.ui_auto_fetch_synced_lyrics),
+                        checked = s.autoFetchLyrics && !offlineLyricsOnly,
                         onCheckedChange = {
-                            BeatsCoreHolder.core.updateAudioSettings(s.copy(autoFetchLyrics = it))
-                            BeatsCoreHolder.refreshEqAndSettings()
+                            if (offlineLyricsOnly) {
+                                onShowToast("Disable Offline-only lyrics first")
+                            } else {
+                                val updated = s.copy(autoFetchLyrics = it)
+                                BeatsCoreHolder.runCoreWrite("Settings", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                                    core.updateAudioSettings(updated)
+                                }
+                            }
                         },
+                    )
+                    Text(
+                        text = stringResource(R.string.ui_privacy_when_online_lyrics_are_enabled_onl),
+                        color = BeatsColors.Ash,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 6.dp, bottom = 8.dp),
                     )
                     // Font size
                     Row(
@@ -281,15 +357,17 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Font size", color = BeatsColors.ChalkSoft, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text(stringResource(R.string.ui_font_size), color = BeatsColors.ChalkSoft, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                             Text("$lyricFontSp sp", color = BeatsColors.Ash, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
                         }
                         BeatsSlimSlider(
                             value = lyricFontSp.toFloat(),
                             valueRange = 16f..30f,
                             onValueChange = {
-                                BeatsCoreHolder.core.updateAudioSettings(s.copy(lyricsFontSp = it.roundToInt().toFloat()))
-                                BeatsCoreHolder.refreshEqAndSettings()
+                                val updated = s.copy(lyricsFontSp = it.roundToInt().toFloat())
+                                BeatsCoreHolder.runCoreWrite("Settings", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                                    core.updateAudioSettings(updated)
+                                }
                             },
                             modifier = Modifier.width(124.dp),
                         )
@@ -302,7 +380,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "Text alignment",
+                            text = stringResource(R.string.ui_text_alignment),
                             color = BeatsColors.ChalkSoft,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Medium,
@@ -315,13 +393,17 @@ fun SettingsScreen(
                                 .padding(3.dp),
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
-                            AlignOption("Left", !lyricAlignCenter) {
-                                BeatsCoreHolder.core.updateAudioSettings(s.copy(lyricsAlignCenter = false))
-                                BeatsCoreHolder.refreshEqAndSettings()
+                            AlignOption(stringResource(R.string.ui_left), !lyricAlignCenter) {
+                                val updated = s.copy(lyricsAlignCenter = false)
+                                BeatsCoreHolder.runCoreWrite("Settings", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                                    core.updateAudioSettings(updated)
+                                }
                             }
-                            AlignOption("Center", lyricAlignCenter) {
-                                BeatsCoreHolder.core.updateAudioSettings(s.copy(lyricsAlignCenter = true))
-                                BeatsCoreHolder.refreshEqAndSettings()
+                            AlignOption(stringResource(R.string.ui_center), lyricAlignCenter) {
+                                val updated = s.copy(lyricsAlignCenter = true)
+                                BeatsCoreHolder.runCoreWrite("Settings", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                                    core.updateAudioSettings(updated)
+                                }
                             }
                         }
                     }
@@ -333,7 +415,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Default sync offset", color = BeatsColors.ChalkSoft, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text(stringResource(R.string.ui_default_sync_offset), color = BeatsColors.ChalkSoft, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                             Text(
                                 text = String.format(Locale.US, "%+.1f s", lyricOffsetSec),
                                 color = BeatsColors.Ash,
@@ -343,16 +425,21 @@ fun SettingsScreen(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             OffsetBtn("-0.5s") {
-                                BeatsCoreHolder.core.setLyricsOffsetSec((lyricOffsetSec - 0.5f).coerceIn(-5f, 5f))
-                                BeatsCoreHolder.refreshEqAndSettings()
+                                val next = (lyricOffsetSec - 0.5f).coerceIn(-5f, 5f)
+                                BeatsCoreHolder.runCoreWrite("Settings", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                                    core.setLyricsOffsetSec(next)
+                                }
                             }
                             OffsetBtn("0s") {
-                                BeatsCoreHolder.core.setLyricsOffsetSec(0f)
-                                BeatsCoreHolder.refreshEqAndSettings()
+                                BeatsCoreHolder.runCoreWrite("Settings", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                                    core.setLyricsOffsetSec(0f)
+                                }
                             }
                             OffsetBtn("+0.5s") {
-                                BeatsCoreHolder.core.setLyricsOffsetSec((lyricOffsetSec + 0.5f).coerceIn(-5f, 5f))
-                                BeatsCoreHolder.refreshEqAndSettings()
+                                val next = (lyricOffsetSec + 0.5f).coerceIn(-5f, 5f)
+                                BeatsCoreHolder.runCoreWrite("Settings", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                                    core.setLyricsOffsetSec(next)
+                                }
                             }
                         }
                     }
@@ -360,7 +447,7 @@ fun SettingsScreen(
                     // Save mode
                     Column(modifier = Modifier.padding(top = 13.dp)) {
                         Text(
-                            text = "Save mode",
+                            text = stringResource(R.string.ui_save_mode),
                             color = BeatsColors.ChalkSoft,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Medium,
@@ -368,21 +455,25 @@ fun SettingsScreen(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             BeatsPill(
-                                label = ".lrc Sidecar",
+                                label = stringResource(R.string.ui_lrc_sidecar),
                                 selected = s.lyricsSaveSidecar,
                                 small = true,
                                 onClick = {
-                                    BeatsCoreHolder.core.updateAudioSettings(s.copy(lyricsSaveSidecar = true))
-                                    BeatsCoreHolder.refreshEqAndSettings()
+                                    val updated = s.copy(lyricsSaveSidecar = true)
+                                    BeatsCoreHolder.runCoreWrite("Settings", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                                        core.updateAudioSettings(updated)
+                                    }
                                 },
                             )
                             BeatsPill(
-                                label = "App Cache",
+                                label = stringResource(R.string.ui_app_cache),
                                 selected = !s.lyricsSaveSidecar,
                                 small = true,
                                 onClick = {
-                                    BeatsCoreHolder.core.updateAudioSettings(s.copy(lyricsSaveSidecar = false))
-                                    BeatsCoreHolder.refreshEqAndSettings()
+                                    val updated = s.copy(lyricsSaveSidecar = false)
+                                    BeatsCoreHolder.runCoreWrite("Settings", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                                        core.updateAudioSettings(updated)
+                                    }
                                 },
                             )
                         }
@@ -399,14 +490,14 @@ fun SettingsScreen(
                         // Beats app icon
                         Image(
                             painter = painterResource(id = R.drawable.ic_beats_logo),
-                            contentDescription = "Beats Logo",
+                            contentDescription = stringResource(R.string.ui_beats_logo),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .size(64.dp)
                                 .clip(RoundedCornerShape(16.dp)),
                         )
                         Spacer(Modifier.height(12.dp))
-                        Text("Beats for Android", color = BeatsColors.Chalk, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.ui_beats_for_android), color = BeatsColors.Chalk, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                         Text(
                             text = "v${BuildConfig.VERSION_NAME}",
                             color = BeatsColors.Ash,
@@ -420,26 +511,28 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            BeatsPill(
-                                label = if (checkingUpdate) "Checking..." else "Check for Updates",
-                                selected = true,
-                                small = true,
-                                onClick = {
-                                    if (!checkingUpdate) {
-                                        checkingUpdate = true
-                                        scope.launch {
-                                            val res = UpdateChecker.checkLatest()
-                                            updateInfo = res.getOrNull()
-                                            if (res.isFailure) {
-                                                onShowToast("Could not check for updates")
+                            if (BuildConfig.ENABLE_SELF_UPDATER) {
+                                BeatsPill(
+                                    label = if (checkingUpdate) "Checking..." else "Check for Updates",
+                                    selected = true,
+                                    small = true,
+                                    onClick = {
+                                        if (!checkingUpdate) {
+                                            checkingUpdate = true
+                                            scope.launch {
+                                                val res = UpdateChecker.checkLatest()
+                                                updateInfo = res.getOrNull()
+                                                if (res.isFailure) {
+                                                    onShowToast("Could not check for updates")
+                                                }
+                                                checkingUpdate = false
                                             }
-                                            checkingUpdate = false
                                         }
-                                    }
-                                },
-                            )
+                                    },
+                                )
+                            }
                             BeatsPill(
-                                label = "Open GitHub",
+                                label = stringResource(R.string.ui_open_github),
                                 small = true,
                                 onClick = {
                                     runCatching {
@@ -450,7 +543,7 @@ fun SettingsScreen(
                                 },
                             )
                         }
-                        updateInfo?.let { info ->
+                        if (BuildConfig.ENABLE_SELF_UPDATER) updateInfo?.let { info ->
                             Spacer(Modifier.height(10.dp))
                             Text(
                                 text = when {
@@ -484,6 +577,7 @@ fun SettingsScreen(
                                                             context = ctx,
                                                             downloadUrl = apkUrl,
                                                             expectedSize = info.apkSizeBytes,
+                                                            expectedSha256 = info.apkSha256,
                                                             onProgress = { p -> downloadProgress = p },
                                                         )
                                                         downloadingUpdate = false
@@ -493,6 +587,8 @@ fun SettingsScreen(
                                                                     onShowToast("Opening Android installer…")
                                                                 InstallLaunchResult.NEEDS_UNKNOWN_SOURCES_PERMISSION ->
                                                                     onShowToast("Allow Beats to install updates, then tap Download & Install again")
+                                                                InstallLaunchResult.VERIFICATION_FAILED ->
+                                                                    onShowToast("Update verification failed — APK rejected")
                                                                 InstallLaunchResult.FAILED ->
                                                                     onShowToast("Could not launch installer; use View Release")
                                                             }
@@ -505,7 +601,7 @@ fun SettingsScreen(
                                         )
                                     }
                                     BeatsPill(
-                                        label = "View Release",
+                                        label = stringResource(R.string.ui_view_release),
                                         small = true,
                                         onClick = {
                                             runCatching {
@@ -529,21 +625,46 @@ fun SettingsScreen(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Legal & Licensing", color = BeatsColors.Chalk, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.ui_legal_licensing), color = BeatsColors.Chalk, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            text = "MIT License — free and open-source software distributed without warranty.",
+                            text = stringResource(R.string.ui_mit_license_free_and_open_source_software),
                             color = BeatsColors.Ash,
                             fontSize = 13.sp,
                         )
                         Text(
-                            text = "Native Codecs: FLAC, ALAC, WAV, AIFF, MP3, AAC, Vorbis, Opus (Symphonia + Opus-Pure + Oboe/AAudio).",
+                            text = stringResource(R.string.ui_native_codecs_flac_alac_wav_aiff_mp3_aac_v),
                             color = BeatsColors.Ash,
                             fontSize = 13.sp,
                         )
                         Text(
-                            text = "Privacy: Library index, history, and lyrics caches stay strictly on-device.",
+                            text = stringResource(R.string.ui_privacy_library_index_history_diagnostics),
                             color = BeatsColors.Ash,
                             fontSize = 13.sp,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            BeatsPill(
+                                label = stringResource(R.string.ui_export_backup),
+                                selected = true,
+                                small = true,
+                                onClick = { exportBackupLauncher.launch("beats_backup.json") },
+                            )
+                            BeatsPill(
+                                label = stringResource(R.string.ui_import_backup),
+                                small = true,
+                                onClick = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        BeatsPill(
+                            label = stringResource(R.string.ui_export_diagnostics),
+                            small = true,
+                            onClick = {
+                                val res = BeatsDiagnostics.exportAndShare(ctx, BeatsCoreHolder.buildDiagnosticsSummary())
+                                if (res.isFailure) {
+                                    onShowToast("Could not export diagnostics")
+                                }
+                            },
                         )
                     }
                 }

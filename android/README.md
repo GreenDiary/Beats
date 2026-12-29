@@ -6,7 +6,7 @@
 
 - **100% Native Rust Audio & DSP Core (`beats-core` + `beats-android-ffi`)**
   - Native pure-Rust decoding via `symphonia` + `opus-pure` for **FLAC, ALAC, WAV, AIFF, MP3, AAC/M4A, OGG/Vorbis, and Opus** (zero FFmpeg bloat in the APK).
-  - Lock-free `SpscAudioRing` feeding **Oboe / AAudio** (`PerformanceMode::None`) low-latency output with click-free 25 ms pause ramps, coalesced zero-lag scrubbing, gapless playback, automatic stream-stall watchdog, and configurable crossfade (0–12 s).
+  - Lock-free `SpscAudioRing` feeding **Oboe / AAudio** (Shared mode, hardware-native 44.1 / 48 kHz, `PerformanceMode::None`) low-latency output with click-free 25 ms pause ramps, coalesced zero-lag scrubbing, gapless playback, automatic stream-stall watchdog, and configurable crossfade (0–12 s).
   - Real-time **10-Band RBJ Biquad Parametric EQ** (13 presets + Reset Flat + Preamp + Bass Boost) and **ReplayGain Track/Album + Smart LUFS** loudness leveling.
 - **Borderless AMOLED Tonal UI & Liquid Glass Navigation (Jetpack Compose)**
   - Edge-to-edge full-screen `#121212` / `#000000` canvas with dynamic cover-art ambient wash extracted via `androidx.palette`.
@@ -24,7 +24,7 @@
 ## Architecture
 
 ```text
-crates/beats-core/                  # Shared Rust audio decoders, RBJ DSP, SQLite library, lyrics, tags
+crates/beats-core/                  # Shared Rust decoders, RBJ DSP, tested SPSC ring, versioned SQLite library, lyrics, tags
 crates/beats-android-ffi/           # UniFFI bridge (libbeats_android_ffi.so)
 ├── src/lib.rs                      # BeatsCoreHandle, Repeat/Sleep/Queue/Library/Lyrics orchestration
 ├── src/engine.rs                   # Dedicated decode/DSP worker, coalesced seek, gapless preload, stall watchdog
@@ -41,7 +41,7 @@ android/app/src/main/java/com/greendiary/beats/
 │   └── BeatsPlaybackService.kt     # Media3 MediaSessionService + RustBridgePlayer + notification provider
 └── ui/
     ├── theme/BeatsTheme.kt         # Audiophile dark palette & phone-scaled typography
-    ├── components/BeatsComponents.kt # Borderless surface, Liquid Glass nav, MiniPlayer, TrackRow, 3-bar analyzer
+    ├── components/                   # Modular Liquid Glass nav, MiniPlayer, TrackRow, BeatsToastBanner, 3-bar analyzer
     └── screens/                    # Home, Library (+ Detail), Search, Settings, NowPlaying, Queue, Equalizer
 ```
 

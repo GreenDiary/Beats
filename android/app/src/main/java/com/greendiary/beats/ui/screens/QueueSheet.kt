@@ -1,5 +1,7 @@
 package com.greendiary.beats.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.greendiary.beats.R
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -115,39 +117,39 @@ fun QueueSheet(onDismiss: () -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Queue", color = BeatsColors.Chalk, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.ui_queue), color = BeatsColors.Chalk, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     Text(" (${displayQueue.size})", color = BeatsColors.Ash, fontSize = 15.sp)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     BeatsPill(
-                        label = "+Similar",
+                        label = stringResource(R.string.ui_similar),
                         small = true,
                         onClick = {
                             removeRevealedIdx = null
-                            BeatsCoreHolder.core.addSimilarToQueue()
+                            BeatsCoreHolder.runCoreWrite("Queue") { core -> core.addSimilarToQueue() }
                         },
                     )
                     BeatsPill(
-                        label = "Shuffle",
+                        label = stringResource(R.string.ui_shuffle),
                         small = true,
                         onClick = {
                             removeRevealedIdx = null
-                            BeatsCoreHolder.core.shuffleQueue()
+                            BeatsCoreHolder.runCoreWrite("Queue") { core -> core.shuffleQueue() }
                         },
                     )
                     BeatsPill(
-                        label = "Clear",
+                        label = stringResource(R.string.ui_clear),
                         small = true,
                         onClick = {
                             removeRevealedIdx = null
-                            BeatsCoreHolder.core.clearUpcomingQueue()
+                            BeatsCoreHolder.runCoreWrite("Queue") { core -> core.clearUpcomingQueue() }
                         },
                     )
                 }
             }
 
             Text(
-                text = "Hold to remove · Hold & drag to reorder",
+                text = stringResource(R.string.ui_hold_to_remove_hold_drag_to_reorder),
                 color = BeatsColors.AshDim,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(bottom = 8.dp),
@@ -155,7 +157,7 @@ fun QueueSheet(onDismiss: () -> Unit) {
 
             if (displayQueue.isEmpty()) {
                 Text(
-                    text = "Queue is empty. Tap any track to start playing.",
+                    text = stringResource(R.string.ui_queue_is_empty_tap_any_track_to_start_play),
                     color = BeatsColors.Ash,
                     fontSize = 14.sp,
                     modifier = Modifier.padding(vertical = 24.dp),
@@ -249,7 +251,7 @@ fun QueueSheet(onDismiss: () -> Unit) {
                                     hasDragged = false
                                     if (moved && start != null && end != null && start != end) {
                                         removeRevealedIdx = null
-                                        BeatsCoreHolder.core.reorderQueue(start.toUInt(), end.toUInt())
+                                        BeatsCoreHolder.runCoreWrite("Queue") { core -> core.reorderQueue(start.toUInt(), end.toUInt()) }
                                     } else if (start != null) {
                                         // Pure long-press without dragging: keep × remove button revealed
                                         removeRevealedIdx = start
@@ -316,7 +318,7 @@ fun QueueSheet(onDismiss: () -> Unit) {
                                 IconButton(
                                     onClick = {
                                         removeRevealedIdx = null
-                                        BeatsCoreHolder.core.removeFromQueue(idx.toUInt())
+                                        BeatsCoreHolder.runCoreWrite("Queue") { core -> core.removeFromQueue(idx.toUInt()) }
                                     },
                                     modifier = Modifier
                                         .padding(end = 4.dp)
@@ -326,7 +328,7 @@ fun QueueSheet(onDismiss: () -> Unit) {
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Remove from queue",
+                                        contentDescription = stringResource(R.string.ui_remove_from_queue),
                                         tint = BeatsColors.MutedRose,
                                         modifier = Modifier.size(17.dp),
                                     )

@@ -3,6 +3,7 @@ package com.greendiary.beats.service
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Looper
+import android.os.Process
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -37,7 +38,7 @@ class BeatsPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        BeatsCoreHolder.ensureInit(applicationContext)
+        BeatsCoreHolder.ensureInitAsync(applicationContext)
 
         val notificationProvider = DefaultMediaNotificationProvider.Builder(this).build().apply {
             setSmallIcon(R.drawable.ic_beats_notification)
@@ -57,9 +58,42 @@ class BeatsPlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val sessionCallback = object : MediaSession.Callback {
+            override fun onConnect(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+            ): MediaSession.ConnectionResult {
+                val isTrusted = controller.packageName == packageName ||
+                    controller.uid == Process.SYSTEM_UID ||
+                    session.isMediaNotificationController(controller) ||
+                    session.isAutoCompanionController(controller)
+                return if (isTrusted) {
+                    MediaSession.ConnectionResult.AcceptedResultBuilder(session).build()
+                } else {
+                    val restrictedCommands = Player.Commands.Builder()
+                        .addAll(
+                            Player.COMMAND_PLAY_PAUSE,
+                            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                            Player.COMMAND_SEEK_TO_NEXT,
+                            Player.COMMAND_SEEK_TO_PREVIOUS,
+                            Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                            Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                            Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
+                            Player.COMMAND_GET_METADATA,
+                            Player.COMMAND_GET_TIMELINE,
+                        )
+                        .build()
+                    MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                        .setAvailablePlayerCommands(restrictedCommands)
+                        .build()
+                }
+            }
+        }
+
         mediaSession = MediaSession.Builder(this, player)
             .setId("beats_main_session")
             .setSessionActivity(sessionActivity)
+            .setCallback(sessionCallback)
             .build()
 
         serviceScope.launch {
@@ -78,7 +112,7 @@ class BeatsPlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (BeatsCoreHolder.isReady) {
-            runCatching { BeatsCoreHolder.core.saveSession() }
+            BeatsCoreHolder.saveSessionAsync()
         }
         if (!BeatsCoreHolder.playback.value.isPlaying) {
             stopSelf()
@@ -202,7 +236,7 @@ class BeatsPlaybackService : MediaSessionService() {
 
         override fun handleSetShuffleModeEnabled(shuffleModeEnabled: Boolean): ListenableFuture<*> {
             if (BeatsCoreHolder.isReady) {
-                BeatsCoreHolder.core.setShuffle(shuffleModeEnabled)
+                BeatsCoreHolder.runCoreWrite("Service") { core -> core.setShuffle(shuffleModeEnabled) }
             }
             return Futures.immediateVoidFuture()
         }
@@ -214,7 +248,7 @@ class BeatsPlaybackService : MediaSessionService() {
                     Player.REPEAT_MODE_ALL -> FfiRepeatMode.ALL
                     else -> FfiRepeatMode.OFF
                 }
-                BeatsCoreHolder.core.setRepeat(mode)
+                BeatsCoreHolder.runCoreWrite("Service") { core -> core.setRepeat(mode) }
             }
             return Futures.immediateVoidFuture()
         }

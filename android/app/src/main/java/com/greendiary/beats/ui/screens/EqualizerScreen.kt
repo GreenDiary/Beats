@@ -1,5 +1,7 @@
 package com.greendiary.beats.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.greendiary.beats.R
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.greendiary.beats.core.BeatsCoreHolder
+import com.greendiary.beats.core.LibraryRepository
 import com.greendiary.beats.ui.components.BeatsPill
 import com.greendiary.beats.ui.components.BeatsSlimSlider
 import com.greendiary.beats.ui.components.BeatsTogglePill
@@ -63,8 +67,8 @@ private val EqFreqLabels = listOf("31", "62", "125", "250", "500", "1K", "2K", "
 fun EqualizerContent(modifier: Modifier = Modifier) {
     val eq by BeatsCoreHolder.eqState.collectAsState()
     val state = eq ?: return
-    val presets = remember {
-        BeatsCoreHolder.core.listEqPresets().filterNot { it.equals("Flat", ignoreCase = true) }
+    val presets by produceState(initialValue = emptyList<String>()) {
+        value = LibraryRepository.listEqPresets()
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -80,23 +84,26 @@ fun EqualizerContent(modifier: Modifier = Modifier) {
                 BeatsTogglePill(
                     checked = state.enabled,
                     onCheckedChange = {
-                        BeatsCoreHolder.core.setEqEnabled(it)
-                        BeatsCoreHolder.refreshEqAndSettings()
+                        val enabled = it
+                        BeatsCoreHolder.runCoreWrite("EQ", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                            core.setEqEnabled(enabled)
+                        }
                     },
                 )
                 Text(
-                    text = "Enable 10-Band EQ",
+                    text = stringResource(R.string.ui_enable_10_band_eq),
                     color = BeatsColors.Chalk,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
             BeatsPill(
-                label = "Reset Flat",
+                label = stringResource(R.string.ui_reset_flat),
                 small = true,
                 onClick = {
-                    BeatsCoreHolder.core.resetEqFlat()
-                    BeatsCoreHolder.refreshEqAndSettings()
+                    BeatsCoreHolder.runCoreWrite("EQ", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                        core.resetEqFlat()
+                    }
                 },
             )
         }
@@ -114,13 +121,13 @@ fun EqualizerContent(modifier: Modifier = Modifier) {
         ) {
             Box(modifier = Modifier.fillMaxWidth().height(84.dp)) {
                 Text(
-                    text = "+12 dB",
+                    text = stringResource(R.string.ui_lbl_12_db),
                     color = Color(0xFF777777),
                     fontSize = 9.5.sp,
                     modifier = Modifier.align(Alignment.TopStart),
                 )
                 Text(
-                    text = "-12 dB",
+                    text = stringResource(R.string.ui_lbl_12_db_2),
                     color = Color(0xFF777777),
                     fontSize = 9.5.sp,
                     modifier = Modifier.align(Alignment.BottomStart),
@@ -183,14 +190,15 @@ fun EqualizerContent(modifier: Modifier = Modifier) {
 
         // Preset pills (excluding duplicate "Flat")
         LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            items(presets) { preset ->
+            items(presets, key = { it }) { preset ->
                 BeatsPill(
                     label = preset,
                     selected = state.presetName.equals(preset, ignoreCase = true),
                     small = true,
                     onClick = {
-                        BeatsCoreHolder.core.applyEqPreset(preset)
-                        BeatsCoreHolder.refreshEqAndSettings()
+                        BeatsCoreHolder.runCoreWrite("EQ", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                            core.applyEqPreset(preset)
+                        }
                     },
                 )
             }
@@ -200,14 +208,15 @@ fun EqualizerContent(modifier: Modifier = Modifier) {
 
         // Horizontally scrollable vertical band columns (ALL 10 bands)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            itemsIndexed(state.gainsDb) { idx, db ->
+            itemsIndexed(state.gainsDb, key = { idx, _ -> idx }) { idx, db ->
                 EqBandColumn(
                     freqLabel = EqFreqLabels.getOrElse(idx) { "${idx + 1}" },
                     gainDb = db,
                     enabled = state.enabled,
                     onGainChange = { newDb ->
-                        BeatsCoreHolder.core.setEqBand(idx.toUInt(), newDb)
-                        BeatsCoreHolder.refreshEqAndSettings()
+                        BeatsCoreHolder.runCoreWrite("EQ", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                            core.setEqBand(idx.toUInt(), newDb)
+                        }
                     },
                 )
             }
@@ -231,7 +240,7 @@ fun EqualizerContent(modifier: Modifier = Modifier) {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Preamp", color = BeatsColors.Ash, fontSize = 12.5.sp)
+                    Text(stringResource(R.string.ui_preamp), color = BeatsColors.Ash, fontSize = 12.5.sp)
                     Text(
                         text = "${if (state.preampDb >= 0f) "+" else ""}${state.preampDb.roundToInt()} dB",
                         color = BeatsColors.ChalkSoft,
@@ -243,8 +252,10 @@ fun EqualizerContent(modifier: Modifier = Modifier) {
                     value = state.preampDb,
                     valueRange = -12f..12f,
                     onValueChange = {
-                        BeatsCoreHolder.core.setPreampDb(it.roundToInt().toFloat())
-                        BeatsCoreHolder.refreshEqAndSettings()
+                        val preamp = it.roundToInt().toFloat()
+                        BeatsCoreHolder.runCoreWrite("EQ", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                            core.setPreampDb(preamp)
+                        }
                     },
                 )
             }
@@ -259,7 +270,7 @@ fun EqualizerContent(modifier: Modifier = Modifier) {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Bass Boost", color = BeatsColors.Ash, fontSize = 12.5.sp)
+                    Text(stringResource(R.string.ui_bass_boost), color = BeatsColors.Ash, fontSize = 12.5.sp)
                     Text(
                         text = "${state.bassBoostPct.roundToInt()}%",
                         color = BeatsColors.ChalkSoft,
@@ -271,8 +282,10 @@ fun EqualizerContent(modifier: Modifier = Modifier) {
                     value = state.bassBoostPct,
                     valueRange = 0f..100f,
                     onValueChange = {
-                        BeatsCoreHolder.core.setBassBoostPct(it.roundToInt().toFloat())
-                        BeatsCoreHolder.refreshEqAndSettings()
+                        val boost = it.roundToInt().toFloat()
+                        BeatsCoreHolder.runCoreWrite("EQ", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                            core.setBassBoostPct(boost)
+                        }
                     },
                 )
             }

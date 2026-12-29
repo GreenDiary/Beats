@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,11 +32,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,9 +47,12 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.greendiary.beats.core.BeatsCoreHolder
+import com.greendiary.beats.core.InitState
+import com.greendiary.beats.core.LibraryRepository
 import com.greendiary.beats.service.BeatsPlaybackService
 import com.greendiary.beats.ui.components.AmbientObsidianSurface
 import com.greendiary.beats.ui.components.BeatsBottomNav
+import com.greendiary.beats.ui.components.BeatsPill
 import com.greendiary.beats.ui.components.BeatsRootTab
 import com.greendiary.beats.ui.components.BeatsToastBanner
 import com.greendiary.beats.ui.components.MiniPlayerBar
@@ -72,7 +78,7 @@ class MainActivity : ComponentActivity() {
     ) { results ->
         if (BeatsCoreHolder.isReady && results.values.any { it }) {
             BeatsCoreHolder.clearMissingArtCache()
-            BeatsCoreHolder.core.startRescan()
+            BeatsCoreHolder.runCoreWrite("MainActivity") { core -> core.startRescan() }
         }
     }
 
@@ -82,16 +88,41 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        BeatsCoreHolder.ensureInit(applicationContext)
+        BeatsCoreHolder.ensureInitAsync(applicationContext)
         requestRuntimePermissionsIfNeeded()
 
         setContent {
             BeatsTheme {
-                val initErr = BeatsCoreHolder.initError
-                if (initErr != null) {
-                    NativeInitErrorScreen(initErr)
-                } else {
-                    BeatsAppRoot()
+                val initState by BeatsCoreHolder.initState.collectAsState()
+                LaunchedEffect(initState) {
+                    if (initState is InitState.Ready) {
+                        bindMediaControllerIfReady()
+                    }
+                }
+                when (val st = initState) {
+                    is InitState.Loading -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(BeatsColors.Obsidian),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(color = BeatsColors.Mint)
+                                Spacer(Modifier.height(14.dp))
+                                Text(
+                                    text = stringResource(R.string.loading_beats),
+                                    color = BeatsColors.Ash,
+                                    fontSize = 14.sp,
+                                )
+                            }
+                        }
+                    }
+                    is InitState.Failed -> NativeInitErrorScreen(
+                        error = st.error,
+                        onRetry = { BeatsCoreHolder.retryInitAsync(applicationContext) },
+                    )
+                    is InitState.Ready -> BeatsAppRoot()
                 }
             }
         }
@@ -99,19 +130,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        // Bind Media3 MediaController so BeatsPlaybackService attaches cleanly for
-        // system media notifications, lock-screen controls, and headset buttons.
-        if (BeatsCoreHolder.isReady) {
-            runCatching {
-                val token = SessionToken(this, ComponentName(this, BeatsPlaybackService::class.java))
-                val future = MediaController.Builder(this, token).buildAsync()
-                future.addListener({ runCatching { future.get() } }, ContextCompat.getMainExecutor(this))
-                controllerFuture = future
-            }
+        BeatsCoreHolder.setUiVisible(true)
+        bindMediaControllerIfReady()
+    }
+
+    private fun bindMediaControllerIfReady() {
+        if (!BeatsCoreHolder.isReady || controllerFuture != null) return
+        runCatching {
+            val token = SessionToken(this, ComponentName(this, BeatsPlaybackService::class.java))
+            val future = MediaController.Builder(this, token).buildAsync()
+            future.addListener({ runCatching { future.get() } }, ContextCompat.getMainExecutor(this))
+            controllerFuture = future
         }
     }
 
     override fun onStop() {
+        BeatsCoreHolder.setUiVisible(false)
         controllerFuture?.let {
             MediaController.releaseFuture(it)
             controllerFuture = null
@@ -129,7 +163,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         if (BeatsCoreHolder.isReady) {
-            runCatching { BeatsCoreHolder.core.saveSession() }
+            BeatsCoreHolder.saveSessionAsync()
         }
     }
 
@@ -165,7 +199,7 @@ private fun BeatsAppRoot() {
     var toastMsg by remember { mutableStateOf<String?>(null) }
     var toastId by remember { mutableLongStateOf(0L) }
 
-    val playlists = remember(libVer) { BeatsCoreHolder.core.listPlaylists() }
+    val playlists by produceState(initialValue = emptyList(), libVer) { value = LibraryRepository.listPlaylists() }
 
     LaunchedEffect(Unit) {
         BeatsCoreHolder.toast.collect { msg ->
@@ -193,8 +227,9 @@ private fun BeatsAppRoot() {
             val resolved = resolveTreeUriToPath(uri)
             if (resolved != null) {
                 BeatsCoreHolder.registerSafFolder(resolved, uri)
-                runCatching { BeatsCoreHolder.core.addFolder(resolved) }
-                BeatsCoreHolder.refreshLibrary()
+                BeatsCoreHolder.runCoreWrite("Folder", afterWrite = { BeatsCoreHolder.refreshLibrary() }) { core ->
+                    core.addFolder(resolved)
+                }
                 BeatsCoreHolder.showToast("Scanning $resolved...")
             } else {
                 BeatsCoreHolder.showToast("Please pick a folder inside internal storage or SD card.")
@@ -267,8 +302,9 @@ private fun BeatsAppRoot() {
                     onOpenNowPlaying = { showNowPlaying = true },
                     onTogglePlay = { BeatsCoreHolder.togglePlayPause() },
                     onToggleFavorite = { id ->
-                        BeatsCoreHolder.core.toggleFavorite(id)
-                        BeatsCoreHolder.refreshLibrary()
+                        BeatsCoreHolder.runCoreWrite("Favorite", afterWrite = { BeatsCoreHolder.refreshLibrary() }) { core ->
+                            core.toggleFavorite(id)
+                        }
                     },
                 )
             }
@@ -314,16 +350,23 @@ private fun BeatsAppRoot() {
             playlists = playlists,
             currentPlaylistId = currentPlId,
             onDismiss = { actionTrack = null },
-            onPlayNext = { BeatsCoreHolder.core.playNext(trackForSheet.id) },
-            onEnqueue = { BeatsCoreHolder.core.enqueueTrack(trackForSheet.id) },
+            onPlayNext = { BeatsCoreHolder.runCoreWrite("Queue") { core -> core.playNext(trackForSheet.id) } },
+            onEnqueue = { BeatsCoreHolder.runCoreWrite("Queue") { core -> core.enqueueTrack(trackForSheet.id) } },
             onToggleFavorite = {
-                BeatsCoreHolder.core.toggleFavorite(trackForSheet.id)
-                BeatsCoreHolder.refreshLibrary()
+                BeatsCoreHolder.runCoreWrite("Favorite", afterWrite = { BeatsCoreHolder.refreshLibrary() }) { core ->
+                    core.toggleFavorite(trackForSheet.id)
+                }
             },
             onAddToPlaylist = { pid ->
-                runCatching { BeatsCoreHolder.core.addTrackToPlaylist(pid, trackForSheet.id) }
-                BeatsCoreHolder.refreshLibrary()
-                BeatsCoreHolder.showToast("Added to playlist")
+                BeatsCoreHolder.runCoreWrite(
+                    "Playlist",
+                    afterWrite = {
+                        BeatsCoreHolder.refreshLibrary()
+                        BeatsCoreHolder.showToast("Added to playlist")
+                    },
+                ) { core ->
+                    core.addTrackToPlaylist(pid, trackForSheet.id)
+                }
             },
             onGoToAlbum = {
                 detailTarget = DetailTarget.Album(trackForSheet.album, trackForSheet.albumArtist)
@@ -335,9 +378,15 @@ private fun BeatsAppRoot() {
             },
             onRemoveFromPlaylist = currentPlId?.let { pid ->
                 {
-                    runCatching { BeatsCoreHolder.core.removeTrackFromPlaylist(pid, trackForSheet.id) }
-                    BeatsCoreHolder.refreshLibrary()
-                    BeatsCoreHolder.showToast("Removed from playlist")
+                    BeatsCoreHolder.runCoreWrite(
+                        "Playlist",
+                        afterWrite = {
+                            BeatsCoreHolder.refreshLibrary()
+                            BeatsCoreHolder.showToast("Removed from playlist")
+                        },
+                    ) { core ->
+                        core.removeTrackFromPlaylist(pid, trackForSheet.id)
+                    }
                 }
             },
         )
@@ -358,21 +407,28 @@ private fun resolveTreeUriToPath(treeUri: Uri): String? {
 }
 
 @Composable
-private fun NativeInitErrorScreen(error: String) {
+private fun NativeInitErrorScreen(error: String, onRetry: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(BeatsColors.VoidBlack)
-            .padding(20.dp)
+            .padding(24.dp)
             .verticalScroll(rememberScrollState()),
     ) {
+        Spacer(Modifier.height(32.dp))
         Text(
-            text = "Beats native audio core failed to initialize",
+            text = stringResource(R.string.init_error_title),
             color = BeatsColors.MutedRose,
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
         )
         Spacer(Modifier.height(10.dp))
         Text(text = error, color = BeatsColors.Ash, fontSize = 12.sp)
+        Spacer(Modifier.height(18.dp))
+        BeatsPill(
+            label = stringResource(R.string.action_retry),
+            selected = true,
+            onClick = onRetry,
+        )
     }
 }

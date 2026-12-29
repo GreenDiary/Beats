@@ -11,7 +11,8 @@ permissions:
 
 env:
   ANDROID_ABI: arm64-v8a
-  ANDROID_PLATFORM: 26
+  ANDROID_PLATFORM: 33
+  CARGO_NDK_VERSION: "4.1.2"
 
 jobs:
   build-android-core:
@@ -38,8 +39,8 @@ jobs:
             echo "Tag release detected: android-v$RAW_VER (versionCode=$VER_CODE)"
           else
             echo "is_tag=false" >> "$GITHUB_OUTPUT"
-            echo "version_name=1.0.3" >> "$GITHUB_OUTPUT"
-            echo "version_code=10003" >> "$GITHUB_OUTPUT"
+            echo "version_name=1.0.4" >> "$GITHUB_OUTPUT"
+            echo "version_code=10004" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Install Rust toolchain (aarch64-linux-android)
@@ -50,8 +51,11 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+      - name: Run Rust unit tests (beats-core + beats-android-ffi)
+        run: cargo test -p beats-core -p beats-android-ffi -- --nocapture
+
+      - name: Install cargo-ndk (pinned)
+        run: cargo install cargo-ndk --version "${{ env.CARGO_NDK_VERSION }}" --locked
 
       - name: Align Android NDK environment
         run: |
@@ -76,6 +80,12 @@ jobs:
           fi
           ls -lh android/app/src/main/jniLibs/arm64-v8a/
           readelf -l "$SO_PATH" | grep -E "LOAD|Align" || true
+
+      - name: Upload Cargo.lock artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: beats-android-cargo-lock
+          path: Cargo.lock
 
       - name: Generate UniFFI Kotlin bindings
         run: |
@@ -112,17 +122,28 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Decode Android Release Keystore (if configured)
+      - name: Decode & Verify Android Release Keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          IS_TAG: ${{ steps.ver.outputs.is_tag }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/beats-release.jks"
             echo "RELEASE_KEYSTORE_PATH=${RUNNER_TEMP}/beats-release.jks" >> "$GITHUB_ENV"
             echo "Release keystore decoded for consistent APK signing."
+          elif [ "$IS_TAG" = "true" ]; then
+            echo "::error::Missing one or more required Android signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). Refusing to publish a debug-signed release tag."
+            exit 1
           else
-            echo "ANDROID_KEYSTORE_BASE64 not set; falling back to debug signing."
+            echo "Signing secrets not set on manual dispatch; falling back to debug signing."
           fi
+
+      - name: Run Android JVM unit tests
+        working-directory: android
+        run: gradle :app:testGithubDebugUnitTest --stacktrace
 
       - name: Build Beats Android Release APK (R8 minified)
         if: hashFiles('android/settings.gradle.kts') != ''
@@ -132,23 +153,71 @@ jobs:
           RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          gradle assembleRelease --stacktrace
-          ls -lh app/build/outputs/apk/release/*.apk
+          gradle assembleGithubRelease --stacktrace
+          ls -lh app/build/outputs/apk/github/release/*.apk
 
       - name: Stage named release APK
         shell: bash
         run: |
           mkdir -p dist-android
-          APK_SRC=$(ls android/app/build/outputs/apk/release/*.apk | head -n 1)
+          APK_SRC=$(ls android/app/build/outputs/apk/github/release/*.apk | head -n 1)
           APK_OUT="dist-android/Beats-Android-${{ steps.ver.outputs.version_name }}-arm64.apk"
           cp "$APK_SRC" "$APK_OUT"
           ls -lh dist-android/
+
+      - name: Verify APK signature & certificate fingerprint (apksigner)
+        shell: bash
+        env:
+          EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_EXPECTED_CERT_SHA256 }}
+          IS_TAG: ${{ steps.ver.outputs.is_tag }}
+        run: |
+          APK_OUT="dist-android/Beats-Android-${{ steps.ver.outputs.version_name }}-arm64.apk"
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          APKSIGNER=$(find "$SDK_DIR/build-tools" -maxdepth 2 -name apksigner -type f | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under $SDK_DIR/build-tools"
+            exit 1
+          fi
+          echo "Using $APKSIGNER"
+          VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_OUT")
+          echo "$VERIFY_OUT"
+          ACTUAL_CERT=$(printf '%s\n' "$VERIFY_OUT" | sed -n 's/.*Signer #1 certificate SHA-256 digest: *\([0-9a-fA-F:]*\).*/\1/p' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          if [ -z "$ACTUAL_CERT" ]; then
+            echo "::error::Could not parse Signer #1 certificate SHA-256 digest from apksigner output"
+            exit 1
+          fi
+          echo "Observed Signer #1 SHA-256: $ACTUAL_CERT"
+          if [ -n "$EXPECTED_CERT_SHA256" ]; then
+            NORM_EXPECTED=$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')
+            if [ "$ACTUAL_CERT" != "$NORM_EXPECTED" ]; then
+              echo "::error::APK signing certificate SHA-256 mismatch! Expected $NORM_EXPECTED, got $ACTUAL_CERT"
+              exit 1
+            fi
+            echo "APK signing certificate matches ANDROID_EXPECTED_CERT_SHA256."
+          elif [ "$IS_TAG" = "true" ]; then
+            echo "::error::ANDROID_EXPECTED_CERT_SHA256 secret is required on release tags. Observed Signer #1 SHA-256: $ACTUAL_CERT"
+            exit 1
+          else
+            echo "::warning::ANDROID_EXPECTED_CERT_SHA256 not set on manual dispatch (observed Signer #1 SHA-256: $ACTUAL_CERT)."
+          fi
 
       - name: Upload Beats Android Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: beats-android-release-apk
           path: dist-android/*.apk
+
+      - name: Compute APK SHA-256 for release notes
+        shell: bash
+        run: |
+          APK_OUT="dist-android/Beats-Android-${{ steps.ver.outputs.version_name }}-arm64.apk"
+          APK_SHA256=$(sha256sum "$APK_OUT" | awk '{print toupper($1)}')
+          if [ -z "$APK_SHA256" ]; then
+            echo "::error::Failed to compute APK SHA-256"
+            exit 1
+          fi
+          echo "APK_SHA256=$APK_SHA256" >> "$GITHUB_ENV"
+          echo "APK SHA-256: $APK_SHA256"
 
       - name: Publish GitHub Release (android-v* tags only, preserves Windows Latest)
         if: steps.ver.outputs.is_tag == 'true'
@@ -157,4 +226,6 @@ jobs:
           name: Beats Android v${{ steps.ver.outputs.version_name }}
           files: dist-android/*.apk
           generate_release_notes: true
+          body: |
+            APK SHA-256: `${{ env.APK_SHA256 }}`
           make_latest: false

@@ -1,0 +1,87 @@
+name: Beats Android PR Checks
+
+on:
+  pull_request:
+    branches:
+      - "android-app"
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_ABI: arm64-v8a
+  ANDROID_PLATFORM: 33
+  CARGO_NDK_VERSION: "4.1.2"
+
+jobs:
+  android-pr-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (aarch64-linux-android + clippy + rustfmt)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+          components: clippy, rustfmt
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check Rust formatting (rustfmt, advisory until workspace formatted)
+        continue-on-error: true
+        run: cargo fmt --all -- --check
+
+      - name: Supply-chain advisory check (cargo-audit)
+        continue-on-error: true
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
+      - name: Run Rust unit tests (beats-core + beats-android-ffi)
+        run: cargo test -p beats-core -p beats-android-ffi -- --nocapture
+
+      - name: Run Rust clippy (beats-core + beats-android-ffi, advisory -D warnings on Rust 1.91+)
+        continue-on-error: true
+        run: cargo clippy -p beats-core -p beats-android-ffi --all-targets -- -D warnings
+
+      - name: Install cargo-ndk (pinned)
+        run: cargo install cargo-ndk --version "${{ env.CARGO_NDK_VERSION }}" --locked
+
+      - name: Align Android NDK environment
+        run: |
+          NDK_DIR="${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-$ANDROID_NDK_LATEST_HOME}}"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
+
+      - name: Build libbeats_android_ffi.so (debug for PR verification)
+        run: |
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cargo ndk --target arm64-v8a --platform ${{ env.ANDROID_PLATFORM }} \
+            -o android/app/src/main/jniLibs \
+            build -p beats-android-ffi
+
+      - name: Generate UniFFI Kotlin bindings
+        run: |
+          mkdir -p android/app/src/main/java
+          cargo run -p beats-android-ffi --bin uniffi-bindgen -- \
+            generate \
+            --library target/aarch64-linux-android/debug/libbeats_android_ffi.so \
+            --language kotlin \
+            --out-dir android/app/src/main/java
+
+      - name: Set up JDK 17 for Android Gradle Plugin
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Run Android Lint, Unit Tests & assembleDebug
+        working-directory: android
+        run: gradle :app:lintGithubDebug :app:testGithubDebugUnitTest :app:assembleGithubDebug :app:assemblePlayDebug --stacktrace

@@ -1,5 +1,7 @@
 package com.greendiary.beats.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.greendiary.beats.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -32,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.greendiary.beats.core.BeatsCoreHolder
+import com.greendiary.beats.core.LibraryRepository
 import com.greendiary.beats.ui.components.BeatsPill
 import com.greendiary.beats.ui.components.TrackArtwork
 import com.greendiary.beats.ui.components.TrackRow
@@ -66,27 +70,30 @@ fun HomeScreen(
     val libVer by BeatsCoreHolder.libraryVersion.collectAsState()
     var activeChip by remember { mutableStateOf("All") }
 
-    val playlists = remember(libVer) { BeatsCoreHolder.core.listPlaylists() }
-    val albums = remember(libVer) { BeatsCoreHolder.core.listAlbums() }
-    val filteredTracks = remember(libVer, activeChip) {
-        when (activeChip) {
-            "Discovery" -> BeatsCoreHolder.core.listSmartList(FfiSmartList.RANDOM_DISCOVERY)
-            "Favorites" -> BeatsCoreHolder.core.listSmartList(FfiSmartList.FAVORITES)
-            "Most Played" -> BeatsCoreHolder.core.listSmartList(FfiSmartList.MOST_PLAYED)
-            "Lossless" -> BeatsCoreHolder.core.listSmartList(FfiSmartList.LOSSLESS)
-            "Hi-Res" -> BeatsCoreHolder.core.listSmartList(FfiSmartList.HI_RES)
+    val playlists by produceState(initialValue = emptyList(), libVer) {
+        value = LibraryRepository.listPlaylists()
+    }
+    val albums by produceState(initialValue = emptyList(), libVer) {
+        value = LibraryRepository.listAlbums()
+    }
+    val filteredTracks by produceState(initialValue = emptyList(), libVer, activeChip) {
+        value = when (activeChip) {
+            "Discovery" -> LibraryRepository.listSmartList(FfiSmartList.RANDOM_DISCOVERY)
+            "Favorites" -> LibraryRepository.listSmartList(FfiSmartList.FAVORITES)
+            "Most Played" -> LibraryRepository.listSmartList(FfiSmartList.MOST_PLAYED)
+            "Lossless" -> LibraryRepository.listSmartList(FfiSmartList.LOSSLESS)
+            "Hi-Res" -> LibraryRepository.listSmartList(FfiSmartList.HI_RES)
             else -> {
-                val recent = BeatsCoreHolder.core.listSmartList(FfiSmartList.RECENTLY_PLAYED)
-                if (recent.isNotEmpty()) recent else BeatsCoreHolder.core.listTracks(FfiSongSort.ADDED, null)
+                val recent = LibraryRepository.listSmartList(FfiSmartList.RECENTLY_PLAYED)
+                if (recent.isNotEmpty()) recent else LibraryRepository.listTracks(FfiSongSort.ADDED, null)
             }
         }
     }
 
-    val quickTiles = remember(libVer, playlists, albums) {
+    val quickTiles by produceState(initialValue = emptyList<QuickTileItem>(), libVer, playlists, albums) {
         val list = mutableListOf<QuickTileItem>()
-        playlists.take(4).forEach { pl ->
-            val firstTrackId = runCatching { BeatsCoreHolder.core.getPlaylistTracks(pl.id).firstOrNull()?.id }.getOrNull()
-            list.add(QuickTileItem(pl.name, firstTrackId, DetailTarget.Playlist(pl.id, pl.name)))
+        for (pl in playlists.take(4)) {
+            list.add(QuickTileItem(pl.name, pl.sampleTrackId, DetailTarget.Playlist(pl.id, pl.name)))
         }
         if (list.size < 4) {
             val fallbacks = listOf(
@@ -97,21 +104,20 @@ fun HomeScreen(
             )
             for ((name, kind, _) in fallbacks) {
                 if (list.size >= 4) break
-                val firstId = runCatching { BeatsCoreHolder.core.listSmartList(kind).firstOrNull()?.id }.getOrNull()
+                val firstId = LibraryRepository.getSmartListFirstTrackId(kind)
                 list.add(QuickTileItem(name, firstId, DetailTarget.Smart(kind, name)))
             }
         }
-        list
+        value = list
     }
 
-    val carouselItems = remember(libVer, playlists, albums) {
-        if (playlists.isNotEmpty()) {
+    val carouselItems by produceState(initialValue = emptyList<CarouselItem>(), libVer, playlists, albums) {
+        value = if (playlists.isNotEmpty()) {
             playlists.take(8).map { pl ->
-                val firstId = runCatching { BeatsCoreHolder.core.getPlaylistTracks(pl.id).firstOrNull()?.id }.getOrNull()
                 CarouselItem(
                     title = pl.name,
                     subtitle = "Playlist · ${pl.trackCount} tracks",
-                    coverTrackId = firstId,
+                    coverTrackId = pl.sampleTrackId,
                     target = DetailTarget.Playlist(pl.id, pl.name),
                 )
             }
@@ -146,7 +152,7 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(bottom = 14.dp),
             ) {
-                items(HomeChips) { chip ->
+                items(HomeChips, key = { it }) { chip ->
                     BeatsPill(
                         label = chip,
                         selected = activeChip == chip,
@@ -215,7 +221,7 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.padding(bottom = 18.dp),
                 ) {
-                    items(carouselItems) { card ->
+                    items(carouselItems, key = { "${it.title}-${it.subtitle}" }) { card ->
                         Column(
                             modifier = Modifier
                                 .width(136.dp)
@@ -264,7 +270,7 @@ fun HomeScreen(
                     letterSpacing = (-0.2).sp,
                 )
                 Text(
-                    text = "See all",
+                    text = stringResource(R.string.ui_see_all),
                     color = BeatsColors.Ash,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,

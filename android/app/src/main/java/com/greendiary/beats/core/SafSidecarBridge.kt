@@ -6,6 +6,7 @@ import androidx.documentfile.provider.DocumentFile
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Resolves sidecar cover art (.jpg/.jpeg/.png/.webp) and .lrc lyrics files sitting next to
@@ -20,6 +21,16 @@ object SafSidecarBridge {
     private val PREFERRED_ART_NAMES = listOf(
         "cover", "folder", "front", "album", "artwork", "thumb", "albumart", "albumartsmall"
     )
+    private const val MAX_DIR_CACHE_ENTRIES = 256
+
+    private data class CachedSafFile(val name: String, val nameLower: String, val uri: Uri)
+
+    // Per-folder SAF directory listing cache to avoid repeated binder listFiles() IPC.
+    private val dirListingCache = ConcurrentHashMap<String, List<CachedSafFile>>()
+
+    fun clearCache() {
+        dirListingCache.clear()
+    }
 
     fun registerFolder(context: Context, fsPath: String, treeUri: Uri) {
         val norm = normalizePath(fsPath)
@@ -28,6 +39,7 @@ object SafSidecarBridge {
             .edit()
             .putString(norm, treeUri.toString())
             .apply()
+        clearCache()
     }
 
     fun unregisterFolder(context: Context, fsPath: String) {
@@ -36,6 +48,7 @@ object SafSidecarBridge {
             .edit()
             .remove(norm)
             .apply()
+        clearCache()
     }
 
     fun findSidecarArtBytes(context: Context, trackFsPath: String): ByteArray? {
@@ -57,11 +70,9 @@ object SafSidecarBridge {
                 runCatching { return lrcFile.readText(Charsets.UTF_8) }
             }
         }
-        val parentDoc = resolveParentDocument(context, trackFsPath) ?: return null
+        val entries = listSafParentFiles(context, trackFsPath) ?: return null
         val targetLower = "$stem.lrc".lowercase(Locale.US)
-        val match = parentDoc.listFiles().firstOrNull { doc ->
-            doc.isFile && doc.name?.lowercase(Locale.US) == targetLower
-        } ?: return null
+        val match = entries.firstOrNull { it.nameLower == targetLower } ?: return null
         val bytes = readUriBounded(context, match.uri, MAX_LRC_BYTES) ?: return null
         return bytes.toString(Charsets.UTF_8)
     }
@@ -82,21 +93,36 @@ object SafSidecarBridge {
         return runCatching { picked.readBytes() }.getOrNull()
     }
 
-    private fun findSidecarArtViaSaf(context: Context, trackFsPath: String): ByteArray? {
+    private fun listSafParentFiles(context: Context, trackFsPath: String): List<CachedSafFile>? {
+        val parentKey = normalizePath(trackFsPath).substringBeforeLast('/', "")
+        if (parentKey.isEmpty()) return null
+        dirListingCache[parentKey]?.let { return it }
         val parentDoc = resolveParentDocument(context, trackFsPath) ?: return null
-        val images = parentDoc.listFiles().filter { doc ->
-            if (!doc.isFile) return@filter false
-            val name = doc.name ?: return@filter false
-            val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+        val listed = parentDoc.listFiles().mapNotNull { doc ->
+            if (!doc.isFile) return@mapNotNull null
+            val name = doc.name ?: return@mapNotNull null
+            CachedSafFile(name = name, nameLower = name.lowercase(Locale.US), uri = doc.uri)
+        }
+        if (dirListingCache.size >= MAX_DIR_CACHE_ENTRIES) {
+            dirListingCache.clear()
+        }
+        dirListingCache[parentKey] = listed
+        return listed
+    }
+
+    private fun findSidecarArtViaSaf(context: Context, trackFsPath: String): ByteArray? {
+        val entries = listSafParentFiles(context, trackFsPath) ?: return null
+        val images = entries.filter { entry ->
+            val ext = entry.nameLower.substringAfterLast('.', "")
             ext in ART_EXTENSIONS
         }
         if (images.isEmpty()) return null
 
         val stemLower = File(trackFsPath).nameWithoutExtension.lowercase(Locale.US)
-        val picked = pickBestArtFile(images, stemLower) { doc ->
-            val n = doc.name.orEmpty()
+        val picked = pickBestArtFile(images, stemLower) { entry ->
+            val n = entry.nameLower
             val dot = n.lastIndexOf('.')
-            (if (dot > 0) n.substring(0, dot) else n).lowercase(Locale.US)
+            if (dot > 0) n.substring(0, dot) else n
         } ?: return null
         return readUriBounded(context, picked.uri, MAX_ART_BYTES)
     }

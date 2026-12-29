@@ -1,5 +1,7 @@
 package com.greendiary.beats.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.greendiary.beats.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -49,6 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,6 +66,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.greendiary.beats.core.BeatsCoreHolder
+import com.greendiary.beats.core.LibraryRepository
+import kotlinx.coroutines.delay
 import com.greendiary.beats.ui.components.BeatsPill
 import com.greendiary.beats.ui.components.BeatsSearchBox
 import com.greendiary.beats.ui.components.TrackArtwork
@@ -167,7 +172,7 @@ fun LibraryScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.padding(bottom = 14.dp),
         ) {
-            items(LibrarySubTab.entries) { tab ->
+            items(LibrarySubTab.entries, key = { it.name }) { tab ->
                 BeatsPill(
                     label = tab.label,
                     selected = subTab == tab,
@@ -178,8 +183,10 @@ fun LibraryScreen(
 
         when (subTab) {
             LibrarySubTab.Songs -> {
-                val tracks = remember(songSort, songFilter, libVer) {
-                    BeatsCoreHolder.core.listTracks(songSort, songFilter.trim().ifEmpty { null })
+                val tracks by produceState(initialValue = emptyList<FfiTrack>(), songSort, songFilter, libVer) {
+                    val f = songFilter.trim().ifEmpty { null }
+                    if (f != null) delay(200)
+                    value = LibraryRepository.listTracks(songSort, f)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
@@ -187,12 +194,12 @@ fun LibraryScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column {
-                        Text("Songs", color = BeatsColors.Chalk, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.ui_songs), color = BeatsColors.Chalk, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                         Text("${tracks.size} tracks", color = BeatsColors.Ash, fontSize = 13.5.sp)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         BeatsPill(
-                            label = "Shuffle",
+                            label = stringResource(R.string.ui_shuffle),
                             small = true,
                             onClick = {
                                 if (tracks.isNotEmpty()) {
@@ -201,7 +208,7 @@ fun LibraryScreen(
                             },
                         )
                         BeatsPill(
-                            label = "Play All",
+                            label = stringResource(R.string.ui_play_all),
                             selected = true,
                             small = true,
                             onClick = {
@@ -232,7 +239,7 @@ fun LibraryScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.padding(bottom = 10.dp),
                 ) {
-                    items(sorts) { (s, label) ->
+                    items(sorts, key = { it.first.name }) { (s, label) ->
                         BeatsPill(
                             label = label,
                             selected = songSort == s,
@@ -267,18 +274,18 @@ fun LibraryScreen(
             }
 
             LibrarySubTab.Playlists -> {
-                val playlists = remember(libVer) { BeatsCoreHolder.core.listPlaylists() }
+                val playlists by produceState(initialValue = emptyList(), libVer) { value = LibraryRepository.listPlaylists() }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column {
-                        Text("Playlists", color = BeatsColors.Chalk, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.ui_playlists), color = BeatsColors.Chalk, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                         Text("${playlists.size} saved", color = BeatsColors.Ash, fontSize = 13.5.sp)
                     }
                     BeatsPill(
-                        label = "+ New",
+                        label = stringResource(R.string.ui_new),
                         selected = true,
                         small = true,
                         onClick = {
@@ -296,8 +303,9 @@ fun LibraryScreen(
                         onConfirm = {
                             val name = newPlaylistDraft.trim()
                             if (name.isNotEmpty()) {
-                                runCatching { BeatsCoreHolder.core.createPlaylist(name) }
-                                BeatsCoreHolder.refreshLibrary()
+                                BeatsCoreHolder.runCoreWrite("Playlist", afterWrite = { BeatsCoreHolder.refreshLibrary() }) { core ->
+                                    core.createPlaylist(name)
+                                }
                             }
                             creatingPlaylist = false
                         },
@@ -312,9 +320,6 @@ fun LibraryScreen(
                     contentPadding = PaddingValues(bottom = 14.dp),
                 ) {
                     items(playlists, key = { it.id }) { pl ->
-                        val firstId = remember(pl.id, libVer) {
-                            runCatching { BeatsCoreHolder.core.getPlaylistTracks(pl.id).firstOrNull()?.id }.getOrNull()
-                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -325,7 +330,7 @@ fun LibraryScreen(
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            TrackArtwork(trackId = firstId, size = 48.dp, cornerRadius = 8.dp)
+                            TrackArtwork(trackId = pl.sampleTrackId, size = 48.dp, cornerRadius = 8.dp)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -345,7 +350,7 @@ fun LibraryScreen(
                             }
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                contentDescription = "Open",
+                                contentDescription = stringResource(R.string.ui_open),
                                 tint = BeatsColors.Ash,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -355,9 +360,9 @@ fun LibraryScreen(
             }
 
             LibrarySubTab.Albums -> {
-                val albums = remember(libVer) { BeatsCoreHolder.core.listAlbums() }
+                val albums by produceState(initialValue = emptyList(), libVer) { value = LibraryRepository.listAlbums() }
                 Text(
-                    text = "Albums",
+                    text = stringResource(R.string.ui_albums),
                     color = BeatsColors.Chalk,
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
@@ -408,9 +413,9 @@ fun LibraryScreen(
             }
 
             LibrarySubTab.Artists -> {
-                val artists = remember(libVer) { BeatsCoreHolder.core.listArtists() }
+                val artists by produceState(initialValue = emptyList(), libVer) { value = LibraryRepository.listArtists() }
                 Text(
-                    text = "Artists",
+                    text = stringResource(R.string.ui_artists),
                     color = BeatsColors.Chalk,
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
@@ -465,14 +470,14 @@ fun LibraryScreen(
             }
 
             LibrarySubTab.Genres -> {
-                val genres = remember(libVer) { BeatsCoreHolder.core.listGenres() }
+                val genres by produceState(initialValue = emptyList(), libVer) { value = LibraryRepository.listGenres() }
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(bottom = 14.dp),
                 ) {
                     item {
                         Text(
-                            text = "Genres",
+                            text = stringResource(R.string.ui_genres),
                             color = BeatsColors.Chalk,
                             fontSize = 24.sp,
                             fontWeight = FontWeight.Bold,
@@ -504,21 +509,21 @@ fun LibraryScreen(
             }
 
             LibrarySubTab.Folders -> {
-                val folders = remember(libVer) { BeatsCoreHolder.core.listFolders() }
+                val folders by produceState(initialValue = emptyList(), libVer) { value = LibraryRepository.listFolders() }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Folders", color = BeatsColors.Chalk, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.ui_folders), color = BeatsColors.Chalk, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         BeatsPill(
-                            label = "Rescan",
+                            label = stringResource(R.string.ui_rescan),
                             small = true,
-                            onClick = { BeatsCoreHolder.core.startRescan() },
+                            onClick = { BeatsCoreHolder.runCoreWrite("Library") { core -> core.startRescan() } },
                         )
                         BeatsPill(
-                            label = "+ Add Folder",
+                            label = stringResource(R.string.ui_add_folder),
                             selected = true,
                             small = true,
                             onClick = onPickFolder,
@@ -556,13 +561,14 @@ fun LibraryScreen(
                                 )
                             }
                             BeatsPill(
-                                label = "Remove",
+                                label = stringResource(R.string.ui_remove),
                                 small = true,
                                 textColorOverride = BeatsColors.MutedRose,
                                 onClick = {
                                     BeatsCoreHolder.unregisterSafFolder(f.path)
-                                    runCatching { BeatsCoreHolder.core.removeFolder(f.path) }
-                                    BeatsCoreHolder.refreshLibrary()
+                                    BeatsCoreHolder.runCoreWrite("Folder", afterWrite = { BeatsCoreHolder.refreshLibrary() }) { core ->
+                                        core.removeFolder(f.path)
+                                    }
                                 },
                             )
                         }
@@ -572,7 +578,7 @@ fun LibraryScreen(
 
             LibrarySubTab.SmartLists -> {
                 Text(
-                    text = "Smart Lists",
+                    text = stringResource(R.string.ui_smart_lists),
                     color = BeatsColors.Chalk,
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
@@ -584,8 +590,8 @@ fun LibraryScreen(
                     contentPadding = PaddingValues(bottom = 14.dp),
                 ) {
                     items(AllSmartLists, key = { it.kind.name }) { sl ->
-                        val count = remember(libVer, sl.kind) {
-                            BeatsCoreHolder.core.listSmartList(sl.kind).size
+                        val count by produceState(initialValue = 0, libVer, sl.kind) {
+                            value = LibraryRepository.getSmartListCount(sl.kind)
                         }
                         Row(
                             modifier = Modifier
@@ -638,13 +644,13 @@ private fun DetailScreen(
     var renaming by remember(target) { mutableStateOf(false) }
     var renameDraft by remember(target) { mutableStateOf(playlistName) }
 
-    val tracks = remember(target, libVer) {
-        when (target) {
-            is DetailTarget.Album -> BeatsCoreHolder.core.listAlbumTracks(target.album, target.albumArtist)
-            is DetailTarget.Artist -> BeatsCoreHolder.core.listArtistTracks(target.artist)
-            is DetailTarget.Genre -> BeatsCoreHolder.core.listGenreTracks(target.genre)
-            is DetailTarget.Playlist -> BeatsCoreHolder.core.getPlaylistTracks(target.playlistId)
-            is DetailTarget.Smart -> BeatsCoreHolder.core.listSmartList(target.kind)
+    val tracks by produceState(initialValue = emptyList<FfiTrack>(), target, libVer) {
+        value = when (target) {
+            is DetailTarget.Album -> LibraryRepository.listAlbumTracks(target.album, target.albumArtist)
+            is DetailTarget.Artist -> LibraryRepository.listArtistTracks(target.artist)
+            is DetailTarget.Genre -> LibraryRepository.listGenreTracks(target.genre)
+            is DetailTarget.Playlist -> LibraryRepository.getPlaylistTracks(target.playlistId)
+            is DetailTarget.Smart -> LibraryRepository.listSmartList(target.kind)
         }
     }
 
@@ -686,21 +692,22 @@ private fun DetailScreen(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                        contentDescription = "Back",
+                        contentDescription = stringResource(R.string.ui_back),
                         tint = BeatsColors.ChalkSoft,
                         modifier = Modifier.size(20.dp),
                     )
-                    Text("Back", color = BeatsColors.ChalkSoft, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(stringResource(R.string.ui_back), color = BeatsColors.ChalkSoft, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
 
                 if (target is DetailTarget.Playlist) {
                     BeatsPill(
-                        label = "Delete",
+                        label = stringResource(R.string.ui_delete),
                         small = true,
                         textColorOverride = BeatsColors.MutedRose,
                         onClick = {
-                            runCatching { BeatsCoreHolder.core.deletePlaylist(target.playlistId) }
-                            BeatsCoreHolder.refreshLibrary()
+                            BeatsCoreHolder.runCoreWrite("Playlist", afterWrite = { BeatsCoreHolder.refreshLibrary() }) { core ->
+                                core.deletePlaylist(target.playlistId)
+                            }
                             onBack()
                         },
                     )
@@ -729,9 +736,10 @@ private fun DetailScreen(
                         onConfirm = {
                             val newName = renameDraft.trim()
                             if (newName.isNotEmpty()) {
-                                runCatching { BeatsCoreHolder.core.renamePlaylist(target.playlistId, newName) }
                                 playlistName = newName
-                                BeatsCoreHolder.refreshLibrary()
+                                BeatsCoreHolder.runCoreWrite("Playlist", afterWrite = { BeatsCoreHolder.refreshLibrary() }) { core ->
+                                    core.renamePlaylist(target.playlistId, newName)
+                                }
                             }
                             renaming = false
                         },
@@ -762,7 +770,7 @@ private fun DetailScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Edit,
-                                    contentDescription = "Rename playlist",
+                                    contentDescription = stringResource(R.string.ui_rename_playlist),
                                     tint = BeatsColors.Ash,
                                     modifier = Modifier.size(17.dp),
                                 )
@@ -780,7 +788,7 @@ private fun DetailScreen(
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     BeatsPill(
-                        label = "Play All",
+                        label = stringResource(R.string.ui_play_all),
                         selected = true,
                         onClick = {
                             if (tracks.isNotEmpty()) {
@@ -789,7 +797,7 @@ private fun DetailScreen(
                         },
                     )
                     BeatsPill(
-                        label = "Shuffle",
+                        label = stringResource(R.string.ui_shuffle),
                         onClick = {
                             if (tracks.isNotEmpty()) {
                                 BeatsCoreHolder.playTrackList(tracks.map { it.id }, 0, shuffle = true)
@@ -803,7 +811,7 @@ private fun DetailScreen(
         if (tracks.isEmpty()) {
             item {
                 Text(
-                    text = "No tracks in this collection yet. Long-press any song to add tracks here.",
+                    text = stringResource(R.string.ui_no_tracks_in_this_collection_yet_long_pres),
                     color = BeatsColors.Ash,
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center,
@@ -883,7 +891,7 @@ private fun InlineEditRow(
         ) {
             Icon(
                 imageVector = Icons.Rounded.Close,
-                contentDescription = "Cancel",
+                contentDescription = stringResource(R.string.ui_cancel),
                 tint = BeatsColors.Ash,
                 modifier = Modifier.size(16.dp),
             )
@@ -898,7 +906,7 @@ private fun InlineEditRow(
         ) {
             Icon(
                 imageVector = Icons.Rounded.Check,
-                contentDescription = "Save",
+                contentDescription = stringResource(R.string.ui_save),
                 tint = if (canConfirm) BeatsColors.VoidBlack else BeatsColors.AshDim,
                 modifier = Modifier.size(17.dp),
             )
@@ -912,15 +920,15 @@ private fun EmptyLibraryHint(onPickFolder: () -> Unit) {
         modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("No music folders scanned yet", color = BeatsColors.Chalk, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Text(stringResource(R.string.ui_no_music_folders_scanned_yet), color = BeatsColors.Chalk, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Pick a folder on your device to index FLAC, Opus, MP3, AAC, WAV, and ALAC files.",
+            text = stringResource(R.string.ui_pick_a_folder_on_your_device_to_index_flac),
             color = BeatsColors.Ash,
             fontSize = 13.5.sp,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(14.dp))
-        BeatsPill(label = "+ Add Folder", selected = true, onClick = onPickFolder)
+        BeatsPill(label = stringResource(R.string.ui_add_folder), selected = true, onClick = onPickFolder)
     }
 }

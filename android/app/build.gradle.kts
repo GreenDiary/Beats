@@ -24,8 +24,8 @@ android {
         applicationId = "com.greendiary.beats"
         minSdk = 33
         targetSdk = 35
-        versionCode = envVersionCode ?: 10003
-        versionName = envVersionName.ifEmpty { "1.0.3" }
+        versionCode = envVersionCode ?: 10004
+        versionName = envVersionName.ifEmpty { "1.0.4" }
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -40,6 +40,18 @@ android {
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
             }
+        }
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("github") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_SELF_UPDATER", "true")
+        }
+        create("play") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_SELF_UPDATER", "false")
         }
     }
 
@@ -107,4 +119,7 @@ dependencies {
 
     implementation("net.java.dev.jna:jna:5.17.0@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

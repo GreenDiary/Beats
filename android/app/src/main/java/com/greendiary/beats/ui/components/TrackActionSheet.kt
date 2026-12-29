@@ -1,5 +1,7 @@
 package com.greendiary.beats.ui.components
 
+import androidx.compose.ui.res.stringResource
+import com.greendiary.beats.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -135,7 +138,7 @@ fun TrackActionSheet(
                 if (currentPlaylistId != null && onRemoveFromPlaylist != null) {
                     ActionSheetRow(
                         icon = Icons.Rounded.DeleteOutline,
-                        label = "Remove from Playlist",
+                        label = stringResource(R.string.ui_remove_from_playlist),
                         tint = BeatsColors.MutedRose,
                     ) {
                         onRemoveFromPlaylist(); onDismiss()
@@ -157,11 +160,11 @@ fun TrackActionSheet(
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(8.dp))
-                    BeatsPill(label = "Back", small = true, onClick = { pickingPlaylist = false })
+                    BeatsPill(label = stringResource(R.string.ui_back), small = true, onClick = { pickingPlaylist = false })
                 }
                 if (playlists.isEmpty()) {
                     Text(
-                        text = "No playlists yet. Create one in Library → Playlists.",
+                        text = stringResource(R.string.ui_no_playlists_yet_create_one_in_library_pla),
                         color = BeatsColors.Ash,
                         fontSize = 14.sp,
                         modifier = Modifier.padding(vertical = 16.dp),
@@ -190,7 +193,7 @@ fun TrackActionSheet(
                                     Text(pl.name, color = BeatsColors.Chalk, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                                     Text("${pl.trackCount} tracks", color = BeatsColors.Ash, fontSize = 13.sp)
                                 }
-                                BeatsPill(label = "+ Add", small = true, onClick = {
+                                BeatsPill(label = stringResource(R.string.ui_add), small = true, onClick = {
                                     onAddToPlaylist(pl.id)
                                     onDismiss()
                                 })
@@ -213,6 +216,7 @@ private fun ActionSheetRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 12.dp),

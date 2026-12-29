@@ -2,6 +2,7 @@ package com.greendiary.beats.core
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -15,6 +16,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 data class UpdateInfo(
     val latestTag: String,
@@ -23,11 +25,13 @@ data class UpdateInfo(
     val apkDownloadUrl: String? = null,
     val apkSizeBytes: Long = 0L,
     val hasAndroidRelease: Boolean = true,
+    val apkSha256: String? = null,
 )
 
 enum class InstallLaunchResult {
     LAUNCHED_INSTALLER,
     NEEDS_UNKNOWN_SOURCES_PERMISSION,
+    VERIFICATION_FAILED,
     FAILED,
 }
 
@@ -114,6 +118,8 @@ object UpdateChecker {
                 val rawUrl = bestRelease.optString("html_url", "$GITHUB_REPO_URL/releases").trim()
                 val safeUrl = sanitizeGithubUrl(rawUrl)
                 val (apkUrl, apkSize) = findApkAsset(bestRelease)
+                val releaseBody = bestRelease.optString("body", "")
+                val expectedSha256 = extractSha256FromReleaseBody(releaseBody)
 
                 UpdateInfo(
                     latestTag = bestTag,
@@ -122,6 +128,7 @@ object UpdateChecker {
                     apkDownloadUrl = apkUrl,
                     apkSizeBytes = apkSize,
                     hasAndroidRelease = true,
+                    apkSha256 = expectedSha256,
                 )
             } finally {
                 conn.disconnect()
@@ -137,6 +144,7 @@ object UpdateChecker {
         context: Context,
         downloadUrl: String,
         expectedSize: Long,
+        expectedSha256: String? = null,
         onProgress: (Float) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
@@ -193,6 +201,7 @@ object UpdateChecker {
                 var lastPct = -1
                 val header = ByteArray(4)
                 var headerRead = 0
+                val sha256 = MessageDigest.getInstance("SHA-256")
                 activeConn.inputStream.use { input ->
                     FileOutputStream(tmpFile).use { output ->
                         val buf = ByteArray(16 * 1024)
@@ -204,6 +213,7 @@ object UpdateChecker {
                                 System.arraycopy(buf, 0, header, headerRead, take)
                                 headerRead += take
                             }
+                            sha256.update(buf, 0, n)
                             downloaded += n
                             if (downloaded > MAX_APK_BYTES) {
                                 error("Downloaded APK exceeded safety limit")
@@ -233,6 +243,16 @@ object UpdateChecker {
                     tmpFile.delete()
                     error("APK size mismatch (got $downloaded, expected $expectedSize)")
                 }
+                val expectedClean = expectedSha256?.trim().orEmpty()
+                if (!isValidSha256Hex(expectedClean)) {
+                    tmpFile.delete()
+                    error("Release is missing a verified APK SHA-256 digest")
+                }
+                val actualSha256 = bytesToHex(sha256.digest())
+                if (!actualSha256.equals(expectedClean, ignoreCase = true)) {
+                    tmpFile.delete()
+                    error("APK SHA-256 digest mismatch")
+                }
                 if (finalFile.exists()) finalFile.delete()
                 if (!tmpFile.renameTo(finalFile)) {
                     tmpFile.copyTo(finalFile, overwrite = true)
@@ -250,8 +270,38 @@ object UpdateChecker {
      * Launches Android's system package installer for a downloaded APK via FileProvider.
      * If "Install unknown apps" is not yet granted for Beats, opens the per-app permission screen.
      */
+    /**
+     * Verifies the downloaded APK's package name, strictly higher versionCode, and signing
+     * certificate fingerprint against the currently installed Beats package.
+     */
+    fun verifyApkIntegrity(context: Context, apkFile: File): Result<Unit> = runCatching {
+        require(apkFile.exists() && apkFile.length() > 0L) { "APK file missing" }
+        val pm = context.packageManager
+        val flags = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+        val installed = pm.getPackageInfo(context.packageName, flags)
+        val candidate = pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            ?: error("Could not parse downloaded APK metadata")
+        require(candidate.packageName == context.packageName) {
+            "APK package mismatch: ${candidate.packageName}"
+        }
+        require(isVersionCodeUpgrade(installed.longVersionCode, candidate.longVersionCode)) {
+            "APK versionCode (${candidate.longVersionCode}) is not newer than installed (${installed.longVersionCode})"
+        }
+        val installedSigners = installed.signingInfo?.apkContentsSigners
+            ?.map { sha256Hex(it.toByteArray()) }?.toSet().orEmpty()
+        val candidateSigners = candidate.signingInfo?.apkContentsSigners
+            ?.map { sha256Hex(it.toByteArray()) }?.toSet().orEmpty()
+        require(signerDigestsMatch(installedSigners, candidateSigners)) {
+            "APK signing certificate does not match installed app"
+        }
+    }
+
     fun installApk(context: Context, apkFile: File): InstallLaunchResult {
         if (!apkFile.exists()) return InstallLaunchResult.FAILED
+        if (verifyApkIntegrity(context, apkFile).isFailure) {
+            runCatching { apkFile.delete() }
+            return InstallLaunchResult.VERIFICATION_FAILED
+        }
         if (!context.packageManager.canRequestPackageInstalls()) {
             val settingsIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -303,18 +353,18 @@ object UpdateChecker {
         }
     }
 
-    private fun isRemoteNewer(remoteTag: String, current: String): Boolean {
+    internal fun isRemoteNewer(remoteTag: String, current: String): Boolean {
         return compareSemver(parseSemver(remoteTag), parseSemver(current)) > 0
     }
 
-    private fun compareSemver(a: IntArray, b: IntArray): Int {
+    internal fun compareSemver(a: IntArray, b: IntArray): Int {
         for (i in 0..2) {
             if (a[i] != b[i]) return a[i].compareTo(b[i])
         }
         return 0
     }
 
-    private fun parseSemver(raw: String): IntArray {
+    internal fun parseSemver(raw: String): IntArray {
         val trimmed = raw.trim()
         val stripped = when {
             trimmed.startsWith(ANDROID_TAG_PREFIX, ignoreCase = true) ->
@@ -327,4 +377,24 @@ object UpdateChecker {
         val parts = core.split(".")
         return IntArray(3) { idx -> parts.getOrNull(idx)?.toIntOrNull() ?: 0 }
     }
+
+    internal fun isVersionCodeUpgrade(installedCode: Long, candidateCode: Long): Boolean =
+        candidateCode > installedCode
+
+    internal fun signerDigestsMatch(installed: Set<String>, candidate: Set<String>): Boolean =
+        installed.isNotEmpty() && candidate.isNotEmpty() && installed.intersect(candidate).isNotEmpty()
+
+    internal fun isValidSha256Hex(value: String): Boolean =
+        value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+
+    internal fun extractSha256FromReleaseBody(body: String): String? {
+        val regex = Regex("""(?i)sha-?256\s*[:=]\s*`?([0-9a-f]{64})`?""")
+        return regex.find(body)?.groupValues?.getOrNull(1)?.uppercase()
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        bytesToHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+    private fun bytesToHex(bytes: ByteArray): String =
+        bytes.joinToString("") { "%02X".format(it) }
 }

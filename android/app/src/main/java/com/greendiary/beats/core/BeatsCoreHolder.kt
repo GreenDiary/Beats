@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -16,12 +15,13 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import android.util.LruCache
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
-import androidx.palette.graphics.Palette
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -33,7 +33,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import uniffi.beats_android_ffi.BeatsCoreHandle
 import uniffi.beats_android_ffi.BeatsEventListener
 import uniffi.beats_android_ffi.FfiAudioSettings
@@ -44,7 +43,6 @@ import uniffi.beats_android_ffi.FfiPlaybackSnapshot
 import uniffi.beats_android_ffi.FfiRepeatMode
 import uniffi.beats_android_ffi.FfiSleepMode
 import uniffi.beats_android_ffi.FfiTrack
-import java.io.ByteArrayOutputStream
 
 data class ScanProgressState(
     val running: Boolean = false,
@@ -52,8 +50,21 @@ data class ScanProgressState(
     val total: Int = 0,
 )
 
+sealed interface InitState {
+    data object Loading : InitState
+    data object Ready : InitState
+    data class Failed(val error: String) : InitState
+}
+
 object BeatsCoreHolder {
+    private val DefaultAmbientColor = Color(0xFF702256)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val coreWriteDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val coreWriteScope = CoroutineScope(SupervisorJob() + coreWriteDispatcher)
+
+    private val _initState = MutableStateFlow<InitState>(InitState.Loading)
+    val initState: StateFlow<InitState> = _initState.asStateFlow()
 
     @Volatile
     var isReady = false
@@ -66,20 +77,65 @@ object BeatsCoreHolder {
     private var initialized: Boolean
         get() = isReady
         set(v) { isReady = v }
+
+    private val initLock = Any()
+    @Volatile
+    private var initStarted = false
+
     private lateinit var appContext: Context
     private lateinit var audioManager: AudioManager
     private val wakeLockLock = Any()
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wakeLockAcquiredAtMs: Long = 0L
+    private enum class PendingTransportCmd { PLAY, PAUSE, TOGGLE_PLAY_PAUSE, NEXT, PREV }
+
+    private val pendingTransportLock = Any()
+    private val pendingTransportCmds = ArrayDeque<PendingTransportCmd>()
+    private val uiVisible = AtomicBoolean(true)
+
+    private fun enqueuePendingTransport(cmd: PendingTransportCmd) {
+        synchronized(pendingTransportLock) {
+            if (pendingTransportCmds.size >= 8) pendingTransportCmds.removeFirst()
+            pendingTransportCmds.addLast(cmd)
+        }
+        BeatsDiagnostics.record("INFO", "Transport", "Queued $cmd until core is ready")
+    }
+
+    private fun drainPendingTransportCmds() {
+        val cmds = synchronized(pendingTransportLock) {
+            val copy = pendingTransportCmds.toList()
+            pendingTransportCmds.clear()
+            copy
+        }
+        for (cmd in cmds) {
+            when (cmd) {
+                PendingTransportCmd.PLAY -> play()
+                PendingTransportCmd.PAUSE -> pause()
+                PendingTransportCmd.TOGGLE_PLAY_PAUSE -> togglePlayPause()
+                PendingTransportCmd.NEXT -> nextTrack()
+                PendingTransportCmd.PREV -> prevTrack()
+            }
+        }
+    }
+
+    fun setUiVisible(visible: Boolean) {
+        uiVisible.set(visible)
+    }
+
+    fun retryInitAsync(context: Context) {
+        synchronized(initLock) {
+            if (initialized) return
+            initStarted = false
+        }
+        ensureInitAsync(context)
+    }
     private var focusRequest: AudioFocusRequest? = null
 
-    @Volatile
-    private var resumeAfterFocusLoss = false
+    private val focusMachine = AudioFocusStateMachine()
+    private val sleepTimer = SleepTimerController { SystemClock.elapsedRealtime() }
 
     @Volatile
     private var lastSeekUptimeMs = 0L
-
-    @Volatile
-    private var sleepDeadlineElapsedMs: Long? = null
 
     lateinit var core: BeatsCoreHandle
         private set
@@ -103,8 +159,7 @@ object BeatsCoreHolder {
     private val _positionSec = MutableStateFlow(0.0)
     val positionSec: StateFlow<Double> = _positionSec.asStateFlow()
 
-    private val _sleepRemainingSec = MutableStateFlow<Long?>(null)
-    val sleepRemainingSec: StateFlow<Long?> = _sleepRemainingSec.asStateFlow()
+    val sleepRemainingSec: StateFlow<Long?> = sleepTimer.remainingSec
 
     private val _queue = MutableStateFlow<List<FfiTrack>>(emptyList())
     val queue: StateFlow<List<FfiTrack>> = _queue.asStateFlow()
@@ -117,6 +172,23 @@ object BeatsCoreHolder {
 
     private val _lyricsLoading = MutableStateFlow(false)
     val lyricsLoading: StateFlow<Boolean> = _lyricsLoading.asStateFlow()
+
+    private val _offlineLyricsOnly = MutableStateFlow(false)
+    val offlineLyricsOnly: StateFlow<Boolean> = _offlineLyricsOnly.asStateFlow()
+
+    private const val PREFS_PRIVACY = "beats_privacy_prefs"
+    private const val KEY_OFFLINE_LYRICS = "offline_lyrics_only"
+
+    fun setOfflineLyricsOnly(offline: Boolean) {
+        _offlineLyricsOnly.value = offline
+        if (::appContext.isInitialized) {
+            appContext.getSharedPreferences(PREFS_PRIVACY, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_OFFLINE_LYRICS, offline)
+                .apply()
+        }
+        BeatsDiagnostics.record("INFO", "Privacy", "offlineLyricsOnly=$offline")
+    }
 
     private val _scanProgress = MutableStateFlow(ScanProgressState())
     val scanProgress: StateFlow<ScanProgressState> = _scanProgress.asStateFlow()
@@ -136,59 +208,49 @@ object BeatsCoreHolder {
     private val _artVersion = MutableStateFlow(0L)
     val artVersion: StateFlow<Long> = _artVersion.asStateFlow()
 
-    private val _ambientColor = MutableStateFlow(Color(0xFF702256))
+    private val _ambientColor = MutableStateFlow(DefaultAmbientColor)
     val ambientColor: StateFlow<Color> = _ambientColor.asStateFlow()
 
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val toast: SharedFlow<String> = _toast.asSharedFlow()
 
-    private val artCache = object : LruCache<Long, Bitmap>(24 * 1024) {
-        override fun sizeOf(key: Long, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
-    }
-    private val notifArtCache = object : LruCache<Long, ByteArray>(4 * 1024) {
-        override fun sizeOf(key: Long, value: ByteArray): Int = (value.size / 1024).coerceAtLeast(1)
-    }
-    private val missingArt = HashSet<Long>()
-    private val notifArtInFlight = HashSet<Long>()
+    private val artworkRepo = ArtworkRepository(
+        scope = scope,
+        getCoverArtBytes = { id -> if (initialized) core.getCoverArtBytes(id) else null },
+        getTrackPath = { id -> if (initialized) core.getTrackPath(id) else null },
+        onArtUpdated = { _artVersion.value = _artVersion.value + 1L },
+    )
+
     @Volatile
     private var lastLoadedTrackId: Long? = null
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         if (!initialized) return@OnAudioFocusChangeListener
-        when (change) {
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                resumeAfterFocusLoss = false
-                core.setAudioDucking(false)
-                core.pause()
-                updateWakeLock(false)
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                resumeAfterFocusLoss = _playback.value.isPlaying
-                core.setAudioDucking(false)
-                core.pause()
-                updateWakeLock(false)
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                core.setAudioDucking(true)
-            }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                core.setAudioDucking(false)
-                if (resumeAfterFocusLoss) {
-                    resumeAfterFocusLoss = false
-                    core.play()
-                    updateWakeLock(true)
-                }
-            }
+        val event = when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> FocusEvent.LOSS
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> FocusEvent.LOSS_TRANSIENT
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> FocusEvent.LOSS_TRANSIENT_CAN_DUCK
+            AudioManager.AUDIOFOCUS_GAIN -> FocusEvent.GAIN
+            else -> return@OnAudioFocusChangeListener
         }
+        val reaction = focusMachine.onFocusChange(event, _playback.value.isPlaying)
+        reaction.ducking?.let { core.setAudioDucking(it) }
+        if (reaction.pause) core.pause()
+        if (reaction.play) core.play()
+        reaction.wakeLock?.let { updateWakeLock(it) }
+    }
+
+    private fun handleOutputDisconnected() {
+        val action = focusMachine.onOutputDisconnected(SystemClock.elapsedRealtime())
+        if (action.pause) core.pause()
+        action.wakeLock?.let { updateWakeLock(it) }
+        if (action.reopenOutput) core.reopenOutput()
     }
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && initialized) {
-                resumeAfterFocusLoss = false
-                core.pause()
-                updateWakeLock(false)
-                core.reopenOutput()
+                handleOutputDisconnected()
             }
         }
     }
@@ -225,153 +287,192 @@ object BeatsCoreHolder {
                 )
             }
             if (removedExternal && _playback.value.isPlaying) {
-                resumeAfterFocusLoss = false
-                core.pause()
-                updateWakeLock(false)
-                core.reopenOutput()
+                handleOutputDisconnected()
             }
         }
     }
 
-    @Synchronized
-    fun ensureInit(context: Context) {
+    /**
+     * Non-blocking startup entry point: loads native libraries, opens WAL SQLite,
+     * and restores the previous playback session on `Dispatchers.IO`.
+     */
+    fun ensureInitAsync(context: Context) {
         if (initialized) return
-        appContext = context.applicationContext
-        audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val pm = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Beats:AudioPlayback").apply {
-            setReferenceCounted(false)
+        val appCtx = context.applicationContext
+        synchronized(initLock) {
+            if (initialized || initStarted) return
+            initStarted = true
+            _initState.value = InitState.Loading
         }
+        scope.launch {
+            BeatsDiagnostics.installCrashRecorder(appCtx)
+            _offlineLyricsOnly.value = appCtx.getSharedPreferences(PREFS_PRIVACY, Context.MODE_PRIVATE)
+                .getBoolean(KEY_OFFLINE_LYRICS, false)
+            ensureInit(appCtx)
+        }
+    }
 
-        val listener = object : BeatsEventListener {
-            override fun onPlaybackChanged(snapshot: FfiPlaybackSnapshot) {
-                _playback.value = snapshot
-                if (SystemClock.elapsedRealtime() - lastSeekUptimeMs > 180L) {
-                    _positionSec.value = snapshot.positionSec
-                }
-                if (snapshot.sleepMode == FfiSleepMode.Off) {
-                    sleepDeadlineElapsedMs = null
-                    _sleepRemainingSec.value = null
-                }
-                updateWakeLock(snapshot.isPlaying)
+    fun ensureInit(context: Context) {
+        synchronized(initLock) {
+            if (initialized) return
+            initStarted = true
+            appContext = context.applicationContext
+            audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val pm = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Beats:AudioPlayback").apply {
+                setReferenceCounted(false)
+            }
 
-                val track = snapshot.currentTrack
-                val tid = track?.id
-                if (tid != lastLoadedTrackId) {
-                    lastLoadedTrackId = tid
-                    if (tid != null) {
-                        _lyricsLoading.value = false
-                        loadTrackSidecars(track)
-                    } else {
-                        _lyrics.value = null
-                        _lyricsLoading.value = false
-                        _ambientColor.value = Color(0xFF702256)
+            val listener = object : BeatsEventListener {
+                override fun onPlaybackChanged(snapshot: FfiPlaybackSnapshot) {
+                    _playback.value = snapshot
+                    if (SystemClock.elapsedRealtime() - lastSeekUptimeMs > 180L) {
+                        _positionSec.value = snapshot.positionSec
+                    }
+                    if (snapshot.sleepMode == FfiSleepMode.Off && sleepTimer.isActiveTimer) {
+                        sleepTimer.cancel()
+                    }
+                    updateWakeLock(snapshot.isPlaying)
+
+                    val track = snapshot.currentTrack
+                    val tid = track?.id
+                    if (initialized && tid != lastLoadedTrackId) {
+                        lastLoadedTrackId = tid
+                        saveSessionAsync()
+                        if (tid != null) {
+                            _lyricsLoading.value = false
+                            loadTrackSidecars(track)
+                        } else {
+                            _lyrics.value = null
+                            _lyricsLoading.value = false
+                            _ambientColor.value = DefaultAmbientColor
+                        }
                     }
                 }
-            }
 
-            override fun onQueueChanged(queue: List<FfiTrack>, currentIndex: UInt?) {
-                _queue.value = queue
-                _queueIndex.value = currentIndex?.toInt()
-            }
+                override fun onQueueChanged(queue: List<FfiTrack>, currentIndex: UInt?) {
+                    _queue.value = queue
+                    _queueIndex.value = currentIndex?.toInt()
+                }
 
-            override fun onLyricsLoaded(trackId: Long, lyrics: FfiLyrics?) {
-                if (_playback.value.currentTrack?.id == trackId) {
-                    _lyricsLoading.value = false
-                    if (lyrics != null) {
-                        _lyrics.value = lyrics
+                override fun onLyricsLoaded(trackId: Long, lyrics: FfiLyrics?) {
+                    if (_playback.value.currentTrack?.id == trackId) {
+                        _lyricsLoading.value = false
+                        if (lyrics != null) {
+                            _lyrics.value = lyrics
+                        }
                     }
+                }
+
+                override fun onScanProgress(scanned: UInt, total: UInt, finished: Boolean) {
+                    _scanProgress.value = ScanProgressState(
+                        running = !finished,
+                        scanned = scanned.toInt(),
+                        total = total.toInt(),
+                    )
+                    if (finished) {
+                        clearMissingArtCache()
+                        refreshLibrary()
+                    }
+                }
+
+                override fun onToast(message: String) {
+                    _toast.tryEmit(message)
+                }
+
+                override fun onAudioError(message: String) {
+                    _toast.tryEmit("Audio error: $message")
                 }
             }
 
-            override fun onScanProgress(scanned: UInt, total: UInt, finished: Boolean) {
-                _scanProgress.value = ScanProgressState(
-                    running = !finished,
-                    scanned = scanned.toInt(),
-                    total = total.toInt(),
+            try {
+                runCatching { System.loadLibrary("c++_shared") }
+                core = BeatsCoreHandle(appContext.filesDir.absolutePath, listener)
+                initError = null
+            } catch (t: Throwable) {
+                val err = t.stackTraceToString()
+                initError = err
+                _initState.value = InitState.Failed(err)
+                return
+            }
+
+            runCatching {
+                ContextCompat.registerReceiver(
+                    appContext,
+                    noisyReceiver,
+                    IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
                 )
-                if (finished) {
-                    clearMissingArtCache()
-                    refreshLibrary()
-                }
+            }
+            runCatching {
+                audioManager.registerAudioDeviceCallback(audioDeviceCallback, Handler(Looper.getMainLooper()))
             }
 
-            override fun onToast(message: String) {
-                _toast.tryEmit(message)
-            }
-
-            override fun onAudioError(message: String) {
-                _toast.tryEmit("Audio error: $message")
-            }
-        }
-
-        try {
-            runCatching { System.loadLibrary("c++_shared") }
-            core = BeatsCoreHandle(appContext.filesDir.absolutePath, listener)
-            initError = null
+            // Populate initial snapshots and restore previous session BEFORE marking `initialized = true`
+            // so early transport taps stay queued in `pendingTransportCmds` and are never overwritten.
+            _eqState.value = core.getEqState()
+            _audioSettings.value = core.getAudioSettings()
+            _libraryStats.value = core.getLibraryStats()
+            _libraryVersion.value = _libraryVersion.value + 1L
+            core.restoreSession()
+            val snap = core.getSnapshot()
+            _playback.value = snap
+            _positionSec.value = snap.positionSec
+            _queue.value = core.getQueue()
+            _queueIndex.value = snap.queueIndex?.toInt()
             initialized = true
-        } catch (t: Throwable) {
-            initError = t.stackTraceToString()
-            return
-        }
-
-        runCatching {
-            ContextCompat.registerReceiver(
-                appContext,
-                noisyReceiver,
-                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
-                ContextCompat.RECEIVER_NOT_EXPORTED,
-            )
-        }
-        runCatching {
-            audioManager.registerAudioDeviceCallback(audioDeviceCallback, Handler(Looper.getMainLooper()))
-        }
-
-        refreshEqAndSettings()
-        refreshLibrary()
-        core.restoreSession()
-        val snap = core.getSnapshot()
-        _playback.value = snap
-        _positionSec.value = snap.positionSec
-        _queue.value = core.getQueue()
-        _queueIndex.value = snap.queueIndex?.toInt()
-        snap.currentTrack?.let { restoredTrack ->
-            lastLoadedTrackId = restoredTrack.id
-            loadTrackSidecars(restoredTrack)
-        }
-
-        // Smooth 100ms position ticker while playing (single atomic read in Rust)
-        scope.launch {
-            while (isActive) {
-                if (_playback.value.isPlaying && SystemClock.elapsedRealtime() - lastSeekUptimeMs > 180L) {
-                    _positionSec.value = core.getPositionSec()
-                }
-                delay(100)
+            _initState.value = InitState.Ready
+            snap.currentTrack?.let { restoredTrack ->
+                lastLoadedTrackId = restoredTrack.id
+                loadTrackSidecars(restoredTrack)
             }
-        }
+            drainPendingTransportCmds()
 
-        // Doze-proof 1 Hz sleep timer watchdog using CLOCK_BOOTTIME (SystemClock.elapsedRealtime)
-        scope.launch {
-            while (isActive) {
-                val dl = sleepDeadlineElapsedMs
-                if (dl != null) {
-                    val remMs = dl - SystemClock.elapsedRealtime()
-                    if (remMs <= 0L) {
-                        sleepDeadlineElapsedMs = null
-                        _sleepRemainingSec.value = null
+            // Lifecycle-aware position poller: 100 ms while UI is visible & playing,
+            // 500 ms while UI is visible & paused, and 1000 ms when backgrounded.
+            scope.launch {
+                while (isActive) {
+                    val visible = uiVisible.get()
+                    val playing = _playback.value.isPlaying
+                    if (playing && SystemClock.elapsedRealtime() - lastSeekUptimeMs > 180L) {
+                        _positionSec.value = core.getPositionSec()
+                    }
+                    val intervalMs = when {
+                        visible && playing -> 100L
+                        visible -> 500L
+                        else -> 1000L
+                    }
+                    delay(intervalMs)
+                }
+            }
+
+            // Single authoritative Doze-proof 1 Hz sleep timer, wake-lock renewal & 10s session checkpoint loop
+            scope.launch {
+                var checkpointTicks = 0
+                while (isActive) {
+                    if (sleepTimer.tick()) {
                         core.setSleepTimer(FfiSleepMode.Off)
                         pause()
                         _toast.tryEmit("Sleep timer paused playback")
-                    } else {
-                        _sleepRemainingSec.value = (remMs + 999L) / 1000L
                     }
+                    maybeRenewWakeLock()
+                    if (_playback.value.isPlaying) {
+                        checkpointTicks++
+                        if (checkpointTicks >= 10) {
+                            checkpointTicks = 0
+                            saveSessionAsync()
+                        }
+                    } else {
+                        checkpointTicks = 0
+                    }
+                    delay(1000)
                 }
-                delay(1000)
             }
         }
     }
 
     private fun loadTrackSidecars(track: FfiTrack) {
+        if (!initialized) return
         val tid = track.id
         scope.launch {
             var localLyrics = runCatching { core.getLyricsLocal(tid) }.getOrNull()
@@ -383,7 +484,7 @@ object BeatsCoreHolder {
             }
             if (_playback.value.currentTrack?.id == tid) {
                 _lyrics.value = localLyrics
-                if (localLyrics == null && _audioSettings.value?.autoFetchLyrics != false) {
+                if (localLyrics == null && !_offlineLyricsOnly.value && _audioSettings.value?.autoFetchLyrics != false) {
                     _lyricsLoading.value = true
                     runCatching { core.fetchLyricsAsync(tid, false) }
                         .onFailure { _lyricsLoading.value = false }
@@ -391,20 +492,83 @@ object BeatsCoreHolder {
                     _lyricsLoading.value = false
                 }
             }
-            updateAmbientForTrack(tid)
+            _ambientColor.value = artworkRepo.extractAmbientColor(appContext, tid, DefaultAmbientColor)
             _artVersion.value = _artVersion.value + 1L
         }
     }
 
     fun fetchLyricsManual(trackId: Long) {
         if (!initialized || _lyricsLoading.value) return
+        if (_offlineLyricsOnly.value) {
+            _toast.tryEmit("Offline-only lyrics mode is enabled")
+            return
+        }
         _lyricsLoading.value = true
         scope.launch {
             runCatching { core.fetchLyricsAsync(trackId, true) }
-                .onFailure {
+                .onFailure { err ->
                     _lyricsLoading.value = false
+                    BeatsDiagnostics.recordError("Lyrics", "manual fetch failed", err)
                     _toast.tryEmit("Lyrics fetch failed")
                 }
+        }
+    }
+
+    fun buildDiagnosticsSummary(): Map<String, String> {
+        val map = linkedMapOf(
+            "Initialized" to initialized.toString(),
+            "OfflineLyricsOnly" to _offlineLyricsOnly.value.toString(),
+            "IsPlaying" to _playback.value.isPlaying.toString(),
+            "QueueLength" to _playback.value.queueLen.toString(),
+        )
+        if (initialized) {
+            runCatching { core.getLastError() }.getOrNull()?.let { map["LastNativeError"] = it }
+        }
+        return map
+    }
+
+    /**
+     * Executes a native core / SQLite / settings write off the main thread on `Dispatchers.IO`,
+     * recording any failure in [BeatsDiagnostics] and running [afterWrite] once complete.
+     */
+    fun runCoreWrite(
+        tag: String,
+        afterWrite: (() -> Unit)? = null,
+        block: (BeatsCoreHandle) -> Unit,
+    ) {
+        if (!initialized) return
+        coreWriteScope.launch {
+            runCatching { block(core) }
+                .onSuccess { afterWrite?.invoke() }
+                .onFailure { err -> BeatsDiagnostics.recordError(tag, "core write failed", err) }
+        }
+    }
+
+    /**
+     * Enqueues a non-blocking playback session save on the serial FIFO write lane.
+     * Paired with automatic checkpoints on track change, pause, and every 10 s while playing,
+     * this eliminates UI-thread stalls on pause/close while bounding position loss on hard kill.
+     */
+    fun saveSessionAsync() {
+        if (!initialized) return
+        coreWriteScope.launch {
+            runCatching { core.saveSession() }
+                .onFailure { err -> BeatsDiagnostics.recordError("Session", "saveSession failed", err) }
+        }
+    }
+
+    suspend fun exportBackupJson(): Result<String> = withContext(coreWriteDispatcher) {
+        if (!initialized) return@withContext Result.failure(IllegalStateException("Core not initialized"))
+        runCatching { BeatsBackupManager.exportFromCore(core, _offlineLyricsOnly.value) }
+    }
+
+    suspend fun importBackupJson(rawJson: String): Result<BackupRestoreSummary> = withContext(coreWriteDispatcher) {
+        if (!initialized) return@withContext Result.failure(IllegalStateException("Core not initialized"))
+        BeatsBackupManager.importIntoCore(core, rawJson) { offline ->
+            setOfflineLyricsOnly(offline)
+        }.onSuccess {
+            refreshEqAndSettings()
+            refreshLibrary()
         }
     }
 
@@ -419,16 +583,34 @@ object BeatsCoreHolder {
             val wl = wakeLock ?: return
             runCatching {
                 if (playing) {
-                    if (!wl.isHeld) wl.acquire(4 * 60 * 60 * 1000L)
+                    if (!wl.isHeld) {
+                        wl.acquire(4 * 60 * 60 * 1000L)
+                        wakeLockAcquiredAtMs = SystemClock.elapsedRealtime()
+                    }
                 } else {
                     if (wl.isHeld) wl.release()
+                    wakeLockAcquiredAtMs = 0L
                 }
             }
         }
     }
 
-    private fun requestAudioFocusResult(): Int {
-        if (!initialized) return AudioManager.AUDIOFOCUS_REQUEST_FAILED
+    private fun maybeRenewWakeLock() {
+        if (!_playback.value.isPlaying) return
+        val now = SystemClock.elapsedRealtime()
+        synchronized(wakeLockLock) {
+            val wl = wakeLock ?: return
+            if (wl.isHeld && wakeLockAcquiredAtMs > 0L && now - wakeLockAcquiredAtMs >= 3 * 60 * 60 * 1000L) {
+                runCatching {
+                    wl.acquire(4 * 60 * 60 * 1000L)
+                    wakeLockAcquiredAtMs = now
+                }
+            }
+        }
+    }
+
+    private fun requestFocusOutcome(): FocusRequestOutcome {
+        if (!initialized) return FocusRequestOutcome.FAILED
         val req = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -440,7 +622,11 @@ object BeatsCoreHolder {
             .setOnAudioFocusChangeListener(focusListener)
             .build()
             .also { focusRequest = it }
-        return audioManager.requestAudioFocus(req)
+        return when (audioManager.requestAudioFocus(req)) {
+            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> FocusRequestOutcome.GRANTED
+            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> FocusRequestOutcome.DELAYED
+            else -> FocusRequestOutcome.FAILED
+        }
     }
 
     private fun abandonAudioFocus() {
@@ -450,93 +636,71 @@ object BeatsCoreHolder {
     }
 
     fun play() {
-        if (!initialized) return
-        when (requestAudioFocusResult()) {
-            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
-                resumeAfterFocusLoss = false
-                core.play()
-                updateWakeLock(true)
-            }
-            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
-                resumeAfterFocusLoss = true
-                _toast.tryEmit("Playback will resume after call ends")
-            }
-            else -> {
-                resumeAfterFocusLoss = false
-                _toast.tryEmit("Audio focus unavailable")
-            }
+        if (!initialized) {
+            enqueuePendingTransport(PendingTransportCmd.PLAY)
+            return
         }
+        val action = focusMachine.onPlay(requestFocusOutcome())
+        if (action.executeCoreOp) core.play()
+        action.wakeLock?.let { updateWakeLock(it) }
+        action.toast?.let { _toast.tryEmit(it) }
     }
 
     fun pause() {
-        if (!initialized) return
-        resumeAfterFocusLoss = false
-        core.pause()
-        updateWakeLock(false)
-        abandonAudioFocus()
-        core.saveSession()
+        if (!initialized) {
+            enqueuePendingTransport(PendingTransportCmd.PAUSE)
+            return
+        }
+        val action = focusMachine.onPause()
+        if (action.executeCoreOp) core.pause()
+        action.wakeLock?.let { updateWakeLock(it) }
+        if (action.abandonFocus) abandonAudioFocus()
+        coreWriteScope.launch { runCatching { core.saveSession() } }
     }
 
     fun togglePlayPause() {
-        if (!initialized) return
+        if (!initialized) {
+            enqueuePendingTransport(PendingTransportCmd.TOGGLE_PLAY_PAUSE)
+            return
+        }
         if (_playback.value.isPlaying) pause() else play()
     }
 
     fun syncFromCore() {
         if (!initialized) return
-        val snap = core.getSnapshot()
-        _playback.value = snap
-        if (SystemClock.elapsedRealtime() - lastSeekUptimeMs > 180L) {
-            _positionSec.value = snap.positionSec
+        scope.launch {
+            val snap = core.getSnapshot()
+            _playback.value = snap
+            if (SystemClock.elapsedRealtime() - lastSeekUptimeMs > 180L) {
+                _positionSec.value = snap.positionSec
+            }
+            _queue.value = core.getQueue()
+            _queueIndex.value = snap.queueIndex?.toInt()
         }
-        _queue.value = core.getQueue()
-        _queueIndex.value = snap.queueIndex?.toInt()
     }
 
     fun nextTrack() {
-        if (!initialized) return
-        val wasPlaying = _playback.value.isPlaying
-        when (requestAudioFocusResult()) {
-            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
-                resumeAfterFocusLoss = false
-                core.nextTrack()
-            }
-            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
-                resumeAfterFocusLoss = wasPlaying
-                core.nextTrack()
-                core.pause()
-                updateWakeLock(false)
-                _toast.tryEmit("Switched track — paused during call")
-            }
-            else -> {
-                core.nextTrack()
-                core.pause()
-                updateWakeLock(false)
-            }
+        if (!initialized) {
+            enqueuePendingTransport(PendingTransportCmd.NEXT)
+            return
         }
+        val action = focusMachine.onSkipTrack(_playback.value.isPlaying) { requestFocusOutcome() }
+        if (action.executeCoreOp) core.nextTrack()
+        if (action.pauseAfterOp) core.pause()
+        action.wakeLock?.let { updateWakeLock(it) }
+        action.toast?.let { _toast.tryEmit(it) }
     }
 
     fun prevTrack() {
-        if (!initialized) return
-        val wasPlaying = _playback.value.isPlaying
-        when (requestAudioFocusResult()) {
-            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
-                resumeAfterFocusLoss = false
-                core.prevTrack()
-            }
-            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
-                resumeAfterFocusLoss = wasPlaying
-                core.prevTrack()
-                core.pause()
-                updateWakeLock(false)
-                _toast.tryEmit("Switched track — paused during call")
-            }
-            else -> {
-                core.prevTrack()
-                core.pause()
-                updateWakeLock(false)
-            }
+        if (!initialized) {
+            enqueuePendingTransport(PendingTransportCmd.PREV)
+            return
         }
+        val action = focusMachine.onSkipTrack(_playback.value.isPlaying) { requestFocusOutcome() }
+        if (action.executeCoreOp) core.prevTrack()
+        if (action.pauseAfterOp) core.pause()
+        action.wakeLock?.let { updateWakeLock(it) }
+        action.toast?.let { _toast.tryEmit(it) }
     }
 
     fun seekSec(sec: Double) {
@@ -551,41 +715,21 @@ object BeatsCoreHolder {
     fun setSleepTimer(mode: FfiSleepMode) {
         if (!initialized) return
         when (mode) {
-            is FfiSleepMode.Minutes -> {
-                val secs = mode.mins.toLong() * 60L
-                if (secs > 0L) {
-                    sleepDeadlineElapsedMs = SystemClock.elapsedRealtime() + secs * 1000L
-                    _sleepRemainingSec.value = secs
-                } else {
-                    sleepDeadlineElapsedMs = null
-                    _sleepRemainingSec.value = null
-                }
-            }
-            else -> {
-                sleepDeadlineElapsedMs = null
-                _sleepRemainingSec.value = null
-            }
+            is FfiSleepMode.Minutes -> sleepTimer.setMinutes(mode.mins.toInt())
+            else -> sleepTimer.cancel()
         }
         core.setSleepTimer(mode)
     }
 
     fun playTrackList(trackIds: List<Long>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (!initialized || trackIds.isEmpty()) return
-        when (requestAudioFocusResult()) {
-            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
-                resumeAfterFocusLoss = false
-                core.playTrackList(trackIds, startIndex.coerceAtLeast(0).toUInt(), shuffle)
-            }
-            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
-                resumeAfterFocusLoss = true
-                core.playTrackList(trackIds, startIndex.coerceAtLeast(0).toUInt(), shuffle)
-                core.pause()
-                _toast.tryEmit("Queued — playback will start after call ends")
-            }
-            else -> {
-                _toast.tryEmit("Audio focus unavailable")
-            }
+        val action = focusMachine.onPlayTrackList(requestFocusOutcome())
+        if (action.executeCoreOp) {
+            core.playTrackList(trackIds, startIndex.coerceAtLeast(0).toUInt(), shuffle)
         }
+        if (action.pauseAfterOp) core.pause()
+        action.wakeLock?.let { updateWakeLock(it) }
+        action.toast?.let { _toast.tryEmit(it) }
     }
 
     fun registerSafFolder(fsPath: String, treeUri: Uri) {
@@ -601,121 +745,33 @@ object BeatsCoreHolder {
     }
 
     fun clearMissingArtCache() {
-        synchronized(missingArt) { missingArt.clear() }
+        artworkRepo.clearMissingCache()
+        SafSidecarBridge.clearCache()
     }
 
     fun refreshEqAndSettings() {
         if (!initialized) return
-        _eqState.value = core.getEqState()
-        _audioSettings.value = core.getAudioSettings()
+        scope.launch {
+            _eqState.value = core.getEqState()
+            _audioSettings.value = core.getAudioSettings()
+        }
     }
 
     fun refreshLibrary() {
         if (!initialized) return
-        _libraryStats.value = core.getLibraryStats()
-        _libraryVersion.value = _libraryVersion.value + 1L
+        scope.launch {
+            _libraryStats.value = core.getLibraryStats()
+            _libraryVersion.value = _libraryVersion.value + 1L
+        }
     }
 
-    private fun resolveRawArtBytesSync(trackId: Long): ByteArray? {
-        val embeddedOrFs = runCatching { core.getCoverArtBytes(trackId) }.getOrNull()
-        if (embeddedOrFs != null && embeddedOrFs.isNotEmpty()) return embeddedOrFs
-        val path = runCatching { core.getTrackPath(trackId) }.getOrNull() ?: return null
-        if (path.isBlank()) return null
-        return SafSidecarBridge.findSidecarArtBytes(appContext, path)
-    }
-
-    private fun decodeDownsampledBitmap(bytes: ByteArray, maxDim: Int): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        val w = bounds.outWidth
-        val h = bounds.outHeight
-        if (w <= 0 || h <= 0) return null
-        var sampleSize = 1
-        while (w / sampleSize > maxDim * 2 || h / sampleSize > maxDim * 2) {
-            sampleSize *= 2
-        }
-        val opts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) }.getOrNull()
-    }
-
-    private fun buildBinderSafeNotificationArt(trackId: Long, rawBytes: ByteArray): ByteArray? {
-        // Keep notification artwork well under Android's 1 MB Binder IPC transaction ceiling
-        if (rawBytes.size <= 256 * 1024) {
-            notifArtCache.put(trackId, rawBytes)
-            return rawBytes
-        }
-        val bmp = decodeDownsampledBitmap(rawBytes, 512) ?: return null
-        val compressed = try {
-            val out = ByteArrayOutputStream()
-            bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
-            out.toByteArray()
-        } finally {
-            bmp.recycle()
-        }
-        if (compressed.isNotEmpty()) {
-            notifArtCache.put(trackId, compressed)
-            return compressed
-        }
-        return null
-    }
-
-    suspend fun loadCoverBitmap(trackId: Long): Bitmap? = withContext(Dispatchers.IO) {
-        artCache.get(trackId)?.let { return@withContext it }
-        if (synchronized(missingArt) { missingArt.contains(trackId) }) return@withContext null
-        val bytes = resolveRawArtBytesSync(trackId)
-        if (bytes == null || bytes.isEmpty()) {
-            synchronized(missingArt) { missingArt.add(trackId) }
-            return@withContext null
-        }
-        val bmp = decodeDownsampledBitmap(bytes, 1024)
-        if (bmp != null) {
-            artCache.put(trackId, bmp)
-            if (notifArtCache.get(trackId) == null) {
-                buildBinderSafeNotificationArt(trackId, bytes)
-            }
-        } else {
-            synchronized(missingArt) { missingArt.add(trackId) }
-        }
-        bmp
-    }
-
-    private suspend fun updateAmbientForTrack(trackId: Long) {
-        val bmp = loadCoverBitmap(trackId)
-        if (bmp == null) {
-            _ambientColor.value = Color(0xFF702256)
-            return
-        }
-        val palette = runCatching { Palette.from(bmp).generate() }.getOrNull()
-        val swatch = palette?.vibrantSwatch
-            ?: palette?.lightVibrantSwatch
-            ?: palette?.mutedSwatch
-            ?: palette?.dominantSwatch
-        _ambientColor.value = swatch?.rgb?.let { Color(it) } ?: Color(0xFF702256)
+    suspend fun loadCoverBitmap(trackId: Long): Bitmap? {
+        if (!initialized) return null
+        return artworkRepo.loadCoverBitmap(appContext, trackId)
     }
 
     fun getCoverBytesForNotification(trackId: Long): ByteArray? {
         if (!initialized) return null
-        notifArtCache.get(trackId)?.let { return it }
-        if (synchronized(missingArt) { missingArt.contains(trackId) }) return null
-        val shouldStart = synchronized(notifArtInFlight) { notifArtInFlight.add(trackId) }
-        if (!shouldStart) return null
-        // Resolve off the main thread and refresh MediaSession once ready
-        scope.launch {
-            try {
-                val bytes = resolveRawArtBytesSync(trackId)
-                if (bytes != null && bytes.isNotEmpty()) {
-                    buildBinderSafeNotificationArt(trackId, bytes)
-                    _artVersion.value = _artVersion.value + 1L
-                } else {
-                    synchronized(missingArt) { missingArt.add(trackId) }
-                }
-            } finally {
-                synchronized(notifArtInFlight) { notifArtInFlight.remove(trackId) }
-            }
-        }
-        return null
+        return artworkRepo.getCoverBytesForNotification(appContext, trackId)
     }
 }

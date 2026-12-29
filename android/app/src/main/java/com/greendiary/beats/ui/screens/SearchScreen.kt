@@ -1,5 +1,7 @@
 package com.greendiary.beats.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.greendiary.beats.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +27,7 @@ import kotlinx.coroutines.delay
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.greendiary.beats.core.BeatsCoreHolder
+import com.greendiary.beats.core.LibraryRepository
 import com.greendiary.beats.ui.components.BeatsSearchBox
 import com.greendiary.beats.ui.components.TrackArtwork
 import com.greendiary.beats.ui.components.TrackRow
@@ -63,11 +67,20 @@ fun SearchScreen(
     }
 
     val trimmed = query.trim()
-    val searchResults = remember(trimmed, libVer) {
-        if (trimmed.isNotEmpty()) BeatsCoreHolder.core.searchLibrary(trimmed) else null
+    val searchResults by produceState<uniffi.beats_android_ffi.FfiSearchResults?>(
+        initialValue = null,
+        trimmed,
+        libVer,
+    ) {
+        if (trimmed.isEmpty()) {
+            value = null
+        } else {
+            delay(200)
+            value = LibraryRepository.searchLibrary(trimmed)
+        }
     }
-    val quickSuggestions = remember(libVer) {
-        BeatsCoreHolder.core.listTracks(FfiSongSort.PLAYS, null).take(12)
+    val quickSuggestions by produceState(initialValue = emptyList<FfiTrack>(), libVer) {
+        value = LibraryRepository.listTracks(FfiSongSort.PLAYS, null).take(12)
     }
 
     LazyColumn(
@@ -76,7 +89,7 @@ fun SearchScreen(
     ) {
         item {
             Text(
-                text = "Search",
+                text = stringResource(R.string.ui_search),
                 color = BeatsColors.Chalk,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
@@ -104,9 +117,6 @@ fun SearchScreen(
                     )
                 }
                 items(searchResults.playlists, key = { "pl-${it.id}" }) { pl ->
-                    val firstId = remember(pl.id, libVer) {
-                        runCatching { BeatsCoreHolder.core.getPlaylistTracks(pl.id).firstOrNull()?.id }.getOrNull()
-                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -118,7 +128,7 @@ fun SearchScreen(
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TrackArtwork(trackId = firstId, size = 44.dp, cornerRadius = 8.dp)
+                        TrackArtwork(trackId = pl.sampleTrackId, size = 44.dp, cornerRadius = 8.dp)
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -223,7 +233,7 @@ fun SearchScreen(
         } else {
             item {
                 Text(
-                    text = "Quick suggestions",
+                    text = stringResource(R.string.ui_quick_suggestions),
                     color = BeatsColors.Chalk,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,

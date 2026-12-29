@@ -113,6 +113,8 @@ pub struct LibraryStats {
     pub total_plays: i64,
 }
 
+pub const CURRENT_SCHEMA_VERSION: i32 = 3;
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS tracks(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -207,7 +209,7 @@ impl Library {
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {
-        let write_conn = Connection::open(path).map_err(|e| format!("db open failed: {e}"))?;
+        let mut write_conn = Connection::open(path).map_err(|e| format!("db open failed: {e}"))?;
         let _ = write_conn.execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA busy_timeout=5000;
@@ -216,9 +218,8 @@ impl Library {
              PRAGMA temp_store=MEMORY;
              PRAGMA synchronous=NORMAL;",
         );
-        write_conn
-            .execute_batch(SCHEMA)
-            .map_err(|e| format!("db schema failed: {e}"))?;
+        Self::run_migrations(&mut write_conn)?;
+        let _ = write_conn.execute_batch("PRAGMA foreign_keys=ON;");
         let write_arc = Arc::new(Mutex::new(write_conn));
         // Dedicated WAL read-only connection so UI queries never block on background folder scans/writes
         let read_arc = if path == Path::new(":memory:") {
@@ -238,6 +239,122 @@ impl Library {
             write_conn: write_arc,
             read_conn: read_arc,
         })
+    }
+
+    fn run_migrations(conn: &mut Connection) -> Result<(), String> {
+        let version: i32 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|e| format!("db schema version read failed: {e}"))?;
+        if version > CURRENT_SCHEMA_VERSION {
+            return Err(format!(
+                "database schema version {version} is newer than supported version {CURRENT_SCHEMA_VERSION}"
+            ));
+        }
+        if version < 1 {
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("db migration v1 begin failed: {e}"))?;
+            tx.execute_batch(SCHEMA)
+                .map_err(|e| format!("db migration v1 schema failed: {e}"))?;
+            tx.pragma_update(None, "user_version", 1_i32)
+                .map_err(|e| format!("db migration v1 version update failed: {e}"))?;
+            tx.commit()
+                .map_err(|e| format!("db migration v1 commit failed: {e}"))?;
+        }
+        if version < 2 {
+            // Standard SQLite table-rebuild pattern with foreign_keys toggled outside the transaction.
+            let _ = conn.execute_batch("PRAGMA foreign_keys=OFF;");
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("db migration v2 begin failed: {e}"))?;
+            tx.execute_batch(
+                r#"
+                DELETE FROM playlist_items
+                 WHERE playlist_id NOT IN (SELECT id FROM playlists)
+                    OR track_id NOT IN (SELECT id FROM tracks);
+                DELETE FROM history
+                 WHERE track_id NOT IN (SELECT id FROM tracks);
+
+                CREATE TABLE playlist_items_v2(
+                  playlist_id INTEGER NOT NULL,
+                  track_id INTEGER NOT NULL,
+                  pos INTEGER NOT NULL DEFAULT 0,
+                  PRIMARY KEY (playlist_id, track_id),
+                  FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE,
+                  FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE
+                );
+                INSERT INTO playlist_items_v2(playlist_id, track_id, pos)
+                SELECT playlist_id, track_id, MIN(COALESCE(pos, 0))
+                  FROM playlist_items
+                 GROUP BY playlist_id, track_id;
+                DROP TABLE playlist_items;
+                ALTER TABLE playlist_items_v2 RENAME TO playlist_items;
+
+                CREATE TABLE history_v2(
+                  track_id INTEGER NOT NULL,
+                  ts REAL NOT NULL,
+                  FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE
+                );
+                INSERT INTO history_v2(track_id, ts)
+                SELECT track_id, COALESCE(ts, 0.0) FROM history;
+                DROP TABLE history;
+                ALTER TABLE history_v2 RENAME TO history;
+
+                CREATE INDEX IF NOT EXISTS ix_playlist_items_pos ON playlist_items(playlist_id, pos);
+                CREATE INDEX IF NOT EXISTS ix_history_ts ON history(ts DESC);
+                CREATE INDEX IF NOT EXISTS ix_history_track ON history(track_id);
+                PRAGMA user_version = 2;
+                "#,
+            )
+            .map_err(|e| format!("db migration v2 failed: {e}"))?;
+            tx.commit()
+                .map_err(|e| format!("db migration v2 commit failed: {e}"))?;
+            let _ = conn.execute_batch("PRAGMA foreign_keys=ON;");
+        }
+        if version < 3 {
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("db migration v3 begin failed: {e}"))?;
+            tx.execute_batch(
+                r#"
+                CREATE VIRTUAL TABLE IF NOT EXISTS tracks_fts USING fts5(
+                  title, artist, albumartist, album, genre,
+                  content='tracks',
+                  content_rowid='id',
+                  tokenize='unicode61 remove_diacritics 2'
+                );
+                CREATE TRIGGER IF NOT EXISTS tracks_fts_ai AFTER INSERT ON tracks BEGIN
+                  INSERT INTO tracks_fts(rowid, title, artist, albumartist, album, genre)
+                  VALUES (new.id, COALESCE(new.title,''), COALESCE(new.artist,''), COALESCE(new.albumartist,''), COALESCE(new.album,''), COALESCE(new.genre,''));
+                END;
+                CREATE TRIGGER IF NOT EXISTS tracks_fts_ad AFTER DELETE ON tracks BEGIN
+                  INSERT INTO tracks_fts(tracks_fts, rowid, title, artist, albumartist, album, genre)
+                  VALUES ('delete', old.id, COALESCE(old.title,''), COALESCE(old.artist,''), COALESCE(old.albumartist,''), COALESCE(old.album,''), COALESCE(old.genre,''));
+                END;
+                CREATE TRIGGER IF NOT EXISTS tracks_fts_au AFTER UPDATE ON tracks BEGIN
+                  INSERT INTO tracks_fts(tracks_fts, rowid, title, artist, albumartist, album, genre)
+                  VALUES ('delete', old.id, COALESCE(old.title,''), COALESCE(old.artist,''), COALESCE(old.albumartist,''), COALESCE(old.album,''), COALESCE(old.genre,''));
+                  INSERT INTO tracks_fts(rowid, title, artist, albumartist, album, genre)
+                  VALUES (new.id, COALESCE(new.title,''), COALESCE(new.artist,''), COALESCE(new.albumartist,''), COALESCE(new.album,''), COALESCE(new.genre,''));
+                END;
+                INSERT INTO tracks_fts(tracks_fts) VALUES('rebuild');
+                PRAGMA user_version = 3;
+                "#,
+            )
+            .map_err(|e| format!("db migration v3 failed: {e}"))?;
+            tx.commit()
+                .map_err(|e| format!("db migration v3 commit failed: {e}"))?;
+        }
+        Ok(())
+    }
+
+    pub fn schema_version(&self) -> Result<i32, String> {
+        let conn = self
+            .read_conn
+            .lock()
+            .map_err(|_| "db lock poisoned".to_string())?;
+        conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|e| format!("db schema version read failed: {e}"))
     }
 
     pub fn upsert_track(&self, t: &Track) -> Result<i64, String> {
@@ -392,8 +509,41 @@ impl Library {
         self.query_tracks(sql, [])
     }
 
+    fn build_fts5_query(query: &str) -> Option<String> {
+        let tokens: Vec<String> = query
+            .split_whitespace()
+            .filter_map(|raw| {
+                let cleaned = raw.trim().replace('"', "");
+                if cleaned.is_empty() {
+                    None
+                } else {
+                    Some(format!("\"{cleaned}\"*"))
+                }
+            })
+            .collect();
+        if tokens.is_empty() {
+            None
+        } else {
+            Some(tokens.join(" "))
+        }
+    }
+
     pub fn search_tracks(&self, query: &str) -> Vec<Track> {
-        let q = format!("%{}%", query.trim());
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        if let Some(fts_q) = Self::build_fts5_query(trimmed) {
+            let fts_hits = self.query_tracks(
+                "SELECT t.* FROM tracks t JOIN tracks_fts ON tracks_fts.rowid = t.id WHERE tracks_fts MATCH ?1 ORDER BY bm25(tracks_fts, 4.0, 3.0, 2.0, 2.0, 1.0), t.play_count DESC, t.title COLLATE NOCASE LIMIT 300",
+                params![fts_q],
+            );
+            if !fts_hits.is_empty() {
+                return fts_hits;
+            }
+        }
+        // Fallback to substring LIKE for mid-word fragments or punctuation-only queries
+        let q = format!("%{trimmed}%");
         self.query_tracks(
             "SELECT * FROM tracks WHERE title LIKE ?1 OR artist LIKE ?1 OR album LIKE ?1 OR genre LIKE ?1 ORDER BY play_count DESC, title COLLATE NOCASE LIMIT 300",
             params![q],
@@ -800,6 +950,43 @@ impl Library {
         rows.filter_map(|r| r.ok()).collect()
     }
 
+    /// Returns all playlists paired with their first track ID (cover artwork) in a single SQL query,
+    /// eliminating N+1 per-playlist lookups across Rust FFI and Android Compose lists.
+    pub fn list_playlists_with_cover(&self) -> Vec<(Playlist, Option<i64>)> {
+        let Ok(conn) = self.read_conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            r#"
+            SELECT p.id, p.name, p.created, COALESCE(p.description,''), p.origin, p.link, p.thumb, p.synced,
+                   (SELECT COUNT(*) FROM playlist_items pi WHERE pi.playlist_id = p.id) AS cnt,
+                   (SELECT pi2.track_id FROM playlist_items pi2 WHERE pi2.playlist_id = p.id ORDER BY pi2.pos ASC LIMIT 1) AS sample_tid
+            FROM playlists p
+            ORDER BY p.created DESC
+            "#,
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            let pl = Playlist {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                created: r.get::<_, Option<f64>>(2)?.unwrap_or(0.0),
+                description: r.get(3)?,
+                origin: r.get(4)?,
+                link: r.get(5)?,
+                thumb: r.get(6)?,
+                synced: r.get(7)?,
+                count: r.get::<_, i64>(8)? as usize,
+            };
+            let sample: Option<i64> = r.get(9)?;
+            Ok((pl, sample))
+        }) else {
+            return Vec::new();
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
     /// Returns playlists ordered by most recently played track inside each playlist (falling back to creation time),
     /// paired with a sample track ID for rendering playlist cover artwork.
     pub fn list_recent_playlists(&self, limit: usize) -> Vec<(Playlist, Option<i64>)> {
@@ -1157,5 +1344,207 @@ mod tests {
         let remaining: Vec<i64> = lib.playlist_tracks(pid).into_iter().map(|t| t.id).collect();
         assert_eq!(remaining, vec![ids[0], ids[2]]);
         assert!(!lib.remove_from_playlist(pid, ids[1]));
+    }
+
+    fn temp_db_path(label: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "beats_db_{label}_{}_{n}.sqlite",
+            std::process::id()
+        ))
+    }
+
+    fn cleanup_db(path: &Path) {
+        let _ = std::fs::remove_file(path);
+        let mut wal = path.as_os_str().to_os_string();
+        wal.push("-wal");
+        let _ = std::fs::remove_file(std::path::PathBuf::from(wal));
+        let mut shm = path.as_os_str().to_os_string();
+        shm.push("-shm");
+        let _ = std::fs::remove_file(std::path::PathBuf::from(shm));
+    }
+
+    #[test]
+    fn fresh_database_sets_current_schema_version() {
+        let lib = Library::open(Path::new(":memory:")).expect("open in-memory db");
+        assert_eq!(lib.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+        let track = Track {
+            path: "/music/test.flac".into(),
+            source: "local".into(),
+            title: "Test Song".into(),
+            artist: "Test Artist".into(),
+            album: "Test Album".into(),
+            codec: "FLAC".into(),
+            lossless: true,
+            samplerate: 44_100,
+            bitdepth: 16,
+            channels: 2,
+            ..Default::default()
+        };
+        let id = lib.upsert_track(&track).expect("upsert track");
+        assert!(id > 0);
+        let loaded = lib.get_track(id).expect("get track");
+        assert_eq!(loaded.title, "Test Song");
+    }
+
+    #[test]
+    fn migrates_shipped_v0_database_preserving_data() {
+        let path = temp_db_path("v0_upgrade");
+        cleanup_db(&path);
+        {
+            // Simulate a shipped Beats v1.0.0-v1.0.3 DB with PRAGMA user_version = 0
+            let conn = Connection::open(&path).expect("create legacy db");
+            conn.execute_batch(SCHEMA).expect("create legacy schema");
+            conn.execute(
+                "INSERT INTO tracks (path, title, artist, album, codec, lossless, play_count, favorite)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 1, 7, 1)",
+                params!["/music/legacy.flac", "Legacy Track", "Artist A", "Album A", "FLAC"],
+            )
+            .expect("insert legacy track");
+            let tid: i64 = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO playlists (name, created) VALUES (?1, ?2)",
+                params!["Roadtrip", 1_700_000_000.0_f64],
+            )
+            .expect("insert legacy playlist");
+            let pid: i64 = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO playlist_items (playlist_id, track_id, pos) VALUES (?1, ?2, 0)",
+                params![pid, tid],
+            )
+            .expect("insert legacy playlist item");
+            conn.execute(
+                "INSERT INTO history (track_id, ts) VALUES (?1, ?2)",
+                params![tid, 1_700_000_100.0_f64],
+            )
+            .expect("insert legacy history");
+            let uv: i32 = conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(uv, 0);
+        }
+
+        let lib = Library::open(&path).expect("migrate legacy db");
+        assert_eq!(lib.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+        let tracks = lib.all_tracks("title");
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].title, "Legacy Track");
+        assert_eq!(tracks[0].play_count, 7);
+        assert!(tracks[0].favorite);
+        let playlists = lib.list_playlists();
+        assert_eq!(playlists.len(), 1);
+        assert_eq!(playlists[0].name, "Roadtrip");
+        assert_eq!(playlists[0].count, 1);
+        drop(lib);
+
+        // Re-opening after migration must be completely idempotent
+        let lib2 = Library::open(&path).expect("reopen migrated db");
+        assert_eq!(lib2.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+        assert_eq!(lib2.all_tracks("title").len(), 1);
+        drop(lib2);
+        cleanup_db(&path);
+    }
+
+    #[test]
+    fn rejects_future_schema_version() {
+        let path = temp_db_path("future_ver");
+        cleanup_db(&path);
+        {
+            let conn = Connection::open(&path).expect("create future db");
+            conn.pragma_update(None, "user_version", 999_i32)
+                .expect("set future user_version");
+        }
+        let err = Library::open(&path)
+            .err()
+            .expect("expected error for future schema version");
+        assert!(err.contains("999"));
+        cleanup_db(&path);
+    }
+
+    #[test]
+    fn migration_v2_cleans_orphans_and_enforces_cascade() {
+        let tmp = std::env::temp_dir().join(format!("beats_mig_v2_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        {
+            // Seed a legacy v1 database with orphan rows and duplicate playlist_items
+            let conn = Connection::open(&tmp).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute(
+                "INSERT INTO tracks(id, path, source, title, artist) VALUES (1, '/a.flac', 'local', 'Alpha', 'Artist')",
+                [],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO playlists(id, name, created) VALUES (10, 'Mix', 1.0)",
+                [],
+            ).unwrap();
+            // Valid + duplicate + orphan playlist_items
+            conn.execute("INSERT INTO playlist_items(playlist_id, track_id, pos) VALUES (10, 1, 2)", []).unwrap();
+            conn.execute("INSERT INTO playlist_items(playlist_id, track_id, pos) VALUES (10, 1, 0)", []).unwrap();
+            conn.execute("INSERT INTO playlist_items(playlist_id, track_id, pos) VALUES (999, 1, 0)", []).unwrap();
+            conn.execute("INSERT INTO playlist_items(playlist_id, track_id, pos) VALUES (10, 888, 1)", []).unwrap();
+            // Valid + orphan history
+            conn.execute("INSERT INTO history(track_id, ts) VALUES (1, 100.0)", []).unwrap();
+            conn.execute("INSERT INTO history(track_id, ts) VALUES (888, 101.0)", []).unwrap();
+            conn.execute_batch("PRAGMA user_version = 1;").unwrap();
+        }
+        let lib = Library::open(&tmp).expect("open upgraded db");
+        assert_eq!(lib.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+        let pls = lib.list_playlists_with_cover();
+        assert_eq!(pls.len(), 1);
+        assert_eq!(pls[0].0.count, 1);
+        assert_eq!(pls[0].1, Some(1));
+        // Deleting the playlist must cascade-delete its playlist_items via FK
+        lib.delete_playlist(10);
+        assert!(lib.playlist_tracks(10).is_empty());
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn fts5_search_handles_diacritics_indic_and_rtl() {
+        let lib = Library::open(Path::new(":memory:")).expect("in-memory db");
+        let tracks = [
+            Track {
+                path: "/music/cafe.flac".into(),
+                source: "local".into(),
+                title: "Café del Mar".into(),
+                artist: "José Padilla".into(),
+                album: "Ibiza".into(),
+                ..Default::default()
+            },
+            Track {
+                path: "/music/hindi.flac".into(),
+                source: "local".into(),
+                title: "तुम ही हो".into(),
+                artist: "अरिजीत सिंह".into(),
+                album: "आशिकी 2".into(),
+                ..Default::default()
+            },
+            Track {
+                path: "/music/bengali.flac".into(),
+                source: "local".into(),
+                title: "আমার সোনার বাংলা".into(),
+                artist: "রবীন্দ্রনাথ".into(),
+                album: "গীতবিতান".into(),
+                ..Default::default()
+            },
+            Track {
+                path: "/music/arabic.flac".into(),
+                source: "local".into(),
+                title: "سألوني الناس".into(),
+                artist: "فيروز".into(),
+                album: "كلاسيكيات".into(),
+                ..Default::default()
+            },
+        ];
+        for t in &tracks {
+            lib.upsert_track(t).unwrap();
+        }
+        assert_eq!(lib.search_tracks("cafe").len(), 1);
+        assert_eq!(lib.search_tracks("jose").len(), 1);
+        assert_eq!(lib.search_tracks("अरिजीत").len(), 1);
+        assert_eq!(lib.search_tracks("রবীন্দ্র").len(), 1);
+        assert_eq!(lib.search_tracks("فيروز").len(), 1);
     }
 }
