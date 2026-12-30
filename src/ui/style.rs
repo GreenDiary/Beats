@@ -629,9 +629,9 @@ pub fn new_playlist_plus_button(ui: &mut Ui, active: bool) -> Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Paint a clean, sharp Obsidian Liquid Glass capsule pill:
-/// subtle translucent frosted vertical gradient fill, crisp optical top inner highlight,
-/// and a smooth 1px specular vertical-gradient rim border.
+/// Paint a deep, glossy Obsidian Liquid Glass capsule pill matching Beats Android's bottom nav:
+/// rich smoked-obsidian vertical gradient (zero milky haze) with a sub-pixel anti-aliased
+/// specular rim border.
 pub fn paint_liquid_glass_pill(painter: &egui::Painter, rect: Rect, active: bool) {
     let w = rect.width();
     let h = rect.height();
@@ -639,40 +639,69 @@ pub fn paint_liquid_glass_pill(painter: &egui::Painter, rect: Rect, active: bool
         return;
     }
     let r = (h * 0.5).min(w * 0.5);
-    let sample_alpha = |t: f32, a0: f32, mid_t: f32, a1: f32, a2: f32| -> u8 {
-        let a = if t <= mid_t {
-            let u = (t / mid_t).clamp(0.0, 1.0);
-            a0 + (a1 - a0) * u
-        } else {
-            let u = ((t - mid_t) / (1.0 - mid_t)).clamp(0.0, 1.0);
-            a1 + (a2 - a1) * u
-        };
-        a.round().clamp(0.0, 255.0) as u8
+    let lerp_f = |a: f32, b: f32, u: f32| -> f32 { a + (b - a) * u.clamp(0.0, 1.0) };
+    let sample_stops = |t: f32, stops: &[(f32, [f32; 4])]| -> Color32 {
+        let t = t.clamp(0.0, 1.0);
+        for w_pair in stops.windows(2) {
+            let (t0, c0) = w_pair[0];
+            let (t1, c1) = w_pair[1];
+            if t <= t1 {
+                let u = if (t1 - t0).abs() > 1e-5 { (t - t0) / (t1 - t0) } else { 0.0 };
+                return Color32::from_rgba_unmultiplied(
+                    lerp_f(c0[0], c1[0], u).round().clamp(0.0, 255.0) as u8,
+                    lerp_f(c0[1], c1[1], u).round().clamp(0.0, 255.0) as u8,
+                    lerp_f(c0[2], c1[2], u).round().clamp(0.0, 255.0) as u8,
+                    lerp_f(c0[3], c1[3], u).round().clamp(0.0, 255.0) as u8,
+                );
+            }
+        }
+        let c = stops.last().unwrap().1;
+        Color32::from_rgba_unmultiplied(c[0] as u8, c[1] as u8, c[2] as u8, c[3] as u8)
     };
 
-    // 1. Subtle dark-obsidian frosted vertical gradient fill clipped smoothly to the capsule shape
-    let (fa0, fa1, fa2) = if active {
-        (28.0_f32, 11.0_f32, 18.0_f32)
+    // 1. Native anti-aliased obsidian base silhouette so the capsule edge is razor-smooth
+    let base_col = if active {
+        Color32::from_rgb(24, 24, 26)
     } else {
-        (16.0_f32, 7.0_f32, 10.0_f32)
+        Color32::from_rgba_unmultiplied(20, 20, 22, 165)
     };
-    const SLICES: usize = 24;
+    painter.rect_filled(rect, Rounding::same(r), base_col);
+
+    // 2. Exact Android BeatsBottomNav vertical gradient (0x36FFFFFF @ 0.0 -> 0x18FFFFFF @ 0.48 -> 0x24FFFFFF @ 1.0 over VoidBlack)
+    let fill_rect = rect.shrink(0.5);
+    let fh = fill_rect.height().max(1.0);
+    let fr = (r - 0.5).max(0.5);
+    let active_fill: [(f32, [f32; 4]); 3] = [
+        (0.00, [54.0, 54.0, 56.0, 255.0]),
+        (0.48, [24.0, 24.0, 26.0, 255.0]),
+        (1.00, [36.0, 36.0, 38.0, 255.0]),
+    ];
+    let hover_fill: [(f32, [f32; 4]); 3] = [
+        (0.00, [46.0, 46.0, 49.0, 185.0]),
+        (0.48, [20.0, 20.0, 22.0, 165.0]),
+        (1.00, [28.0, 28.0, 30.0, 175.0]),
+    ];
+    const SLICES: usize = 32;
     let mut fill_mesh = Mesh::default();
     for k in 0..=SLICES {
         let frac = 0.5 * (1.0 - (std::f32::consts::PI * (k as f32) / (SLICES as f32)).cos());
-        let y = rect.top() + frac * h;
-        let dx = if y < rect.top() + r {
-            let dy = (rect.top() + r) - y;
-            r - (r * r - dy * dy).max(0.0).sqrt()
-        } else if y > rect.bottom() - r {
-            let dy = y - (rect.bottom() - r);
-            r - (r * r - dy * dy).max(0.0).sqrt()
+        let y = fill_rect.top() + frac * fh;
+        let dx = if y < fill_rect.top() + fr {
+            let dy = (fill_rect.top() + fr) - y;
+            fr - (fr * fr - dy * dy).max(0.0).sqrt()
+        } else if y > fill_rect.bottom() - fr {
+            let dy = y - (fill_rect.bottom() - fr);
+            fr - (fr * fr - dy * dy).max(0.0).sqrt()
         } else {
             0.0
         };
-        let x_l = (rect.left() + dx).min(rect.center().x);
-        let x_r = (rect.right() - dx).max(rect.center().x);
-        let col = Color32::from_rgba_unmultiplied(245, 248, 255, sample_alpha(frac, fa0, 0.46, fa1, fa2));
+        let x_l = (fill_rect.left() + dx).min(fill_rect.center().x);
+        let x_r = (fill_rect.right() - dx).max(fill_rect.center().x);
+        let col = if active {
+            sample_stops(frac, &active_fill)
+        } else {
+            sample_stops(frac, &hover_fill)
+        };
         fill_mesh.vertices.push(Vertex { pos: pos2(x_l, y), uv: WHITE_UV, color: col });
         fill_mesh.vertices.push(Vertex { pos: pos2(x_r, y), uv: WHITE_UV, color: col });
         if k > 0 {
@@ -683,27 +712,23 @@ pub fn paint_liquid_glass_pill(painter: &egui::Painter, rect: Rect, active: bool
     }
     painter.add(egui::Shape::mesh(fill_mesh));
 
-    // 2. Subtle inner top-edge optical specular hairline (gives crisp glass depth without milky washout)
-    let span_l = rect.left() + r + 1.0;
-    let span_r = rect.right() - r - 1.0;
-    if span_r > span_l + 4.0 {
-        let hi_alpha = if active { 30 } else { 12 };
-        let hi_y = rect.top() + 1.25;
-        painter.line_segment(
-            [pos2(span_l, hi_y), pos2(span_r, hi_y)],
-            Stroke::new(0.75, Color32::from_rgba_unmultiplied(255, 255, 255, hi_alpha)),
-        );
-    }
-
-    // 3. Seamless crisp 1px vertical-gradient specular rim border
-    let (ba0, ba1, ba2) = if active {
-        (78.0_f32, 18.0_f32, 38.0_f32)
+    // 3. Exact Android 1px specular vertical-gradient rim (0x66FFFFFF @ 0.0 -> 0x1CFFFFFF @ 0.55 -> 0x3DFFFFFF @ 1.0)
+    let rim_stops: [(f32, [f32; 4]); 3] = if active {
+        [
+            (0.00, [255.0, 255.0, 255.0, 102.0]),
+            (0.55, [255.0, 255.0, 255.0, 28.0]),
+            (1.00, [255.0, 255.0, 255.0, 61.0]),
+        ]
     } else {
-        (34.0_f32, 10.0_f32, 18.0_f32)
+        [
+            (0.00, [255.0, 255.0, 255.0, 51.0]),
+            (0.55, [255.0, 255.0, 255.0, 14.0]),
+            (1.00, [255.0, 255.0, 255.0, 30.0]),
+        ]
     };
     let inner = rect.shrink(0.5);
     let cr = (r - 0.5).max(0.5);
-    const ARC_STEPS: usize = 16;
+    const ARC_STEPS: usize = 20;
     let corners = [
         (pos2(inner.right() - cr, inner.top() + cr), -std::f32::consts::FRAC_PI_2, 0.0_f32),
         (pos2(inner.right() - cr, inner.bottom() - cr), 0.0_f32, std::f32::consts::FRAC_PI_2),
@@ -712,7 +737,7 @@ pub fn paint_liquid_glass_pill(painter: &egui::Painter, rect: Rect, active: bool
     ];
     let mut rim_mesh = Mesh::default();
     let mut ring_count: u32 = 0;
-    let half_stroke = 0.45_f32;
+    let feather = 0.75_f32;
     for &(center, a_start, a_end) in &corners {
         for s in 0..=ARC_STEPS {
             let a = a_start + (a_end - a_start) * (s as f32 / ARC_STEPS as f32);
@@ -720,26 +745,35 @@ pub fn paint_liquid_glass_pill(painter: &egui::Painter, rect: Rect, active: bool
             let px = center.x + cr * cos_a;
             let py = center.y + cr * sin_a;
             let t = ((py - rect.top()) / h).clamp(0.0, 1.0);
-            let col = Color32::from_rgba_unmultiplied(255, 255, 255, sample_alpha(t, ba0, 0.52, ba1, ba2));
+            let col = sample_stops(t, &rim_stops);
             rim_mesh.vertices.push(Vertex {
-                pos: pos2(px + half_stroke * cos_a, py + half_stroke * sin_a),
+                pos: pos2(px + feather * cos_a, py + feather * sin_a),
+                uv: WHITE_UV,
+                color: Color32::TRANSPARENT,
+            });
+            rim_mesh.vertices.push(Vertex {
+                pos: pos2(px, py),
                 uv: WHITE_UV,
                 color: col,
             });
             rim_mesh.vertices.push(Vertex {
-                pos: pos2(px - half_stroke * cos_a, py - half_stroke * sin_a),
+                pos: pos2(px - feather * cos_a, py - feather * sin_a),
                 uv: WHITE_UV,
-                color: col,
+                color: Color32::TRANSPARENT,
             });
             ring_count += 1;
         }
     }
     for i in 0..ring_count {
         let j = (i + 1) % ring_count;
-        let i0 = i * 2;
-        let j0 = j * 2;
+        let i0 = i * 3;
+        let j0 = j * 3;
+        // Outer feather quad
         rim_mesh.add_triangle(i0, j0, j0 + 1);
         rim_mesh.add_triangle(i0, j0 + 1, i0 + 1);
+        // Inner feather quad
+        rim_mesh.add_triangle(i0 + 1, j0 + 1, j0 + 2);
+        rim_mesh.add_triangle(i0 + 1, j0 + 2, i0 + 2);
     }
     painter.add(egui::Shape::mesh(rim_mesh));
 }
@@ -761,7 +795,6 @@ pub fn home_circle_button(
     if active {
         paint_liquid_glass_pill(p, rect, true);
     } else if resp.hovered() {
-        p.circle_filled(rect.center(), size * 0.5, Color32::from_rgb(31, 31, 31));
         paint_liquid_glass_pill(p, rect, false);
     } else {
         p.circle_filled(rect.center(), size * 0.5, Color32::from_rgb(31, 31, 31));
@@ -860,7 +893,7 @@ pub fn nothing_nav_button(
     icon: Option<(&egui::TextureHandle, SidebarIcon)>,
 ) -> Response {
     let w = ui.available_width();
-    let h = if compact { 36.0 } else { 32.0 };
+    let h = if compact { 36.0 } else { 34.0 };
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     let fg = if active || resp.hovered() {
         ACCENT_WHITE
@@ -893,13 +926,13 @@ pub fn nothing_nav_button(
         return resp.on_hover_text(label);
     }
 
-    let text_left = if let Some((sheet, ic)) = icon {
+    let min_text_left = if let Some((sheet, ic)) = icon {
         let idx = ic as usize;
         let u0 = idx as f32 / SIDEBAR_ICON_COUNT as f32;
         let u1 = (idx + 1) as f32 / SIDEBAR_ICON_COUNT as f32;
         let icon_sz = 16.0_f32;
         let icon_rect = Rect::from_center_size(
-            pos2(rect.left() + 20.0, rect.center().y),
+            pos2(rect.left() + 19.0, rect.center().y),
             vec2(icon_sz, icon_sz),
         );
         p.image(
@@ -908,28 +941,32 @@ pub fn nothing_nav_button(
             Rect::from_min_max(pos2(u0, 0.0), pos2(u1, 1.0)),
             if active { ACCENT_WHITE } else { fg },
         );
-        rect.left() + 38.0
+        rect.left() + 34.0
     } else {
-        rect.left() + 14.0
+        rect.left() + 12.0
     };
 
     let font = FontId::proportional(13.2);
-    let max_w = (rect.right() - text_left - 10.0).max(32.0);
+    let max_w = (rect.right() - min_text_left - 12.0).max(32.0);
     let mut display = label.to_string();
-    let galley = p.layout_no_wrap(display.clone(), font.clone(), fg);
-    if galley.size().x > max_w {
+    let mut text_w = p.layout_no_wrap(display.clone(), font.clone(), fg).size().x;
+    if text_w > max_w {
         while display.chars().count() > 3 {
             display.pop();
             let candidate = format!("{display}…");
-            if p.layout_no_wrap(candidate.clone(), font.clone(), fg).size().x <= max_w {
+            let cw = p.layout_no_wrap(candidate.clone(), font.clone(), fg).size().x;
+            if cw <= max_w {
                 display = candidate;
+                text_w = cw;
                 break;
             }
         }
     }
+    // Center text to the middle of the button while keeping safe clearance from the left icon
+    let center_x = rect.center().x.max(min_text_left + text_w * 0.5);
     p.text(
-        pos2(text_left, rect.center().y),
-        egui::Align2::LEFT_CENTER,
+        pos2(center_x, rect.center().y),
+        egui::Align2::CENTER_CENTER,
         display,
         font,
         fg,

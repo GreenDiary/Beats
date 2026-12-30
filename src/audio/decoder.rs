@@ -8,9 +8,12 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use symphonia::core::audio::{Channels, SampleBuffer};
-use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL, CODEC_TYPE_OPUS};
+use symphonia::core::codecs::{
+    CodecParameters, Decoder, DecoderOptions, CODEC_TYPE_AAC, CODEC_TYPE_NULL, CODEC_TYPE_OPUS,
+    CODEC_TYPE_VORBIS,
+};
 use symphonia::core::errors::Error as SymError;
-use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
+use symphonia::core::formats::{FormatOptions, FormatReader, Packet, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::{Limit, MetadataOptions};
 use symphonia::core::probe::Hint;
@@ -369,6 +372,171 @@ fn parse_opus_extra_data(extra: &[u8], default_ch: usize, default_pre_skip: usiz
     (opus_ch, pre_skip, gain_lin, mapping_family)
 }
 
+/// Compact MSB-first bit reader for ISO/IEC 14496-3 `AudioSpecificConfig` parsing.
+struct AscBitReader<'a> {
+    data: &'a [u8],
+    bit_pos: usize,
+}
+
+impl<'a> AscBitReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, bit_pos: 0 }
+    }
+
+    fn bits_left(&self) -> usize {
+        self.data.len().saturating_mul(8).saturating_sub(self.bit_pos)
+    }
+
+    fn read_bits(&mut self, n: usize) -> Option<u32> {
+        if n == 0 {
+            return Some(0);
+        }
+        if n > 32 || self.bits_left() < n {
+            return None;
+        }
+        let mut val = 0u32;
+        for _ in 0..n {
+            let byte = self.data[self.bit_pos >> 3];
+            let shift = 7 - (self.bit_pos & 7);
+            val = (val << 1) | u32::from((byte >> shift) & 1);
+            self.bit_pos += 1;
+        }
+        Some(val)
+    }
+
+    fn read_aot(&mut self) -> Option<u32> {
+        let aot = self.read_bits(5)?;
+        if aot == 31 {
+            Some(32 + self.read_bits(6)?)
+        } else {
+            Some(aot)
+        }
+    }
+}
+
+/// Detects HE-AAC v1 (SBR) or HE-AAC v2 (PS) from an ISO/IEC 14496-3 `AudioSpecificConfig`
+/// (`esds` / `CodecPrivate` extra_data):
+/// - Explicit hierarchical signaling: `audioObjectType == 5` (SBR) or `29` (PS)
+/// - Explicit backward-compatible signaling: `syncExtensionType == 0x2b7` with
+///   `extensionAudioObjectType == 5` (`sbrPresentFlag == 1`) or `29` (PS), or
+///   `syncExtensionType == 0x548` (`psPresentFlag == 1`).
+fn is_he_aac_audio_specific_config(extra: &[u8]) -> bool {
+    if extra.len() < 2 {
+        return false;
+    }
+    let mut br = AscBitReader::new(extra);
+    let Some(aot) = br.read_aot() else {
+        return false;
+    };
+    if aot == 5 || aot == 29 {
+        return true;
+    }
+    let Some(sf_idx) = br.read_bits(4) else {
+        return false;
+    };
+    if sf_idx == 0xF && br.read_bits(24).is_none() {
+        return false;
+    }
+    let Some(ch_cfg) = br.read_bits(4) else {
+        return false;
+    };
+
+    // GASpecificConfig precedes optional explicit backward-compatible SBR/PS extensions.
+    if matches!(aot, 1 | 2 | 3 | 4 | 6 | 7 | 17 | 19 | 20 | 21 | 22 | 23) {
+        if br.read_bits(1).is_none() {
+            return false;
+        }
+        let Some(depends_on_core) = br.read_bits(1) else {
+            return false;
+        };
+        if depends_on_core == 1 && br.read_bits(14).is_none() {
+            return false;
+        }
+        if br.read_bits(1).is_none() {
+            return false;
+        }
+        // Only parse trailing sync extensions when channelConfiguration > 0 (no variable-length PCE).
+        if ch_cfg > 0 {
+            while br.bits_left() >= 12 {
+                let Some(sync_ext) = br.read_bits(11) else {
+                    break;
+                };
+                if sync_ext == 0x2b7 {
+                    let Some(ext_aot) = br.read_aot() else {
+                        break;
+                    };
+                    if ext_aot == 5 {
+                        return br.read_bits(1) == Some(1);
+                    } else if ext_aot == 29 {
+                        return true;
+                    }
+                    break;
+                } else if sync_ext == 0x548 {
+                    return br.read_bits(1) == Some(1);
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Checks whether a raw ADTS `.aac` file starts with a low-rate (<= 24 kHz) AAC-LC ADTS frame,
+/// which is the standard carrier for implicit-SBR HE-AAC/AAC+ streams without an MP4 `esds` box.
+fn is_adts_low_rate_he_aac_candidate(path: &Path) -> bool {
+    let Ok(mut f) = File::open(path) else {
+        return false;
+    };
+    let mut hdr = [0u8; 10];
+    let Ok(n) = f.read(&mut hdr) else {
+        return false;
+    };
+    if n < 7 {
+        return false;
+    }
+    let start_offset: u64 = if n >= 10 && &hdr[0..3] == b"ID3" && hdr[3] < 0xFF && hdr[4] < 0xFF {
+        let syncsafe = (((hdr[6] & 0x7F) as u64) << 21)
+            | (((hdr[7] & 0x7F) as u64) << 14)
+            | (((hdr[8] & 0x7F) as u64) << 7)
+            | ((hdr[9] & 0x7F) as u64);
+        let footer = if (hdr[5] & 0x10) != 0 { 10 } else { 0 };
+        10 + syncsafe + footer
+    } else {
+        0
+    };
+    if f.seek(SeekFrom::Start(start_offset)).is_err() {
+        return false;
+    }
+    let mut adts = [0u8; 7];
+    if f.read_exact(&mut adts).is_err() {
+        return false;
+    }
+    // ADTS 12-bit syncword 0xFFF, layer == 0, profile == 1 (AAC-LC), sampling_freq_index >= 6 (<= 24 kHz)
+    let is_sync = adts[0] == 0xFF && (adts[1] & 0xF6) == 0xF0;
+    let profile = (adts[2] >> 6) & 0x03;
+    let sf_idx = (adts[2] >> 2) & 0x0F;
+    is_sync && profile == 1 && (6..=11).contains(&sf_idx)
+}
+
+/// Returns `true` when Symphonia 0.5 would silently decode an HE-AAC/AAC+ stream as base AAC-LC
+/// at half sample rate instead of synthesizing SBR/PS high frequencies.
+fn is_he_aac_stream(cp: &CodecParameters, path: &Path) -> bool {
+    if cp.codec != CODEC_TYPE_AAC || find_binary("ffmpeg").is_none() {
+        return false;
+    }
+    if let Some(extra) = cp.extra_data.as_deref() {
+        if is_he_aac_audio_specific_config(extra) {
+            return true;
+        }
+    } else if cp.sample_rate.map(|sr| sr <= 24_000).unwrap_or(false)
+        && is_adts_low_rate_he_aac_candidate(path)
+    {
+        return true;
+    }
+    false
+}
+
 pub struct SymphoniaDecoder {
     reader: Box<dyn FormatReader>,
     decoder: InnerDecoder,
@@ -454,6 +622,9 @@ impl SymphoniaDecoder {
 
         let track_id = track.id;
         let cp = track.codec_params.clone();
+        if is_he_aac_stream(&cp, path) {
+            return Err("HE-AAC / AAC+ (SBR/PS) requires OS MediaCodec or FFmpeg decoder".to_string());
+        }
         let is_opus = cp.codec == CODEC_TYPE_OPUS;
         let (decoder, sr, ch) = if is_opus {
             let default_ch = cp.channels.map(|c| c.count()).unwrap_or(2).clamp(1, 8);
@@ -674,6 +845,9 @@ impl SymphoniaDecoder {
                     Ok(decoded) => {
                         consecutive_errors = 0;
                         consecutive_resets = 0;
+                        if decoded.frames() == 0 {
+                            continue;
+                        }
                         let spec = *decoded.spec();
                         if spec.rate > 0 && spec.rate != self.info.sample_rate {
                             self.info.sample_rate = spec.rate;
@@ -1562,10 +1736,7 @@ struct OggPage {
     body: Vec<u8>,
 }
 
-impl StreamingOggOpusDecoder {
-    const MAX_AUDIO_PACKET_BYTES: usize = 256 * 1024;
-
-    fn read_page_at_current(reader: &mut BufReader<File>, skip_body: bool) -> Result<Option<OggPage>, String> {
+fn ogg_read_page_at_current(reader: &mut BufReader<File>, skip_body: bool) -> Result<Option<OggPage>, String> {
         let mut hdr = [0u8; 27];
         match reader.read_exact(&mut hdr) {
             Ok(()) => {}
@@ -1639,7 +1810,7 @@ impl StreamingOggOpusDecoder {
         }))
     }
 
-    fn scan_last_granule(reader: &mut BufReader<File>, file_len: u64, serial: u32) -> Option<u64> {
+fn ogg_scan_last_granule(reader: &mut BufReader<File>, file_len: u64, serial: u32) -> Option<u64> {
         let scan_start = file_len.saturating_sub(65_536);
         reader.seek(SeekFrom::Start(scan_start)).ok()?;
         let mut buf = Vec::new();
@@ -1665,8 +1836,25 @@ impl StreamingOggOpusDecoder {
             }
             i += 1;
         }
-        last
+    last
+}
+
+fn ogg_find_page_granule_at(reader: &mut BufReader<File>, serial: u32, offset: u64) -> Option<(u64, u64)> {
+    reader.seek(SeekFrom::Start(offset)).ok()?;
+    let mut scanned = 0usize;
+    while scanned < 64 {
+        scanned += 1;
+        let page = ogg_read_page_at_current(reader, true).ok()??;
+        if page.serial == serial && page.granule_pos != u64::MAX {
+            let end_pos = reader.stream_position().ok()?;
+            return Some((end_pos, page.granule_pos));
+        }
     }
+    None
+}
+
+impl StreamingOggOpusDecoder {
+    const MAX_AUDIO_PACKET_BYTES: usize = 256 * 1024;
 
     fn open(path: &Path, known_duration: f64) -> Result<Self, String> {
         let mut raw_file = File::open(path).map_err(|e| format!("open failed: {e}"))?;
@@ -1686,7 +1874,7 @@ impl StreamingOggOpusDecoder {
         let mut reader = BufReader::with_capacity(64 * 1024, raw_file);
 
         // Page 0: must contain OpusHead (BOS)
-        let first_page = Self::read_page_at_current(&mut reader, false)?
+        let first_page = ogg_read_page_at_current(&mut reader, false)?
             .ok_or_else(|| "not an ogg stream".to_string())?;
         if first_page.body.len() < 19 || &first_page.body[0..8] != b"OpusHead" {
             return Err("not an Ogg Opus stream".to_string());
@@ -1703,7 +1891,7 @@ impl StreamingOggOpusDecoder {
 
         while skipping_tags {
             let page_start = reader.stream_position().unwrap_or(start_offset);
-            let Some(page) = Self::read_page_at_current(&mut reader, true)? else {
+            let Some(page) = ogg_read_page_at_current(&mut reader, true)? else {
                 return Err("unexpected EOF inside OpusTags".to_string());
             };
             if page.serial != serial {
@@ -1771,7 +1959,7 @@ impl StreamingOggOpusDecoder {
         let saved_pos = reader.stream_position().unwrap_or(first_audio_offset);
         let duration = if known_duration > 0.0 {
             known_duration
-        } else if let Some(last_g) = Self::scan_last_granule(&mut reader, file_len, serial) {
+        } else if let Some(last_g) = ogg_scan_last_granule(&mut reader, file_len, serial) {
             last_g.saturating_sub(pre_skip as u64) as f64 / 48_000.0
         } else {
             0.0
@@ -1810,7 +1998,7 @@ impl StreamingOggOpusDecoder {
             if let Some(pkt) = self.packet_queue.pop_front() {
                 return Some(pkt);
             }
-            let page = match Self::read_page_at_current(&mut self.reader, false) {
+            let page = match ogg_read_page_at_current(&mut self.reader, false) {
                 Ok(Some(p)) => p,
                 _ => {
                     self.eof = true;
@@ -1947,17 +2135,7 @@ impl StreamingOggOpusDecoder {
     }
 
     fn find_page_granule_at(&mut self, offset: u64) -> Option<(u64, u64)> {
-        self.reader.seek(SeekFrom::Start(offset)).ok()?;
-        let mut scanned = 0usize;
-        while scanned < 64 {
-            scanned += 1;
-            let page = Self::read_page_at_current(&mut self.reader, true).ok()??;
-            if page.serial == self.serial && page.granule_pos != u64::MAX {
-                let end_pos = self.reader.stream_position().ok()?;
-                return Some((end_pos, page.granule_pos));
-            }
-        }
-        None
+        ogg_find_page_granule_at(&mut self.reader, self.serial, offset)
     }
 }
 
@@ -2046,6 +2224,460 @@ impl AudioDecoder for StreamingOggOpusDecoder {
     }
 }
 
+
+/// Lightweight, spec-compliant streaming Ogg Vorbis decoder (RFC 3533 / Vorbis I) that
+/// skips arbitrarily large `\x03vorbis` `VorbisComment` metadata/cover-art packets with
+/// zero RAM buffering before feeding clean `\x01vorbis` + `\x05vorbis` headers and audio
+/// packets into Symphonia's native Vorbis decoder.
+struct StreamingOggVorbisDecoder {
+    reader: BufReader<File>,
+    file_len: u64,
+    serial: u32,
+    first_audio_offset: u64,
+    sample_rate: u32,
+    decoder: Box<dyn Decoder>,
+    sample_buf: Option<SampleBuffer<f32>>,
+    info: StreamFormat,
+    packet_queue: VecDeque<Vec<u8>>,
+    packet_buf: Vec<u8>,
+    pending: Vec<[f32; 2]>,
+    pending_pos: usize,
+    discard_samples: usize,
+    skip_continued_packet: bool,
+    eof: bool,
+}
+
+impl StreamingOggVorbisDecoder {
+    const MAX_SETUP_PACKET_BYTES: usize = 512 * 1024;
+    const MAX_AUDIO_PACKET_BYTES: usize = 256 * 1024;
+
+    fn open(path: &Path, known_duration: f64) -> Result<Self, String> {
+        let mut raw_file = File::open(path).map_err(|e| format!("open failed: {e}"))?;
+        let file_len = raw_file.metadata().map(|m| m.len()).unwrap_or(0);
+        let start_offset = {
+            let mut magic = [0u8; 4];
+            let has_ogg_at_zero = raw_file.read_exact(&mut magic).is_ok() && &magic == b"OggS";
+            if has_ogg_at_zero {
+                0u64
+            } else {
+                find_container_magic_offset(&mut raw_file).unwrap_or(0)
+            }
+        };
+        raw_file
+            .seek(SeekFrom::Start(start_offset))
+            .map_err(|e| format!("seek failed: {e}"))?;
+        let mut reader = BufReader::with_capacity(64 * 1024, raw_file);
+
+        // Page 0: BOS page containing Vorbis I identification header (`\x01vorbis`, 30 bytes)
+        let first_page = ogg_read_page_at_current(&mut reader, false)?
+            .ok_or_else(|| "not an ogg stream".to_string())?;
+        if first_page.body.len() < 30 || &first_page.body[0..7] != b"\x01vorbis" {
+            return Err("not an Ogg Vorbis stream".to_string());
+        }
+        let vorbis_version = u32::from_le_bytes([
+            first_page.body[7],
+            first_page.body[8],
+            first_page.body[9],
+            first_page.body[10],
+        ]);
+        let channels = first_page.body[11] as u16;
+        let sample_rate = u32::from_le_bytes([
+            first_page.body[12],
+            first_page.body[13],
+            first_page.body[14],
+            first_page.body[15],
+        ]);
+        if vorbis_version != 0 || channels == 0 || sample_rate == 0 {
+            return Err("invalid Ogg Vorbis identification header".to_string());
+        }
+        let serial = first_page.serial;
+        let ident_packet = first_page.body;
+
+        // Stream past packet #1 (`\x03vorbis` VorbisComment + cover art) with 0 RAM buffering,
+        // then capture packet #2 (`\x05vorbis` setup header).
+        let mut setup_packet: Vec<u8> = Vec::new();
+        let mut setup_complete = false;
+        let mut packet_queue: VecDeque<Vec<u8>> = VecDeque::new();
+        let mut packet_buf: Vec<u8> = Vec::new();
+        let mut skipping_comment = true;
+        let mut first_audio_offset = reader.stream_position().unwrap_or(start_offset);
+
+        while skipping_comment {
+            let page_start = reader.stream_position().unwrap_or(start_offset);
+            let Some(page) = ogg_read_page_at_current(&mut reader, true)? else {
+                return Err("unexpected EOF inside VorbisComment".to_string());
+            };
+            if page.serial != serial {
+                continue;
+            }
+            let mut comment_end_idx: Option<usize> = None;
+            for (idx, &seg) in page.segments.iter().enumerate() {
+                if seg < 255 {
+                    comment_end_idx = Some(idx);
+                    break;
+                }
+            }
+            if let Some(end_idx) = comment_end_idx {
+                skipping_comment = false;
+                if end_idx + 1 < page.segments.len() {
+                    // Common in Ogg Vorbis: `\x05vorbis` setup starts on the same page right after `\x03vorbis`.
+                    let comment_bytes: usize = page.segments[..=end_idx].iter().map(|&s| s as usize).sum();
+                    let header_bytes = 27 + page.segments.len();
+                    reader
+                        .seek(SeekFrom::Start(page_start + (header_bytes + comment_bytes) as u64))
+                        .map_err(|e| format!("ogg vorbis seek after comment: {e}"))?;
+                    for &seg in &page.segments[end_idx + 1..] {
+                        let len = seg as usize;
+                        if !setup_complete {
+                            if setup_packet.len() + len > Self::MAX_SETUP_PACKET_BYTES {
+                                return Err("oversized Vorbis setup header".to_string());
+                            }
+                            if len > 0 {
+                                let start = setup_packet.len();
+                                setup_packet.resize(start + len, 0);
+                                reader
+                                    .read_exact(&mut setup_packet[start..start + len])
+                                    .map_err(|e| format!("ogg vorbis setup io: {e}"))?;
+                            }
+                            if seg < 255 {
+                                setup_complete = true;
+                                first_audio_offset = reader.stream_position().unwrap_or(page_start);
+                            }
+                        } else {
+                            // Rare muxer placed audio packets on the same page after setup header.
+                            first_audio_offset = page_start;
+                            if len > 0 {
+                                let start = packet_buf.len();
+                                packet_buf.resize(start + len, 0);
+                                reader
+                                    .read_exact(&mut packet_buf[start..start + len])
+                                    .map_err(|e| format!("ogg vorbis tail io: {e}"))?;
+                            }
+                            if seg < 255 && !packet_buf.is_empty() {
+                                packet_queue.push_back(std::mem::take(&mut packet_buf));
+                            }
+                        }
+                    }
+                    if setup_complete && packet_queue.is_empty() && packet_buf.is_empty() {
+                        first_audio_offset = reader.stream_position().unwrap_or(page_start);
+                    }
+                } else {
+                    first_audio_offset = reader.stream_position().unwrap_or(page_start);
+                }
+            }
+        }
+
+        // Finish reading packet #2 (`\x05vorbis` setup header) if it continues onto subsequent page(s).
+        while !setup_complete {
+            let page_start = reader.stream_position().unwrap_or(start_offset);
+            let Some(page) = ogg_read_page_at_current(&mut reader, false)? else {
+                return Err("unexpected EOF inside Vorbis setup header".to_string());
+            };
+            if page.serial != serial {
+                continue;
+            }
+            let mut offset = 0usize;
+            for &seg in &page.segments {
+                let len = seg as usize;
+                let end = (offset + len).min(page.body.len());
+                if !setup_complete {
+                    if setup_packet.len() + (end - offset) > Self::MAX_SETUP_PACKET_BYTES {
+                        return Err("oversized Vorbis setup header".to_string());
+                    }
+                    setup_packet.extend_from_slice(&page.body[offset..end]);
+                    offset = end;
+                    if seg < 255 {
+                        setup_complete = true;
+                        first_audio_offset = reader.stream_position().unwrap_or(page_start);
+                    }
+                } else {
+                    first_audio_offset = page_start;
+                    if packet_buf.len() + (end - offset) <= Self::MAX_AUDIO_PACKET_BYTES {
+                        packet_buf.extend_from_slice(&page.body[offset..end]);
+                    } else {
+                        packet_buf.clear();
+                    }
+                    offset = end;
+                    if seg < 255 && !packet_buf.is_empty() {
+                        packet_queue.push_back(std::mem::take(&mut packet_buf));
+                    }
+                }
+            }
+        }
+
+        if setup_packet.len() < 7 || &setup_packet[0..7] != b"\x05vorbis" {
+            return Err("invalid Ogg Vorbis setup header".to_string());
+        }
+
+        // Symphonia 0.5's `VorbisDecoder` expects raw `\x01vorbis` + `\x05vorbis` concatenated
+        // sequentially in `CodecParameters::extra_data` (dropping `\x03vorbis` completely).
+        let mut extra_data = Vec::with_capacity(ident_packet.len() + setup_packet.len());
+        extra_data.extend_from_slice(&ident_packet);
+        extra_data.extend_from_slice(&setup_packet);
+
+        let mut cp = CodecParameters::new();
+        cp.for_codec(CODEC_TYPE_VORBIS)
+            .with_sample_rate(sample_rate)
+            .with_extra_data(extra_data.into_boxed_slice());
+
+        let decoder = symphonia::default::get_codecs()
+            .make(&cp, &DecoderOptions::default())
+            .map_err(|e| format!("vorbis codec init failed: {e}"))?;
+
+        let saved_pos = reader.stream_position().unwrap_or(first_audio_offset);
+        let duration = if known_duration > 0.0 {
+            known_duration
+        } else if let Some(last_g) = ogg_scan_last_granule(&mut reader, file_len, serial) {
+            last_g as f64 / sample_rate as f64
+        } else {
+            0.0
+        };
+        let _ = reader.seek(SeekFrom::Start(saved_pos));
+
+        let info = StreamFormat {
+            codec: "OGG".to_string(),
+            sample_rate,
+            bit_depth: 16,
+            channels,
+            bitrate: 0,
+            duration,
+            lossless: false,
+        };
+
+        Ok(Self {
+            reader,
+            file_len,
+            serial,
+            first_audio_offset,
+            sample_rate,
+            decoder,
+            sample_buf: None,
+            info,
+            packet_queue,
+            packet_buf,
+            pending: Vec::new(),
+            pending_pos: 0,
+            discard_samples: 0,
+            skip_continued_packet: false,
+            eof: false,
+        })
+    }
+
+    fn next_audio_packet(&mut self) -> Option<Vec<u8>> {
+        loop {
+            if let Some(pkt) = self.packet_queue.pop_front() {
+                return Some(pkt);
+            }
+            let page = match ogg_read_page_at_current(&mut self.reader, false) {
+                Ok(Some(p)) => p,
+                _ => {
+                    self.eof = true;
+                    return None;
+                }
+            };
+            if page.serial != self.serial {
+                continue;
+            }
+            if (page.header_type & 0x01) == 0 {
+                self.packet_buf.clear();
+                self.skip_continued_packet = false;
+            }
+            let mut offset = 0usize;
+            for &seg in &page.segments {
+                let len = seg as usize;
+                let end = (offset + len).min(page.body.len());
+                if self.skip_continued_packet {
+                    offset = end;
+                    if seg < 255 {
+                        self.skip_continued_packet = false;
+                    }
+                    continue;
+                }
+                if self.packet_buf.len() + (end - offset) <= Self::MAX_AUDIO_PACKET_BYTES {
+                    self.packet_buf.extend_from_slice(&page.body[offset..end]);
+                } else {
+                    self.packet_buf.clear();
+                }
+                offset = end;
+                if seg < 255 {
+                    let pkt = std::mem::take(&mut self.packet_buf);
+                    if !pkt.is_empty()
+                        && !pkt.starts_with(b"\x01vorbis")
+                        && !pkt.starts_with(b"\x03vorbis")
+                        && !pkt.starts_with(b"\x05vorbis")
+                    {
+                        self.packet_queue.push_back(pkt);
+                    }
+                }
+            }
+        }
+    }
+
+    fn decode_next_packet(&mut self) -> bool {
+        let mut consecutive_errors: u32 = 0;
+        loop {
+            let Some(buf) = self.next_audio_packet() else {
+                self.eof = true;
+                return false;
+            };
+            let sym_pkt = Packet::new_from_boxed_slice(0, 0, 0, buf.into_boxed_slice());
+            match self.decoder.decode(&sym_pkt) {
+                Ok(decoded) => {
+                    consecutive_errors = 0;
+                    if decoded.frames() == 0 {
+                        continue;
+                    }
+                    let spec = *decoded.spec();
+                    if spec.rate > 0 && spec.rate != self.info.sample_rate {
+                        self.info.sample_rate = spec.rate;
+                        self.sample_rate = spec.rate;
+                    }
+                    let ch = spec.channels.count().max(1);
+                    if ch as u16 != self.info.channels {
+                        self.info.channels = ch as u16;
+                    }
+                    let need_new = self
+                        .sample_buf
+                        .as_ref()
+                        .map(|b| b.capacity() < decoded.capacity())
+                        .unwrap_or(true);
+                    let sb = if need_new {
+                        self.sample_buf
+                            .insert(SampleBuffer::<f32>::new(decoded.capacity() as u64, spec))
+                    } else {
+                        self.sample_buf
+                            .get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec))
+                    };
+                    sb.copy_interleaved_ref(decoded);
+                    let samples = sb.samples();
+                    let total_frames = samples.len() / ch;
+                    let skip = self.discard_samples.min(total_frames);
+                    self.discard_samples -= skip;
+
+                    self.pending.clear();
+                    self.pending_pos = 0;
+                    let slice = &samples[skip * ch..];
+                    if ch == 1 {
+                        for &s in slice {
+                            let v = sanitize_sample(s);
+                            self.pending.push([v, v]);
+                        }
+                    } else if ch == 2 {
+                        for chunk in slice.chunks_exact(2) {
+                            self.pending.push([
+                                sanitize_sample(chunk[0]),
+                                sanitize_sample(chunk[1]),
+                            ]);
+                        }
+                    } else {
+                        let weights = build_symphonia_downmix_weights(spec.channels, ch);
+                        for chunk in slice.chunks_exact(ch) {
+                            let mut l = 0.0_f32;
+                            let mut r = 0.0_f32;
+                            for (&s, w) in chunk.iter().zip(weights.iter()) {
+                                l += s * w[0];
+                                r += s * w[1];
+                            }
+                            self.pending.push([soft_limit_downmix(l), soft_limit_downmix(r)]);
+                        }
+                    }
+                    if !self.pending.is_empty() {
+                        return true;
+                    }
+                }
+                Err(SymError::DecodeError(_)) => {
+                    consecutive_errors += 1;
+                    if consecutive_errors >= 64 {
+                        self.eof = true;
+                        return false;
+                    }
+                }
+                Err(_) => {
+                    self.eof = true;
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+impl AudioDecoder for StreamingOggVorbisDecoder {
+    fn format(&self) -> StreamFormat {
+        self.info.clone()
+    }
+
+    fn read_frames(&mut self, max_frames: usize) -> Vec<[f32; 2]> {
+        let mut out = Vec::with_capacity(max_frames);
+        while out.len() < max_frames {
+            if self.pending_pos < self.pending.len() {
+                let avail = self.pending.len() - self.pending_pos;
+                let take = (max_frames - out.len()).min(avail);
+                out.extend_from_slice(&self.pending[self.pending_pos..self.pending_pos + take]);
+                self.pending_pos += take;
+            } else if self.eof || !self.decode_next_packet() {
+                break;
+            }
+        }
+        out
+    }
+
+    fn seek(&mut self, seconds: f64) -> Result<(), String> {
+        let sec = seconds.max(0.0);
+        let sr = self.sample_rate.max(1) as u64;
+        let target_granule = (sec * sr as f64) as u64;
+        // 100 ms pre-roll so Vorbis MDCT overlap-add warms up click-free
+        let preroll_target = target_granule.saturating_sub(sr / 10);
+
+        self.packet_queue.clear();
+        self.packet_buf.clear();
+        self.pending.clear();
+        self.pending_pos = 0;
+        self.skip_continued_packet = true;
+        self.eof = false;
+        self.decoder.reset();
+
+        if sec <= 0.05 {
+            self.reader
+                .seek(SeekFrom::Start(self.first_audio_offset))
+                .map_err(|e| format!("ogg vorbis seek start: {e}"))?;
+            self.discard_samples = 0;
+            return Ok(());
+        }
+
+        let mut lo = self.first_audio_offset;
+        let mut hi = self.file_len;
+        let mut best_pos = self.first_audio_offset;
+        let mut best_granule: u64 = 0;
+
+        for _ in 0..24 {
+            if hi.saturating_sub(lo) <= 8192 {
+                break;
+            }
+            let mid = lo + (hi - lo) / 2;
+            match ogg_find_page_granule_at(&mut self.reader, self.serial, mid) {
+                Some((page_end, g)) => {
+                    if g <= preroll_target {
+                        best_pos = page_end;
+                        best_granule = g;
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                None => {
+                    hi = mid;
+                }
+            }
+        }
+
+        self.reader
+            .seek(SeekFrom::Start(best_pos))
+            .map_err(|e| format!("ogg vorbis seek target: {e}"))?;
+        self.discard_samples = target_granule.saturating_sub(best_granule) as usize;
+        Ok(())
+    }
+}
+
 pub fn open_decoder(
     path_or_url: &str,
     headers: HashMap<String, String>,
@@ -2069,11 +2701,17 @@ pub fn open_decoder(
                     }
                     return Ok(Box::new(ogg_dec));
                 }
+                if let Ok(mut vorbis_dec) = StreamingOggVorbisDecoder::open(p, known_duration) {
+                    if start_sec > 0.05 {
+                        let _ = vorbis_dec.seek(start_sec);
+                    }
+                    return Ok(Box::new(vorbis_dec));
+                }
                 symphonia_err = Some(e);
             }
         }
     }
-        let _ = symphonia_err;
+    let _ = symphonia_err;
     let ffmpeg = find_binary("ffmpeg")
         .ok_or_else(|| "FFmpeg not found (needed for streams or exotic codecs)".to_string())?;
     let dec = FfmpegPipeDecoder::open(
@@ -2208,4 +2846,191 @@ mod universal_decoder_tests {
 
         let _ = std::fs::remove_file(&tmp);
     }
+
+    #[test]
+    fn he_aac_audio_specific_config_detection() {
+        // Plain AAC-LC (AOT=2, 44.1kHz idx=4, stereo ch=2): 00010 0100 0010 000 -> 0x12, 0x10
+        assert!(!is_he_aac_audio_specific_config(&[0x12, 0x10]));
+
+        // Explicit hierarchical HE-AAC v1 (AOT=5 SBR, 24kHz idx=6, stereo ch=2, ext 48kHz idx=3):
+        // 00101 0110 0010 0011 -> 0x2B, 0x11, 0x88, 0x00
+        assert!(is_he_aac_audio_specific_config(&[0x2B, 0x11, 0x88, 0x00]));
+
+        // Explicit hierarchical HE-AAC v2 (AOT=29 PS, 24kHz idx=6, mono ch=1):
+        // 11101 0110 0001 0000 -> 0xEB, 0x08
+        assert!(is_he_aac_audio_specific_config(&[0xEB, 0x08]));
+
+        // Explicit backward-compatible SBR (AOT=2, 22.05kHz idx=7, stereo ch=2, GA=000,
+        // syncExtensionType=0x2b7 [11b], extAot=5 [5b], sbrPresent=1 [1b], extSfIdx=4 [4b]):
+        // 00010 0111 0010 000 01010110111 00101 1 0100 000
+        // = 00010011 10010000 01010110 11100101 10100000
+        assert!(is_he_aac_audio_specific_config(&[0x13, 0x90, 0x56, 0xE5, 0xA0]));
+
+        // Backward-compatible extension with sbrPresent=0 must NOT be flagged as HE-AAC
+        assert!(!is_he_aac_audio_specific_config(&[0x13, 0x90, 0x56, 0xE5, 0x00]));
+    }
+
+    struct LsbBitWriter {
+        bytes: Vec<u8>,
+        cur: u8,
+        used: u8,
+    }
+
+    impl LsbBitWriter {
+        fn new() -> Self {
+            Self { bytes: Vec::new(), cur: 0, used: 0 }
+        }
+        fn write_bits(&mut self, val: u32, n: u8) {
+            for i in 0..n {
+                let bit = ((val >> i) & 1) as u8;
+                self.cur |= bit << self.used;
+                self.used += 1;
+                if self.used == 8 {
+                    self.bytes.push(self.cur);
+                    self.cur = 0;
+                    self.used = 0;
+                }
+            }
+        }
+        fn finish(mut self) -> Vec<u8> {
+            if self.used > 0 {
+                self.bytes.push(self.cur);
+            }
+            self.bytes
+        }
+    }
+
+    fn build_minimal_vorbis_setup_packet() -> Vec<u8> {
+        let mut bw = LsbBitWriter::new();
+        for &b in b"\x05vorbis" {
+            bw.write_bits(b as u32, 8);
+        }
+        // 1 codebook (count - 1 = 0): sync 0x564342, dim=1, entries=2, ordered lengths=[1,1], lookup=0
+        bw.write_bits(0, 8);
+        bw.write_bits(0x564342, 24);
+        bw.write_bits(1, 16);
+        bw.write_bits(2, 24);
+        bw.write_bits(1, 1); // ordered = true
+        bw.write_bits(0, 5); // current_length = 1
+        bw.write_bits(2, 2); // number = 2 (ilog(2 - 0) = 2 bits) -> both entries length 1
+        bw.write_bits(0, 4); // lookup_type = 0
+
+        // 1 time domain transform (count - 1 = 0, value = 0)
+        bw.write_bits(0, 6);
+        bw.write_bits(0, 16);
+
+        // 1 floor (Floor 1, 1 partition, class 0 dim=1 subclasses=0, mult=1, rangebits=1, X=[0,64,1])
+        bw.write_bits(0, 6);
+        bw.write_bits(1, 16); // floor_type = 1
+        bw.write_bits(1, 5);  // partitions = 1
+        bw.write_bits(0, 4);  // partition_class_list[0] = 0
+        bw.write_bits(0, 3);  // class_dim[0] = 1 (0 + 1)
+        bw.write_bits(0, 2);  // class_subclasses[0] = 0
+        bw.write_bits(0, 8);  // subclass_book[0][0] = -1 (0 - 1)
+        bw.write_bits(0, 2);  // multiplier = 1 (0 + 1)
+        bw.write_bits(1, 4);  // rangebits = 1
+        bw.write_bits(1, 1);  // X[2] = 1
+
+        // 1 residue (type 0, begin=0, end=64, partition_size=32, classifications=1, classbook=0, cascade=0)
+        bw.write_bits(0, 6);
+        bw.write_bits(0, 16);
+        bw.write_bits(0, 24);
+        bw.write_bits(64, 24);
+        bw.write_bits(31, 24);
+        bw.write_bits(0, 6);
+        bw.write_bits(0, 8);
+        bw.write_bits(0, 3); // low_bits
+        bw.write_bits(0, 1); // bitflag = 0 -> cascade[0] = 0
+
+        // 1 mapping (type 0, submaps=1, coupling=0, reserved=0, time=0, floor=0, residue=0)
+        bw.write_bits(0, 6);
+        bw.write_bits(0, 16);
+        bw.write_bits(0, 1);
+        bw.write_bits(0, 1);
+        bw.write_bits(0, 2);
+        bw.write_bits(0, 8);
+        bw.write_bits(0, 8);
+        bw.write_bits(0, 8);
+
+        // 1 mode (blockflag=0, windowtype=0, transformtype=0, mapping=0)
+        bw.write_bits(0, 6);
+        bw.write_bits(0, 1);
+        bw.write_bits(0, 16);
+        bw.write_bits(0, 16);
+        bw.write_bits(0, 8);
+
+        // framing_flag = 1
+        bw.write_bits(1, 1);
+        bw.finish()
+    }
+
+    #[test]
+    fn streaming_ogg_vorbis_handles_oversized_vorbis_comment_packet() {
+        let mut data = Vec::new();
+        let serial = 0x564F_5242u32;
+        let mut seq = 0u32;
+
+        // Page 0: Vorbis I identification header (2ch, 44.1 kHz, blocksize_0=256, blocksize_1=256)
+        let mut ident = Vec::with_capacity(30);
+        ident.extend_from_slice(b"\x01vorbis");
+        ident.extend_from_slice(&0u32.to_le_bytes()); // version
+        ident.push(2); // stereo
+        ident.extend_from_slice(&44_100u32.to_le_bytes()); // sample_rate
+        ident.extend_from_slice(&0i32.to_le_bytes()); // bitrate_max
+        ident.extend_from_slice(&128_000i32.to_le_bytes()); // bitrate_nom
+        ident.extend_from_slice(&0i32.to_le_bytes()); // bitrate_min
+        ident.push(0x88); // blocksize_0 = 256, blocksize_1 = 256
+        ident.push(1); // framing_flag
+        data.extend_from_slice(&build_ogg_page(0x02, 0, serial, seq, &[ident.len() as u8], &ident));
+        seq += 1;
+
+        // Pages 1..37: ~2.3 MiB VorbisComment packet (exceeds Symphonia's max Ogg packet buffer)
+        let mut first_comment_body = vec![b'C'; 255 * 255];
+        first_comment_body[0..7].copy_from_slice(b"\x03vorbis");
+        let full_segs = vec![255u8; 255];
+        data.extend_from_slice(&build_ogg_page(0x00, 0, serial, seq, &full_segs, &first_comment_body));
+        seq += 1;
+        let cont_body = vec![b'D'; 255 * 255];
+        for _ in 0..35 {
+            data.extend_from_slice(&build_ogg_page(0x01, 0, serial, seq, &full_segs, &cont_body));
+            seq += 1;
+        }
+
+        // Final VorbisComment page sharing the same page with `\x05vorbis` setup header
+        let setup = build_minimal_vorbis_setup_packet();
+        let mut shared_body = vec![0u8; 16];
+        shared_body.extend_from_slice(&setup);
+        data.extend_from_slice(&build_ogg_page(
+            0x01,
+            0,
+            serial,
+            seq,
+            &[16, setup.len() as u8],
+            &shared_body,
+        ));
+        seq += 1;
+
+        // Audio pages: 16 silent Vorbis I packets (first yields 0 overlap frames, remaining 15 yield 128 frames each = 1920 frames)
+        let audio_segs = vec![1u8; 8];
+        let audio_body = vec![0x00u8; 8];
+        data.extend_from_slice(&build_ogg_page(0x00, 896, serial, seq, &audio_segs, &audio_body));
+        seq += 1;
+        data.extend_from_slice(&build_ogg_page(0x04, 1920, serial, seq, &audio_segs, &audio_body));
+
+        let tmp = std::env::temp_dir().join("beats_oversized_vorbiscomment_test.ogg");
+        std::fs::write(&tmp, &data).expect("write temp ogg vorbis");
+
+        let mut dec = open_decoder(tmp.to_str().unwrap(), HashMap::new(), 0.0, 0.0)
+            .expect("open_decoder should rescue oversized VorbisComment via StreamingOggVorbisDecoder");
+        assert_eq!(dec.format().sample_rate, 44_100);
+        assert_eq!(dec.format().channels, 2);
+        let frames = dec.read_frames(1024);
+        assert!(frames.len() >= 256, "expected decoded vorbis frames, got {}", frames.len());
+        dec.seek(0.0).expect("seek to 0 should succeed");
+        let after_seek = dec.read_frames(256);
+        assert!(!after_seek.is_empty(), "should decode vorbis frames after seek");
+
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
+

@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 pub const APP_NAME: &str = "Beats";
-pub const APP_VERSION: &str = "2.0.8";
+pub const APP_VERSION: &str = "2.0.9";
 pub const APP_REPO: &str = "https://github.com/GreenDiary/Beats";
 pub const APP_ID: &str = "GreenDiary.Beats";
 
@@ -229,3 +229,97 @@ impl Settings {
         }
     }
 }
+
+pub const BACKUP_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BackupPlaylist {
+    pub name: String,
+    #[serde(default)]
+    pub track_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BeatsBackupPayload {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub app_version: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub exported_at_unix: u64,
+    #[serde(default)]
+    pub settings: Settings,
+    #[serde(default)]
+    pub favorite_paths: Vec<String>,
+    #[serde(default)]
+    pub playlists: Vec<BackupPlaylist>,
+}
+
+pub fn serialize_backup(payload: &BeatsBackupPayload) -> Result<String, String> {
+    serde_json::to_string_pretty(payload).map_err(|e| format!("Failed to serialize backup: {e}"))
+}
+
+pub fn parse_backup(raw: &str) -> Result<BeatsBackupPayload, String> {
+    let payload: BeatsBackupPayload =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid backup JSON: {e}"))?;
+    if payload.schema_version == 0 || payload.schema_version > BACKUP_SCHEMA_VERSION {
+        return Err(format!(
+            "Unsupported backup schema version {} (supported: 1..={})",
+            payload.schema_version, BACKUP_SCHEMA_VERSION
+        ));
+    }
+    Ok(payload)
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    #[test]
+    fn backup_roundtrip_preserves_settings_favorites_and_playlists() {
+        let mut s = Settings::default();
+        s.mono = true;
+        s.gapless = false;
+        s.crossfade = 4.5;
+        s.eq_enabled = true;
+        s.eq_gains = [2.0, 1.5, 0.0, -1.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0];
+
+        let payload = BeatsBackupPayload {
+            schema_version: BACKUP_SCHEMA_VERSION,
+            app_version: APP_VERSION.to_string(),
+            platform: "windows".to_string(),
+            exported_at_unix: 1_767_000_000,
+            settings: s,
+            favorite_paths: vec![r"C:\Music\track1.flac".to_string()],
+            playlists: vec![BackupPlaylist {
+                name: "Late Night".to_string(),
+                track_paths: vec![
+                    r"C:\Music\track1.flac".to_string(),
+                    r"C:\Music\track2.opus".to_string(),
+                ],
+            }],
+        };
+
+        let json = serialize_backup(&payload).expect("serialize backup");
+        let parsed = parse_backup(&json).expect("parse backup");
+        assert_eq!(parsed.schema_version, BACKUP_SCHEMA_VERSION);
+        assert!(parsed.settings.mono);
+        assert!(!parsed.settings.gapless);
+        assert!((parsed.settings.crossfade - 4.5).abs() < 1e-6);
+        assert_eq!(parsed.favorite_paths, payload.favorite_paths);
+        assert_eq!(parsed.playlists, payload.playlists);
+    }
+
+    #[test]
+    fn backup_rejects_future_schema_version() {
+        let raw = r#"{"schema_version": 99, "settings": {}}"#;
+        assert!(parse_backup(raw).is_err());
+    }
+
+    #[test]
+    fn backup_rejects_malformed_json() {
+        assert!(parse_backup("{not valid json").is_err());
+    }
+}
+
