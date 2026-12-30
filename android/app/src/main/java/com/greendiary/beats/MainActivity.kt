@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -44,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -73,6 +75,7 @@ import com.greendiary.beats.ui.screens.SearchScreen
 import com.greendiary.beats.ui.screens.SettingsScreen
 import com.greendiary.beats.ui.theme.BeatsColors
 import com.greendiary.beats.ui.theme.BeatsTheme
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uniffi.beats_android_ffi.FfiTrack
@@ -199,9 +202,11 @@ private fun BeatsAppRoot() {
 
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { BeatsRootTab.entries.size })
     val tabScope = rememberCoroutineScope()
+    var navJob by remember { mutableStateOf<Job?>(null) }
     val activeTab = BeatsRootTab.entries[pagerState.currentPage]
     val navigateToTab: (BeatsRootTab) -> Unit = { target ->
-        tabScope.launch {
+        navJob?.cancel()
+        navJob = tabScope.launch {
             pagerState.animateScrollToPage(
                 page = target.ordinal,
                 animationSpec = spring(
@@ -212,6 +217,7 @@ private fun BeatsAppRoot() {
         }
     }
     var libraryInitialSubTab by remember { mutableStateOf(LibrarySubTab.Songs) }
+    var librarySubTabTrigger by remember { mutableIntStateOf(0) }
     var detailTarget by remember { mutableStateOf<DetailTarget?>(null) }
     var showNowPlaying by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
@@ -258,9 +264,11 @@ private fun BeatsAppRoot() {
     }
 
     val focusManager = LocalFocusManager.current
-    LaunchedEffect(pagerState.currentPage) {
-        if (BeatsRootTab.entries[pagerState.currentPage] != BeatsRootTab.Search) {
+    val keyboardController = LocalSoftwareKeyboardController.current
+    LaunchedEffect(pagerState.currentPage, showNowPlaying, showQueue) {
+        if (BeatsRootTab.entries[pagerState.currentPage] != BeatsRootTab.Search || showNowPlaying || showQueue) {
             focusManager.clearFocus()
+            keyboardController?.hide()
         }
     }
 
@@ -297,6 +305,7 @@ private fun BeatsAppRoot() {
                                 onSeeAllSongs = {
                                     detailTarget = null
                                     libraryInitialSubTab = LibrarySubTab.Songs
+                                    librarySubTabTrigger += 1
                                     navigateToTab(BeatsRootTab.Library)
                                 },
                                 onTrackMore = { actionTrack = it },
@@ -305,6 +314,7 @@ private fun BeatsAppRoot() {
                             BeatsRootTab.Library -> LibraryScreen(
                                 detailTarget = detailTarget,
                                 initialSubTab = libraryInitialSubTab,
+                                subTabTrigger = librarySubTabTrigger,
                                 onOpenDetail = { detailTarget = it },
                                 onCloseDetail = { detailTarget = null },
                                 onPickFolder = { folderPicker.launch(null) },
@@ -312,6 +322,7 @@ private fun BeatsAppRoot() {
                             )
 
                             BeatsRootTab.Search -> SearchScreen(
+                                isActive = pagerState.settledPage == BeatsRootTab.Search.ordinal && !showNowPlaying && !showQueue,
                                 onOpenDetail = { target ->
                                     detailTarget = target
                                     navigateToTab(BeatsRootTab.Library)

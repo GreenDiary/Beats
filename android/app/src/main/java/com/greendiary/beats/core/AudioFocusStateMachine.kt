@@ -68,17 +68,11 @@ class AudioFocusStateMachine {
     }
 
     /**
-     * Skipping tracks while paused switches the track cleanly without requesting audio focus
-     * or auto-starting playback. Skipping while playing preserves focus and call-delay rules.
+     * Explicit Next/Prev track skipping always requests audio focus and starts playback of the
+     * newly selected track (e.g. after the queue ended and the user added +Similar songs),
+     * while still respecting phone-call DELAYED/FAILED focus outcomes.
      */
-    fun onSkipTrack(wasPlaying: Boolean, requestFocus: () -> FocusRequestOutcome): TransportAction {
-        if (!wasPlaying) {
-            return TransportAction(
-                executeCoreOp = true,
-                pauseAfterOp = true,
-                wakeLock = false,
-            )
-        }
+    fun onSkipTrack(@Suppress("UNUSED_PARAMETER") wasPlaying: Boolean, requestFocus: () -> FocusRequestOutcome): TransportAction {
         return when (requestFocus()) {
             FocusRequestOutcome.GRANTED -> {
                 resumeAfterFocusLoss = false

@@ -44,14 +44,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.greendiary.beats.ui.theme.BeatsColors
 import uniffi.beats_android_ffi.FfiPlaybackSnapshot
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Full-width borderless Mini-Player with a passive (non-interactive) progress hairline along
@@ -202,13 +205,14 @@ fun BeatsBottomNav(
             .height(68.dp)
             .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
+        val density = LocalDensity.current
         val slotWidth = (maxWidth - gap * (tabs.size - 1)) / tabs.size
-        val pillOffsetX = (slotWidth + gap) * clampedOffset
+        val stepPx = with(density) { (slotWidth + gap).toPx() }
 
-        // Sliding Liquid Glass active pill behind the tab labels
+        // Sliding Liquid Glass active pill behind the tab labels (placement-phase offset avoids relayout)
         Box(
             modifier = Modifier
-                .offset(x = pillOffsetX)
+                .offset { IntOffset((stepPx * clampedOffset).roundToInt(), 0) }
                 .width(slotWidth)
                 .fillMaxHeight()
                 .clip(capsuleShape)

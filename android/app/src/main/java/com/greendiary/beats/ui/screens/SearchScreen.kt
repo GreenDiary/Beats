@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.collectAsState
@@ -49,6 +50,7 @@ import uniffi.beats_android_ffi.FfiTrack
 
 @Composable
 fun SearchScreen(
+    isActive: Boolean = true,
     onOpenDetail: (DetailTarget) -> Unit,
     onTrackMore: (FfiTrack) -> Unit,
 ) {
@@ -56,13 +58,21 @@ fun SearchScreen(
     val libVer by BeatsCoreHolder.libraryVersion.collectAsState()
     var query by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    LaunchedEffect(Unit) {
-        delay(80)
-        runCatching {
-            focusRequester.requestFocus()
-            keyboardController?.show()
+    // Only request focus when Search is the settled active page (prevents off-screen
+    // HorizontalPager beyondViewportPageCount pre-composition from stealing focus & skipping Library).
+    LaunchedEffect(isActive) {
+        if (isActive) {
+            delay(120)
+            runCatching {
+                focusRequester.requestFocus()
+                keyboardController?.show()
+            }
+        } else {
+            focusManager.clearFocus()
+            keyboardController?.hide()
         }
     }
 

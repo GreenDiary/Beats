@@ -117,6 +117,7 @@ private val AllSmartLists = listOf(
 fun LibraryScreen(
     detailTarget: DetailTarget?,
     initialSubTab: LibrarySubTab = LibrarySubTab.Songs,
+    subTabTrigger: Int = 0,
     onOpenDetail: (DetailTarget) -> Unit,
     onCloseDetail: () -> Unit,
     onPickFolder: () -> Unit,
@@ -135,7 +136,7 @@ fun LibraryScreen(
     val scan by BeatsCoreHolder.scanProgress.collectAsState()
     val libVer by BeatsCoreHolder.libraryVersion.collectAsState()
 
-    var subTab by remember(initialSubTab) { mutableStateOf(initialSubTab) }
+    var subTab by remember(initialSubTab, subTabTrigger) { mutableStateOf(initialSubTab) }
     var songSort by remember { mutableStateOf(FfiSongSort.ADDED) }
     var songFilter by remember { mutableStateOf("") }
     var creatingPlaylist by remember { mutableStateOf(false) }

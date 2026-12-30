@@ -26,17 +26,18 @@ class AudioFocusStateMachineTest {
     }
 
     @Test
-    fun skipWhilePausedDoesNotRequestFocus() {
+    fun skipWhilePausedRequestsFocusAndAutoPlays() {
         val sm = AudioFocusStateMachine()
         var focusRequested = false
         val action = sm.onSkipTrack(wasPlaying = false) {
             focusRequested = true
             FocusRequestOutcome.GRANTED
         }
-        assertFalse("Skipping while paused must not request audio focus", focusRequested)
+        assertTrue("Explicit skip while paused should request audio focus to auto-play", focusRequested)
         assertTrue(action.executeCoreOp)
-        assertTrue(action.pauseAfterOp)
-        assertEquals(false, action.wakeLock)
+        assertFalse(action.pauseAfterOp)
+        assertEquals(true, action.wakeLock)
+        assertFalse(sm.resumeAfterFocusLoss)
     }
 
     @Test

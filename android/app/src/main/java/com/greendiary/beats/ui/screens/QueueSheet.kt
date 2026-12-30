@@ -1,7 +1,5 @@
 package com.greendiary.beats.ui.screens
 
-import androidx.compose.ui.res.stringResource
-import com.greendiary.beats.R
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -37,10 +35,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,17 +48,23 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.greendiary.beats.R
 import com.greendiary.beats.core.BeatsCoreHolder
 import com.greendiary.beats.ui.components.BeatsPill
 import com.greendiary.beats.ui.components.TrackRow
 import com.greendiary.beats.ui.theme.BeatsColors
-import kotlinx.coroutines.launch
 import uniffi.beats_android_ffi.FfiTrack
 import kotlin.math.abs
+
+private data class QueueRowItem(
+    val uid: Long,
+    val track: FfiTrack,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,33 +73,124 @@ fun QueueSheet(onDismiss: () -> Unit) {
     val currentIndex by BeatsCoreHolder.queueIndex.collectAsState()
     val snapshot by BeatsCoreHolder.playback.collectAsState()
 
-    var displayQueue by remember { mutableStateOf<List<FfiTrack>>(queue) }
+    var nextUid by remember { mutableLongStateOf(1L) }
+    var displayQueue by remember {
+        mutableStateOf(queue.mapIndexed { i, t -> QueueRowItem(i.toLong() + 1L, t) })
+    }
     var displayCurrentIdx by remember { mutableStateOf<Int?>(currentIndex) }
     var dragStartIdx by remember { mutableStateOf<Int?>(null) }
     var draggingIdx by remember { mutableStateOf<Int?>(null) }
+    var draggingUid by remember { mutableStateOf<Long?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var autoScrollSpeedPxPerSec by remember { mutableFloatStateOf(0f) }
     var hasDragged by remember { mutableStateOf(false) }
     var removeRevealedIdx by remember { mutableStateOf<Int?>(null) }
+    var pendingReorderCommit by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
+
+    fun trySwapDraggedItem() {
+        val curIdx = draggingIdx ?: return
+        val uid = draggingUid ?: return
+        val visible = listState.layoutInfo.visibleItemsInfo
+        // Match by stable UID and wait for layout to reflect the latest swap
+        // (eliminates ping-pong jitter when pointer events arrive mid-frame).
+        val curInfo = visible.firstOrNull { it.key == uid } ?: return
+        if (curInfo.index != curIdx) return
+
+        val draggedMid = curInfo.offset + dragOffsetY + (curInfo.size * 0.5f)
+        val hysteresis = curInfo.size * 0.12f
+
+        val target = if (dragOffsetY > 0f && curIdx + 1 < displayQueue.size) {
+            visible.firstOrNull { info ->
+                info.index == curIdx + 1 &&
+                    draggedMid > info.offset + (info.size * 0.5f) + hysteresis
+            }
+        } else if (dragOffsetY < 0f && curIdx - 1 >= 0) {
+            visible.firstOrNull { info ->
+                info.index == curIdx - 1 &&
+                    draggedMid < info.offset + (info.size * 0.5f) - hysteresis
+            }
+        } else {
+            null
+        }
+
+        if (target != null && target.index in displayQueue.indices) {
+            val from = curIdx
+            val to = target.index
+            val updated = displayQueue.toMutableList()
+            val movedItem = updated.removeAt(from)
+            updated.add(to, movedItem)
+            displayQueue = updated
+
+            // Keep active playing indicator aligned with the moved track
+            displayCurrentIdx = when (val c = displayCurrentIdx) {
+                null -> null
+                from -> to
+                in (from + 1)..to -> c - 1
+                in to until from -> c + 1
+                else -> c
+            }
+
+            dragOffsetY -= (target.offset - curInfo.offset)
+            draggingIdx = to
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
 
     // Dismiss any revealed × remove button when the user scrolls the queue
     LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress && draggingIdx == null) {
+        if (listState.isScrollInProgress && draggingUid == null) {
             removeRevealedIdx = null
         }
     }
 
-    // Sync local working list whenever core queue updates and no drag is active
-    LaunchedEffect(queue, currentIndex, draggingIdx) {
-        if (draggingIdx == null) {
-            displayQueue = queue
+    // Clear pending commit flag once the core queue emits its updated order
+    LaunchedEffect(queue) {
+        pendingReorderCommit = false
+    }
+
+    // Sync local working list whenever core queue updates and no drag/commit is in flight
+    LaunchedEffect(queue, currentIndex, draggingUid, pendingReorderCommit) {
+        if (draggingUid == null && !pendingReorderCommit) {
+            val oldIds = displayQueue.map { it.track.id }
+            val newIds = queue.map { it.id }
+            if (oldIds != newIds) {
+                var seed = nextUid.coerceAtLeast(displayQueue.maxOfOrNull { it.uid }?.plus(1L) ?: 1L)
+                displayQueue = queue.map { t ->
+                    val uid = seed
+                    seed += 1L
+                    QueueRowItem(uid, t)
+                }
+                nextUid = seed
+            } else {
+                displayQueue = displayQueue.zip(queue) { old, fresh -> old.copy(track = fresh) }
+            }
             displayCurrentIdx = currentIndex
             val revealed = removeRevealedIdx
             if (revealed != null && revealed >= queue.size) {
                 removeRevealedIdx = null
+            }
+        }
+    }
+
+    // Frame-paced smooth auto-scroll when dragging near the top or bottom viewport edge
+    LaunchedEffect(autoScrollSpeedPxPerSec, draggingUid) {
+        val uid = draggingUid ?: return@LaunchedEffect
+        if (autoScrollSpeedPxPerSec == 0f) return@LaunchedEffect
+        var lastNanos = withFrameNanos { it }
+        while (draggingUid == uid && autoScrollSpeedPxPerSec != 0f) {
+            val nowNanos = withFrameNanos { it }
+            val dtSec = ((nowNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            lastNanos = nowNanos
+            val delta = autoScrollSpeedPxPerSec * dtSec
+            if (abs(delta) > 0.25f) {
+                val consumed = listState.scrollBy(delta)
+                if (consumed == 0f) break
+                // Keep dragged card glued under the user's finger and cascade swaps during edge scroll
+                dragOffsetY = (dragOffsetY + consumed).coerceIn(-600f, 600f)
+                trySwapDraggedItem()
             }
         }
     }
@@ -178,13 +274,16 @@ fun QueueSheet(onDismiss: () -> Unit) {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         dragStartIdx = hit.index
                                         draggingIdx = hit.index
+                                        draggingUid = displayQueue[hit.index].uid
                                         dragOffsetY = 0f
+                                        autoScrollSpeedPxPerSec = 0f
                                         hasDragged = false
                                         removeRevealedIdx = hit.index
                                     }
                                 },
                                 onDrag = { change, dragAmount ->
                                     val curIdx = draggingIdx ?: return@detectDragGesturesAfterLongPress
+                                    val uid = draggingUid ?: return@detectDragGesturesAfterLongPress
                                     change.consume()
                                     dragOffsetY = (dragOffsetY + dragAmount.y).coerceIn(-600f, 600f)
                                     if (abs(dragOffsetY) > 10f) {
@@ -194,50 +293,26 @@ fun QueueSheet(onDismiss: () -> Unit) {
                                         }
                                     }
 
-                                    val visible = listState.layoutInfo.visibleItemsInfo
-                                    val curInfo = visible.firstOrNull { it.index == curIdx }
-                                    if (curInfo != null) {
-                                        val draggedMid = curInfo.offset + dragOffsetY + (curInfo.size / 2f)
-                                        val target = visible.firstOrNull { info ->
-                                            info.index != curIdx &&
-                                                draggedMid >= info.offset &&
-                                                draggedMid <= info.offset + info.size
-                                        }
-                                        if (target != null && target.index in displayQueue.indices) {
-                                            val from = curIdx
-                                            val to = target.index
-                                            val updated = displayQueue.toMutableList()
-                                            val movedItem = updated.removeAt(from)
-                                            updated.add(to, movedItem)
-                                            displayQueue = updated
+                                    trySwapDraggedItem()
 
-                                            // Keep active playing indicator aligned with the moved track
-                                            displayCurrentIdx = when (val c = displayCurrentIdx) {
-                                                null -> null
-                                                from -> to
-                                                in (from + 1)..to -> c - 1
-                                                in to until from -> c + 1
-                                                else -> c
-                                            }
-
-                                            dragOffsetY -= (target.offset - curInfo.offset)
-                                            draggingIdx = to
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
-
-                                        // Smooth auto-scroll when dragging near the top or bottom edge
+                                    // Compute continuous edge auto-scroll velocity
+                                    val curInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == uid }
+                                    if (curInfo != null && curInfo.index == (draggingIdx ?: curIdx)) {
                                         val vpStart = listState.layoutInfo.viewportStartOffset
                                         val vpEnd = listState.layoutInfo.viewportEndOffset
-                                        val edgeZone = 72f
+                                        val edgeZone = 84f
                                         val draggedTop = curInfo.offset + dragOffsetY
                                         val draggedBottom = draggedTop + curInfo.size
-                                        val scrollDelta = when {
-                                            draggedBottom > vpEnd - edgeZone -> 16f
-                                            draggedTop < vpStart + edgeZone -> -16f
+                                        autoScrollSpeedPxPerSec = when {
+                                            draggedBottom > vpEnd - edgeZone -> {
+                                                val ratio = ((draggedBottom - (vpEnd - edgeZone)) / edgeZone).coerceIn(0.2f, 1.5f)
+                                                620f * ratio
+                                            }
+                                            draggedTop < vpStart + edgeZone -> {
+                                                val ratio = (((vpStart + edgeZone) - draggedTop) / edgeZone).coerceIn(0.2f, 1.5f)
+                                                -620f * ratio
+                                            }
                                             else -> 0f
-                                        }
-                                        if (scrollDelta != 0f) {
-                                            scope.launch { listState.scrollBy(scrollDelta) }
                                         }
                                     }
                                 },
@@ -247,10 +322,13 @@ fun QueueSheet(onDismiss: () -> Unit) {
                                     val moved = hasDragged
                                     dragStartIdx = null
                                     draggingIdx = null
+                                    draggingUid = null
                                     dragOffsetY = 0f
+                                    autoScrollSpeedPxPerSec = 0f
                                     hasDragged = false
                                     if (moved && start != null && end != null && start != end) {
                                         removeRevealedIdx = null
+                                        pendingReorderCommit = true
                                         BeatsCoreHolder.runCoreWrite("Queue") { core -> core.reorderQueue(start.toUInt(), end.toUInt()) }
                                     } else if (start != null) {
                                         // Pure long-press without dragging: keep × remove button revealed
@@ -260,17 +338,28 @@ fun QueueSheet(onDismiss: () -> Unit) {
                                 onDragCancel = {
                                     dragStartIdx = null
                                     draggingIdx = null
+                                    draggingUid = null
                                     dragOffsetY = 0f
+                                    autoScrollSpeedPxPerSec = 0f
                                     hasDragged = false
-                                    displayQueue = BeatsCoreHolder.queue.value
-                                    displayCurrentIdx = BeatsCoreHolder.queueIndex.value
+                                    if (!pendingReorderCommit) {
+                                        var seed = nextUid
+                                        displayQueue = BeatsCoreHolder.queue.value.map { t ->
+                                            val uid = seed
+                                            seed += 1L
+                                            QueueRowItem(uid, t)
+                                        }
+                                        nextUid = seed
+                                        displayCurrentIdx = BeatsCoreHolder.queueIndex.value
+                                    }
                                 },
                             )
                         },
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    itemsIndexed(displayQueue, key = { idx, t -> "${t.id}-$idx" }) { idx, track ->
-                        val isDragging = draggingIdx == idx
+                    itemsIndexed(displayQueue, key = { _, item -> item.uid }) { idx, item ->
+                        val track = item.track
+                        val isDragging = draggingUid == item.uid
                         val showRemove = removeRevealedIdx == idx && !hasDragged
                         val dragRowModifier = if (isDragging) {
                             Modifier
@@ -284,7 +373,7 @@ fun QueueSheet(onDismiss: () -> Unit) {
                                 .background(Color(0xFF222226))
                                 .border(1.dp, BeatsColors.SignalGreen.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
                         } else {
-                            Modifier
+                            Modifier.animateItem()
                         }
 
                         Row(
@@ -305,7 +394,7 @@ fun QueueSheet(onDismiss: () -> Unit) {
                                             removeRevealedIdx = null
                                         } else {
                                             removeRevealedIdx = null
-                                            BeatsCoreHolder.playTrackList(displayQueue.map { it.id }, idx, shuffle = false)
+                                            BeatsCoreHolder.playTrackList(displayQueue.map { it.track.id }, idx, shuffle = false)
                                         }
                                     },
                                 )
