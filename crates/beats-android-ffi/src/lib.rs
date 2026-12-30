@@ -48,7 +48,7 @@ fn dsp_from_settings(s: &Settings) -> DspParams {
         eq_preamp: s.eq_preamp,
         bass_boost: s.bass_boost,
         swap_channels: false,
-        mono: false,
+        mono: s.mono,
         stereo_width: 1.0,
         balance: 0.0,
         limiter: has_positive_boost,
@@ -847,6 +847,7 @@ impl BeatsCoreHandle {
         let st = self.lock_state("get_audio_settings");
         FfiAudioSettings {
             gapless: st.settings.gapless,
+            mono: st.settings.mono,
             crossfade_sec: st.settings.crossfade,
             loudness_mode: loudness_from_str(&st.settings.leveling),
             auto_fetch_lyrics: st.settings.online_lyrics,
@@ -862,6 +863,7 @@ impl BeatsCoreHandle {
     pub fn update_audio_settings(&self, s: FfiAudioSettings) {
         let mut st = self.lock_state("update_audio_settings");
         st.settings.gapless = s.gapless;
+        st.settings.mono = s.mono;
         st.settings.crossfade = s.crossfade_sec.clamp(0.0, 12.0);
         st.settings.leveling = loudness_to_str(s.loudness_mode).to_string();
         st.settings.online_lyrics = s.auto_fetch_lyrics;
@@ -880,6 +882,7 @@ impl BeatsCoreHandle {
         st.settings.resume_session = s.resume_session_on_start;
         st.settings.scan_on_start = s.scan_on_start;
         st.settings.save();
+        self.engine.update_dsp(dsp_from_settings(&st.settings));
         self.engine.set_gapless(st.settings.gapless);
         self.engine.set_crossfade(st.settings.crossfade);
         if let Some(ref cur) = st.current {

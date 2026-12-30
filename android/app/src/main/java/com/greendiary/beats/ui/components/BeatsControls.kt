@@ -44,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -251,6 +252,7 @@ fun BeatsSearchBox(
     placeholder: String,
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
+    canFocus: Boolean = true,
 ) {
     Row(
         modifier = modifier
@@ -290,6 +292,7 @@ fun BeatsSearchBox(
                 cursorBrush = SolidColor(BeatsColors.SignalGreen),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .focusProperties { this.canFocus = canFocus }
                     .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
             )
         }

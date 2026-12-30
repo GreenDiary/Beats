@@ -172,6 +172,16 @@ fun SettingsScreen(
                             }
                         },
                     )
+                    SettingToggleRow(
+                        label = stringResource(R.string.ui_downmix_to_mono),
+                        checked = s.mono,
+                        onCheckedChange = {
+                            val updated = s.copy(mono = it)
+                            BeatsCoreHolder.runCoreWrite("Settings", afterWrite = { BeatsCoreHolder.refreshEqAndSettings() }) { core ->
+                                core.updateAudioSettings(updated)
+                            }
+                        },
+                    )
                     val levelingOn = s.loudnessMode != FfiLoudnessMode.OFF
                     SettingToggleRow(
                         label = stringResource(R.string.ui_loudness_leveling),

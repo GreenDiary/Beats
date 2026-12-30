@@ -41,6 +41,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -75,6 +76,7 @@ import com.greendiary.beats.ui.screens.SearchScreen
 import com.greendiary.beats.ui.screens.SettingsScreen
 import com.greendiary.beats.ui.theme.BeatsColors
 import com.greendiary.beats.ui.theme.BeatsTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -200,20 +202,54 @@ private fun BeatsAppRoot() {
     val ambientColor by BeatsCoreHolder.ambientColor.collectAsState()
     val libVer by BeatsCoreHolder.libraryVersion.collectAsState()
 
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { BeatsRootTab.entries.size })
     val tabScope = rememberCoroutineScope()
     var navJob by remember { mutableStateOf<Job?>(null) }
+    var intendedTab by remember { mutableStateOf(BeatsRootTab.Home) }
+    var isProgrammaticNav by remember { mutableStateOf(false) }
     val activeTab = BeatsRootTab.entries[pagerState.currentPage]
     val navigateToTab: (BeatsRootTab) -> Unit = { target ->
+        val leavingSearch = pagerState.currentPage == BeatsRootTab.Search.ordinal && target != BeatsRootTab.Search
+        intendedTab = target
+        isProgrammaticNav = true
+        if (target != BeatsRootTab.Search) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
         navJob?.cancel()
         navJob = tabScope.launch {
-            pagerState.animateScrollToPage(
-                page = target.ordinal,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
-            )
+            try {
+                if (leavingSearch) {
+                    // Let Compose commit focus clearance on Search's BasicTextField before scrolling
+                    // so IME inset collapse / BringIntoView cannot yank HorizontalPager back to Search.
+                    withFrameNanos {}
+                }
+                try {
+                    pagerState.animateScrollToPage(
+                        page = target.ordinal,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    )
+                } catch (e: CancellationException) {
+                    if (intendedTab != target) throw e
+                }
+                if (intendedTab == target && pagerState.currentPage != target.ordinal) {
+                    pagerState.scrollToPage(target.ordinal)
+                }
+            } finally {
+                if (intendedTab == target) {
+                    isProgrammaticNav = false
+                }
+            }
+        }
+    }
+    LaunchedEffect(pagerState.settledPage, pagerState.isScrollInProgress, isProgrammaticNav) {
+        if (!pagerState.isScrollInProgress && !isProgrammaticNav) {
+            intendedTab = BeatsRootTab.entries[pagerState.settledPage]
         }
     }
     var libraryInitialSubTab by remember { mutableStateOf(LibrarySubTab.Songs) }
@@ -263,11 +299,9 @@ private fun BeatsAppRoot() {
         }
     }
 
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
     LaunchedEffect(pagerState.currentPage, showNowPlaying, showQueue) {
         if (BeatsRootTab.entries[pagerState.currentPage] != BeatsRootTab.Search || showNowPlaying || showQueue) {
-            focusManager.clearFocus()
+            focusManager.clearFocus(force = true)
             keyboardController?.hide()
         }
     }
@@ -322,7 +356,10 @@ private fun BeatsAppRoot() {
                             )
 
                             BeatsRootTab.Search -> SearchScreen(
-                                isActive = pagerState.settledPage == BeatsRootTab.Search.ordinal && !showNowPlaying && !showQueue,
+                                isActive = intendedTab == BeatsRootTab.Search &&
+                                    pagerState.settledPage == BeatsRootTab.Search.ordinal &&
+                                    pagerState.targetPage == BeatsRootTab.Search.ordinal &&
+                                    !showNowPlaying && !showQueue,
                                 onOpenDetail = { target ->
                                     detailTarget = target
                                     navigateToTab(BeatsRootTab.Library)

@@ -10,6 +10,7 @@ class BeatsBackupManagerTest {
         val original = BeatsBackupPayload(
             settings = BackupSettings(
                 gapless = true,
+                mono = true,
                 crossfadeSec = 3f,
                 loudnessMode = "SMART_LUFS",
                 autoFetchLyrics = false,

@@ -15,6 +15,7 @@ data class BackupPlaylist(
 
 data class BackupSettings(
     val gapless: Boolean,
+    val mono: Boolean = false,
     val crossfadeSec: Float,
     val loudnessMode: String,
     val autoFetchLyrics: Boolean,
@@ -61,6 +62,7 @@ object BeatsBackupManager {
             "settings",
             JSONObject().apply {
                 put("gapless", payload.settings.gapless)
+                put("mono", payload.settings.mono)
                 put("crossfadeSec", payload.settings.crossfadeSec.toDouble())
                 put("loudnessMode", payload.settings.loudnessMode)
                 put("autoFetchLyrics", payload.settings.autoFetchLyrics)
@@ -109,6 +111,7 @@ object BeatsBackupManager {
         val sObj = root.getJSONObject("settings")
         val settings = BackupSettings(
             gapless = sObj.optBoolean("gapless", true),
+            mono = sObj.optBoolean("mono", false),
             crossfadeSec = sObj.optDouble("crossfadeSec", 0.0).toFloat(),
             loudnessMode = sObj.optString("loudnessMode", "OFF"),
             autoFetchLyrics = sObj.optBoolean("autoFetchLyrics", true),
@@ -176,6 +179,7 @@ object BeatsBackupManager {
         val payload = BeatsBackupPayload(
             settings = BackupSettings(
                 gapless = s.gapless,
+                mono = s.mono,
                 crossfadeSec = s.crossfadeSec,
                 loudnessMode = s.loudnessMode.name,
                 autoFetchLyrics = s.autoFetchLyrics,
@@ -210,6 +214,7 @@ object BeatsBackupManager {
         core.updateAudioSettings(
             FfiAudioSettings(
                 gapless = payload.settings.gapless,
+                mono = payload.settings.mono,
                 crossfadeSec = payload.settings.crossfadeSec.coerceIn(0f, 12f),
                 loudnessMode = mode,
                 autoFetchLyrics = payload.settings.autoFetchLyrics,

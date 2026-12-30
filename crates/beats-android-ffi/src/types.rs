@@ -261,6 +261,7 @@ pub struct FfiEqState {
 #[derive(Debug, Clone, Record)]
 pub struct FfiAudioSettings {
     pub gapless: bool,
+    pub mono: bool,
     pub crossfade_sec: f32,
     pub loudness_mode: FfiLoudnessMode,
     pub auto_fetch_lyrics: bool,

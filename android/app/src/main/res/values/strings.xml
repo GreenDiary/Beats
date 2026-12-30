@@ -41,6 +41,7 @@
     <string name="ui_bass_boost">Bass Boost</string>
     <string name="ui_settings">Settings</string>
     <string name="ui_gapless_playback">Gapless playback</string>
+    <string name="ui_downmix_to_mono">Downmix to mono</string>
     <string name="ui_loudness_leveling">Loudness leveling</string>
     <string name="ui_crossfade_duration">Crossfade duration</string>
     <string name="ui_resume_playback_queue_on_startup">Resume playback queue on startup</string>

@@ -71,7 +71,7 @@ fun SearchScreen(
                 keyboardController?.show()
             }
         } else {
-            focusManager.clearFocus()
+            focusManager.clearFocus(force = true)
             keyboardController?.hide()
         }
     }
@@ -112,6 +112,7 @@ fun SearchScreen(
                 placeholder = "What do you want to play?",
                 modifier = Modifier.padding(bottom = 14.dp),
                 focusRequester = focusRequester,
+                canFocus = isActive,
             )
         }
 
