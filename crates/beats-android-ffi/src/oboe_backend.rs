@@ -418,7 +418,7 @@ mod pull_tests {
             let start = chunk_idx * 200 * 4;
             let sample = i16::from_le_bytes([fade_bytes[start], fade_bytes[start + 1]]);
             assert!(
-                sample <= prev_peak + 4,
+                sample <= prev_peak.saturating_add(4),
                 "volume fade spiked upward: prev={prev_peak}, cur={sample}"
             );
             prev_peak = sample;
