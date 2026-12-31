@@ -310,6 +310,50 @@ pub fn chip_button(ui: &mut Ui, text: &str, selected: bool) -> Response {
     ui.add(btn)
 }
 
+/// Borderless pill-shaped toggle switch matching Beats's tonal palette (#1ED760 green when active).
+pub fn beats_toggle(ui: &mut Ui, on: &mut bool) -> Response {
+    let desired = vec2(38.0, 20.0);
+    let enabled = ui.is_enabled();
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, mut resp) = ui.allocate_exact_size(desired, sense);
+    if enabled && resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, *on, ""));
+    let how_on = ui.ctx().animate_bool(resp.id, *on);
+    let radius = rect.height() * 0.5;
+    let track_col = if !enabled {
+        Color32::from_rgb(42, 42, 42)
+    } else if *on {
+        if resp.hovered() {
+            Color32::from_rgb(45, 226, 108)
+        } else {
+            ACCENT_GREEN
+        }
+    } else if resp.hovered() {
+        Color32::from_rgb(68, 68, 68)
+    } else {
+        Color32::from_rgb(54, 54, 54)
+    };
+    let thumb_col = if !enabled {
+        Color32::from_rgb(130, 130, 130)
+    } else if *on || resp.hovered() {
+        ACCENT_WHITE
+    } else {
+        Color32::from_rgb(214, 214, 214)
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, Rounding::same(radius), track_col);
+    let cx = (rect.left() + radius) + how_on * ((rect.right() - radius) - (rect.left() + radius));
+    p.circle_filled(pos2(cx, rect.center().y), radius - 3.0, thumb_col);
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
 /// Spotify-style audio-reactive 3-bar vibrant green playing indicator.
 pub fn paint_playing_bars(ui: &mut Ui, radius: f32, levels: [f32; 3]) {
     let h = (radius * 3.0).clamp(10.0, 14.0);
@@ -926,52 +970,33 @@ pub fn nothing_nav_button(
         return resp.on_hover_text(label);
     }
 
-    let min_text_left = if let Some((sheet, ic)) = icon {
-        let idx = ic as usize;
-        let u0 = idx as f32 / SIDEBAR_ICON_COUNT as f32;
-        let u1 = (idx + 1) as f32 / SIDEBAR_ICON_COUNT as f32;
-        let icon_sz = 16.0_f32;
-        let icon_rect = Rect::from_center_size(
-            pos2(rect.left() + 19.0, rect.center().y),
-            vec2(icon_sz, icon_sz),
-        );
-        p.image(
-            sheet.id(),
-            icon_rect,
-            Rect::from_min_max(pos2(u0, 0.0), pos2(u1, 1.0)),
-            if active { ACCENT_WHITE } else { fg },
-        );
-        rect.left() + 34.0
-    } else {
-        rect.left() + 12.0
-    };
-
+    // Expanded sidebar: text-only centered cleanly inside the Obsidian Liquid Glass pill
+    // (sidebar PNG sprite icons are intentionally shown only in collapsed/compact mode).
     let font = FontId::proportional(13.2);
-    let max_w = (rect.right() - min_text_left - 12.0).max(32.0);
+    let max_w = (rect.width() - 24.0).max(32.0);
     let mut display = label.to_string();
-    let mut text_w = p.layout_no_wrap(display.clone(), font.clone(), fg).size().x;
+    let mut truncated = false;
+    let text_w = p.layout_no_wrap(display.clone(), font.clone(), fg).size().x;
     if text_w > max_w {
+        truncated = true;
         while display.chars().count() > 3 {
             display.pop();
-            let candidate = format!("{display}…");
+            let candidate = format!("{display}\u{2026}");
             let cw = p.layout_no_wrap(candidate.clone(), font.clone(), fg).size().x;
             if cw <= max_w {
                 display = candidate;
-                text_w = cw;
                 break;
             }
         }
     }
-    // Center text to the middle of the button while keeping safe clearance from the left icon
-    let center_x = rect.center().x.max(min_text_left + text_w * 0.5);
     p.text(
-        pos2(center_x, rect.center().y),
+        rect.center(),
         egui::Align2::CENTER_CENTER,
         display,
         font,
         fg,
     );
-    resp
+    if truncated { resp.on_hover_text(label) } else { resp }
 }
 
 /// Borderless close button: transparent by default, crisp red fill only on hover.

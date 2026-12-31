@@ -1,9 +1,9 @@
-# Beats — Engineering Architecture & Developer Reference (`v2.0.9`)
+# Beats — Engineering Architecture & Developer Reference (`v2.0.10`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 36 Rust files (incl. `build.rs`) · ~21,300 LOC · **Stable Release:** `v2.0.9`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 36 Rust files (incl. `build.rs`) · ~21,300 LOC · **Stable Release:** `v2.0.10`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
-This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v2.0.9`.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v2.0.10`.
 
 ---
 
@@ -618,3 +618,7 @@ Every item below was encountered and solved during Beats development. Future mai
 - **Automatic HE-AAC / xHE-AAC Routing (`src/audio/decoder.rs`)**: Added MP4/M4A HE-AAC/SBR detection gated strictly on `find_binary("ffmpeg").is_some()` so systems with `ffmpeg` automatically route HE-AAC/SBR streams through FFmpeg at full sample rate while preserving zero-dependency native AAC-LC decoding when `ffmpeg` is absent.
 - **Backup & Diagnostics Suite (`src/ui/app/settings.rs`, `src/config.rs`)**: Removed the inline `MIT LICENSE` card and embedded `LICENSE_TEXT` bloat from Settings; added a dedicated `BACKUP & DIAGNOSTICS` card with **Export Backup**, **Import Backup** (schema validation, `volume`/`crossfade` range clamping, active playback session preservation, and case-insensitive playlist merging), and secret-free **Export Diagnostics**.
 - **Android-Matched Obsidian Liquid Glass Sidebar Pill (`src/ui/style.rs`)**: Ported Android `BeatsBottomNav`'s exact dark obsidian pill onto Windows sidebar navigation and Home controls—3-stop dark obsidian gradient (`#363638` → `#18181A` → `#242426`), crisp 1px specular vertical rim (`0x66` / `0x1C` / `0x3D`), `0.75px` anti-aliased feather, `34.0px` expanded pill height, horizontally centered sidebar labels, and removal of the muddy hover `circle_filled` in `home_circle_button`.
+
+### 13.36 Release `v2.0.10` — Text-Only Expanded Sidebar Pills & Screen-Centered Notification Toasts
+- **Expanded Sidebar Icon Removal (`src/ui/style.rs`)**: Updated `nothing_nav_button` to render sidebar PNG sprite icons only in collapsed/compact rail mode while keeping expanded navigation buttons cleanly text-only and dead-center inside the Obsidian Liquid Glass pill (with hover tooltips only when long playlist labels truncate).
+- **Screen-Centered Notification Stack (`src/ui/app/update.rs`)**: Re-anchored `beats_notifications` from `Align2::RIGHT_BOTTOM` to `Align2::CENTER_BOTTOM` (`vec2(0.0, -108.0)`) with `.movable(false)` and `Layout::top_down(Align::Center)` so all toasts and download pills stack cleanly centered above the bottom player bar.

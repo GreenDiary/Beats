@@ -694,9 +694,10 @@ impl eframe::App for BeatsApp {
             let active_toasts: Vec<String> = self.toasts.iter().map(|(m, _)| m.clone()).collect();
             egui::Area::new(egui::Id::new("beats_notifications"))
                 .order(egui::Order::Foreground)
-                .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-18.0, -108.0))
+                .movable(false)
+                .anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -108.0))
                 .show(ctx, |ui| {
-                    ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                    ui.with_layout(Layout::top_down(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.y = 8.0;
                         let toast_font = egui::TextStyle::Small.resolve(ui.style());
                         let dl_font = egui::FontId::monospace(toast_font.size);
