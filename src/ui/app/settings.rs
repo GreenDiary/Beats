@@ -52,7 +52,7 @@ fn status_badge(ui: &mut Ui, text: &str, color: Color32) {
     let bg = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26);
     let galley = ui.painter().layout_no_wrap(
         text.to_string(),
-        FontId::monospace(10.5),
+        egui::FontId::monospace(10.5),
         color,
     );
     let desired = galley.size() + vec2(18.0, 6.0);
@@ -96,8 +96,9 @@ fn setting_slider_row(
     subtitle: Option<&str>,
     val: &mut f32,
     range: std::ops::RangeInclusive<f32>,
-    readout: String,
+    format_readout: impl FnOnce(f32) -> String,
 ) -> bool {
+    let readout = format_readout(*val);
     let row_w = ui.available_width();
     let mut changed = false;
     if row_w >= 480.0 {
@@ -446,7 +447,7 @@ impl BeatsApp {
                                     Some("Smoothly blend the end of one track into the next."),
                                     &mut self.settings.crossfade,
                                     0.0..=12.0,
-                                    format!("{:.1} s", self.settings.crossfade),
+                                    |v| format!("{:.1} s", v),
                                 );
 
                                 settings_divider(ui);
@@ -497,7 +498,7 @@ impl BeatsApp {
                                     Some("Expand or narrow the perceived stereo soundstage."),
                                     &mut self.settings.stereo_width,
                                     0.0..=2.0,
-                                    format!("{:.0}%", self.settings.stereo_width * 100.0),
+                                    |v| format!("{:.0}%", v * 100.0),
                                 );
                                 settings_divider(ui);
                                 changed |= setting_slider_row(
@@ -506,7 +507,7 @@ impl BeatsApp {
                                     Some("Shift output level toward the left or right channel."),
                                     &mut self.settings.balance,
                                     -1.0..=1.0,
-                                    format!("{:+.2}", self.settings.balance),
+                                    |v| format!("{:+.2}", v),
                                 );
                             });
                         });
@@ -715,7 +716,7 @@ impl BeatsApp {
                                             None,
                                             &mut self.settings.eq_preamp,
                                             -12.0..=12.0,
-                                            format!("{:+.1} dB", self.settings.eq_preamp),
+                                            |v| format!("{:+.1} dB", v),
                                         );
                                         ui.add_space(6.0);
                                         changed |= setting_slider_row(
@@ -724,7 +725,7 @@ impl BeatsApp {
                                             None,
                                             &mut self.settings.bass_boost,
                                             0.0..=12.0,
-                                            format!("{:+.1} dB", self.settings.bass_boost),
+                                            |v| format!("{:+.1} dB", v),
                                         );
                                     }
                                 });
@@ -842,7 +843,7 @@ impl BeatsApp {
                                 Some("Adjust the lyric text size in Now Playing."),
                                 &mut self.settings.lyrics_size,
                                 16.0..=38.0,
-                                format!("{:.0} px", self.settings.lyrics_size),
+                                |v| format!("{:.0} px", v),
                             );
                             settings_divider(ui);
                             changed |= setting_slider_row(
@@ -851,7 +852,7 @@ impl BeatsApp {
                                 Some("Fine-tune lyric timing ahead or behind audio playback."),
                                 &mut self.settings.lyrics_offset,
                                 -5.0..=5.0,
-                                format!("{:+.1} s", self.settings.lyrics_offset),
+                                |v| format!("{:+.1} s", v),
                             );
                         });
 
