@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * OOM-safe cover-art LRU cache, Binder-safe notification JPEG compressor,
@@ -30,8 +31,54 @@ class ArtworkRepository(
         override fun sizeOf(key: Long, value: ByteArray): Int =
             (value.size / 1024).coerceAtLeast(1)
     }
+    // Pinned 3-slot RAM window (Previous / Current / Next) immune to LruCache eviction
+    // so Now Playing cover-art swipes render on frame 0 with zero placeholder flash.
+    private val pinnedNeighbors = ConcurrentHashMap<Long, Bitmap>()
+    @Volatile private var pinnedWindow: Set<Long> = emptySet()
+    private val prefetchInFlight = HashSet<Long>()
     private val missingArt = HashSet<Long>()
+    private val maxMissingArtEntries = 2048
+
+    private fun markMissingArt(trackId: Long) {
+        synchronized(missingArt) {
+            if (missingArt.size >= maxMissingArtEntries) {
+                missingArt.clear()
+            }
+            missingArt.add(trackId)
+        }
+    }
     private val notifArtInFlight = HashSet<Long>()
+
+    fun getCachedBitmap(trackId: Long): Bitmap? =
+        pinnedNeighbors[trackId] ?: artCache.get(trackId)
+
+    fun prefetchNeighbors(context: Context, trackIds: List<Long>) {
+        val desired = trackIds.distinct().take(3)
+        val desiredSet = desired.toSet()
+        pinnedWindow = desiredSet
+        pinnedNeighbors.keys.retainAll(desiredSet)
+
+        for (id in desired) {
+            val cached = pinnedNeighbors[id] ?: artCache.get(id)
+            if (cached != null) {
+                pinnedNeighbors[id] = cached
+                continue
+            }
+            if (synchronized(missingArt) { missingArt.contains(id) }) continue
+            val shouldStart = synchronized(prefetchInFlight) { prefetchInFlight.add(id) }
+            if (!shouldStart) continue
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val bmp = loadCoverBitmap(context, id)
+                    if (bmp != null && pinnedWindow.contains(id)) {
+                        pinnedNeighbors[id] = bmp
+                    }
+                } finally {
+                    synchronized(prefetchInFlight) { prefetchInFlight.remove(id) }
+                }
+            }
+        }
+    }
 
     fun clearMissingCache() {
         synchronized(missingArt) { missingArt.clear() }
@@ -87,7 +134,7 @@ class ArtworkRepository(
         if (synchronized(missingArt) { missingArt.contains(trackId) }) return@withContext null
         val bytes = resolveRawArtBytesSync(context, trackId)
         if (bytes == null || bytes.isEmpty()) {
-            synchronized(missingArt) { missingArt.add(trackId) }
+            markMissingArt(trackId)
             return@withContext null
         }
         val bmp = decodeDownsampledBitmap(bytes, 1024)
@@ -97,7 +144,7 @@ class ArtworkRepository(
                 buildBinderSafeNotificationArt(trackId, bytes)
             }
         } else {
-            synchronized(missingArt) { missingArt.add(trackId) }
+            markMissingArt(trackId)
         }
         bmp
     }
@@ -124,7 +171,7 @@ class ArtworkRepository(
                     buildBinderSafeNotificationArt(trackId, bytes)
                     onArtUpdated()
                 } else {
-                    synchronized(missingArt) { missingArt.add(trackId) }
+                    markMissingArt(trackId)
                 }
             } finally {
                 synchronized(notifArtInFlight) { notifArtInFlight.remove(trackId) }

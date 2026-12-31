@@ -18,6 +18,9 @@ import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
+import com.greendiary.beats.service.BeatsPlaybackService
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -224,6 +227,15 @@ object BeatsCoreHolder {
     @Volatile
     private var lastLoadedTrackId: Long? = null
 
+    @Volatile
+    private var lastNotifiedPlaying: Boolean = false
+
+    @Volatile
+    private var lastPrefetchRepeat: FfiRepeatMode? = null
+
+    @Volatile
+    private var sleepFadeJob: Job? = null
+
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         if (!initialized) return@OnAudioFocusChangeListener
         val event = when (change) {
@@ -236,7 +248,17 @@ object BeatsCoreHolder {
         val reaction = focusMachine.onFocusChange(event, _playback.value.isPlaying)
         reaction.ducking?.let { core.setAudioDucking(it) }
         if (reaction.pause) core.pause()
-        if (reaction.play) core.play()
+        if (reaction.play) {
+            cancelSleepFadeAndRestoreVolume()
+            core.play()
+            // Re-sync notification once Rust emits playing=true (covers OEM Telecom/call release lag)
+            scope.launch {
+                delay(120L)
+                if (initialized && _playback.value.isPlaying) {
+                    BeatsPlaybackService.ensureNotificationActive(appContext, isPlaying = true)
+                }
+            }
+        }
         reaction.wakeLock?.let { updateWakeLock(it) }
     }
 
@@ -306,6 +328,10 @@ object BeatsCoreHolder {
         }
         scope.launch {
             BeatsDiagnostics.installCrashRecorder(appCtx)
+        scope.launch(Dispatchers.IO) {
+            UpdateChecker.cleanupStaleUpdates(appCtx)
+            BeatsDiagnostics.cleanupStaleExports(appCtx)
+        }
             _offlineLyricsOnly.value = appCtx.getSharedPreferences(PREFS_PRIVACY, Context.MODE_PRIVATE)
                 .getBoolean(KEY_OFFLINE_LYRICS, false)
             ensureInit(appCtx)
@@ -333,7 +359,16 @@ object BeatsCoreHolder {
                         sleepTimer.cancel()
                     }
                     updateWakeLock(snapshot.isPlaying)
+                    val wasPlaying = lastNotifiedPlaying
+                    lastNotifiedPlaying = snapshot.isPlaying
+                    if (snapshot.isPlaying && !wasPlaying) {
+                        BeatsPlaybackService.ensureNotificationActive(appContext, isPlaying = true)
+                    }
 
+                    if (initialized && snapshot.repeat != lastPrefetchRepeat) {
+                        lastPrefetchRepeat = snapshot.repeat
+                        prefetchAdjacentArtwork()
+                    }
                     val track = snapshot.currentTrack
                     val tid = track?.id
                     if (initialized && tid != lastLoadedTrackId) {
@@ -342,6 +377,7 @@ object BeatsCoreHolder {
                         if (tid != null) {
                             _lyricsLoading.value = false
                             loadTrackSidecars(track)
+                            prefetchAdjacentArtwork()
                         } else {
                             _lyrics.value = null
                             _lyricsLoading.value = false
@@ -353,6 +389,9 @@ object BeatsCoreHolder {
                 override fun onQueueChanged(queue: List<FfiTrack>, currentIndex: UInt?) {
                     _queue.value = queue
                     _queueIndex.value = currentIndex?.toInt()
+                    if (initialized) {
+                        prefetchAdjacentArtwork()
+                    }
                 }
 
                 override fun onLyricsLoaded(trackId: Long, lyrics: FfiLyrics?) {
@@ -433,6 +472,7 @@ object BeatsCoreHolder {
                 lastLoadedTrackId = restoredTrack.id
                 loadTrackSidecars(restoredTrack)
             }
+            prefetchAdjacentArtwork()
             drainPendingTransportCmds()
 
             // Lifecycle-aware position poller: 100 ms while UI is visible & playing,
@@ -459,8 +499,7 @@ object BeatsCoreHolder {
                 while (isActive) {
                     if (sleepTimer.tick()) {
                         core.setSleepTimer(FfiSleepMode.Off)
-                        pause()
-                        _toast.tryEmit("Sleep timer paused playback")
+                        triggerSmoothSleepTimerPause()
                     }
                     maybeRenewWakeLock()
                     if (_playback.value.isPlaying) {
@@ -642,13 +681,65 @@ object BeatsCoreHolder {
         }
     }
 
+    private fun cancelSleepFadeAndRestoreVolume() {
+        sleepFadeJob?.cancel()
+        sleepFadeJob = null
+        if (initialized) {
+            runCatching { core.setPlaybackVolume(1.0f) }
+        }
+    }
+
+    private fun triggerSmoothSleepTimerPause() {
+        if (!initialized) return
+        if (!_playback.value.isPlaying) {
+            _toast.tryEmit("Sleep timer finished")
+            return
+        }
+        sleepFadeJob?.cancel()
+        sleepFadeJob = scope.launch {
+            try {
+                // Smooth 2.4s cosine fade-out to digital zero before pausing or abandoning audio focus
+                // so Android's AudioTrack buffer drains silently and OEM Dolby/AGC cannot spike on release.
+                val steps = 40
+                for (i in 1..steps) {
+                    if (!initialized || !_playback.value.isPlaying) {
+                        delay(80L)
+                        if (initialized && !_playback.value.isPlaying) {
+                            runCatching { core.setPlaybackVolume(1.0f) }
+                        }
+                        return@launch
+                    }
+                    val vol = (0.5 * (1.0 + cos(PI * i / steps))).toFloat().coerceIn(0f, 1f)
+                    core.setPlaybackVolume(vol)
+                    delay(60L)
+                }
+                core.setPlaybackVolume(0.0f)
+                delay(180L)
+                pause()
+                delay(80L)
+                if (initialized && !_playback.value.isPlaying) {
+                    core.setPlaybackVolume(1.0f)
+                }
+                _toast.tryEmit("Sleep timer paused playback")
+            } finally {
+                if (sleepFadeJob === coroutineContext[Job]) {
+                    sleepFadeJob = null
+                }
+            }
+        }
+    }
+
     fun play() {
         if (!initialized) {
             enqueuePendingTransport(PendingTransportCmd.PLAY)
             return
         }
+        cancelSleepFadeAndRestoreVolume()
         val action = focusMachine.onPlay(requestFocusOutcome())
-        if (action.executeCoreOp) core.play()
+        if (action.executeCoreOp) {
+            core.play()
+            BeatsPlaybackService.ensureNotificationActive(appContext, isPlaying = true)
+        }
         action.wakeLock?.let { updateWakeLock(it) }
         action.toast?.let { _toast.tryEmit(it) }
     }
@@ -683,6 +774,7 @@ object BeatsCoreHolder {
             }
             _queue.value = core.getQueue()
             _queueIndex.value = snap.queueIndex?.toInt()
+            prefetchAdjacentArtwork()
         }
     }
 
@@ -691,6 +783,7 @@ object BeatsCoreHolder {
             enqueuePendingTransport(PendingTransportCmd.NEXT)
             return
         }
+        cancelSleepFadeAndRestoreVolume()
         val action = focusMachine.onSkipTrack(_playback.value.isPlaying) { requestFocusOutcome() }
         if (action.executeCoreOp) core.nextTrack()
         if (action.pauseAfterOp) core.pause()
@@ -703,6 +796,7 @@ object BeatsCoreHolder {
             enqueuePendingTransport(PendingTransportCmd.PREV)
             return
         }
+        cancelSleepFadeAndRestoreVolume()
         val action = focusMachine.onSkipTrack(_playback.value.isPlaying) { requestFocusOutcome() }
         if (action.executeCoreOp) core.prevTrack()
         if (action.pauseAfterOp) core.pause()
@@ -721,6 +815,7 @@ object BeatsCoreHolder {
 
     fun setSleepTimer(mode: FfiSleepMode) {
         if (!initialized) return
+        cancelSleepFadeAndRestoreVolume()
         when (mode) {
             is FfiSleepMode.Minutes -> sleepTimer.setMinutes(mode.mins.toInt())
             else -> sleepTimer.cancel()
@@ -730,6 +825,7 @@ object BeatsCoreHolder {
 
     fun playTrackList(trackIds: List<Long>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (!initialized || trackIds.isEmpty()) return
+        cancelSleepFadeAndRestoreVolume()
         val action = focusMachine.onPlayTrackList(requestFocusOutcome())
         if (action.executeCoreOp) {
             core.playTrackList(trackIds, startIndex.coerceAtLeast(0).toUInt(), shuffle)
@@ -769,6 +865,42 @@ object BeatsCoreHolder {
         scope.launch {
             _libraryStats.value = core.getLibraryStats()
             _libraryVersion.value = _libraryVersion.value + 1L
+        }
+    }
+
+    fun getCachedCoverBitmap(trackId: Long): Bitmap? {
+        if (!initialized) return null
+        return artworkRepo.getCachedBitmap(trackId)
+    }
+
+    private fun prefetchAdjacentArtwork() {
+        if (!initialized) return
+        val q = _queue.value
+        val curId = _playback.value.currentTrack?.id
+        val idx = _queueIndex.value ?: curId?.let { id -> q.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
+        val ids = ArrayList<Long>(3)
+        if (idx != null && idx in q.indices) {
+            ids.add(q[idx].id)
+            if (q.size > 1) {
+                val wrap = _playback.value.repeat == FfiRepeatMode.ALL
+                val nextIdx = when {
+                    idx + 1 < q.size -> idx + 1
+                    wrap -> 0
+                    else -> null
+                }
+                val prevIdx = when {
+                    idx - 1 >= 0 -> idx - 1
+                    wrap -> q.lastIndex
+                    else -> null
+                }
+                nextIdx?.let { ids.add(q[it].id) }
+                prevIdx?.let { ids.add(q[it].id) }
+            }
+        } else if (curId != null) {
+            ids.add(curId)
+        }
+        if (ids.isNotEmpty()) {
+            artworkRepo.prefetchNeighbors(appContext, ids)
         }
     }
 

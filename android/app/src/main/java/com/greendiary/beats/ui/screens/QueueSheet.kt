@@ -87,7 +87,13 @@ fun QueueSheet(onDismiss: () -> Unit) {
     var removeRevealedIdx by remember { mutableStateOf<Int?>(null) }
     var pendingReorderCommit by remember { mutableStateOf(false) }
 
-    val listState = rememberLazyListState()
+    val resolvedCurrentIndex = currentIndex
+        ?: displayQueue.indexOfFirst { it.track.id == snapshot.currentTrack?.id }.takeIf { it >= 0 }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = ((resolvedCurrentIndex ?: 0) - 2).coerceAtLeast(0),
+    )
+    var hasInitialScrolled by remember { mutableStateOf(false) }
+    var lastFocusedIndex by remember { mutableStateOf<Int?>(null) }
     val haptic = LocalHapticFeedback.current
 
     fun trySwapDraggedItem() {
@@ -143,6 +149,29 @@ fun QueueSheet(onDismiss: () -> Unit) {
     LaunchedEffect(listState.isScrollInProgress) {
         if (listState.isScrollInProgress && draggingUid == null) {
             removeRevealedIdx = null
+        }
+    }
+
+    // Keep the currently playing song focused in the queue drawer on open and track advance
+    // without fighting manual scrolling or drag-to-reorder gestures.
+    LaunchedEffect(resolvedCurrentIndex, displayQueue.size) {
+        val idx = resolvedCurrentIndex ?: return@LaunchedEffect
+        if (idx !in displayQueue.indices) return@LaunchedEffect
+        if (draggingUid != null || pendingReorderCommit) return@LaunchedEffect
+        val targetIdx = (idx - 2).coerceAtLeast(0)
+        if (!hasInitialScrolled) {
+            hasInitialScrolled = true
+            lastFocusedIndex = idx
+            listState.scrollToItem(targetIdx)
+        } else if (lastFocusedIndex != idx) {
+            lastFocusedIndex = idx
+            val visible = listState.layoutInfo.visibleItemsInfo
+            val allVisible = visible.isNotEmpty() && visible.size >= displayQueue.size
+            val isComfortablyVisible = allVisible || (visible.size >= 3 &&
+                idx in (visible.first().index + 1)..(visible.last().index - 1))
+            if (!isComfortablyVisible) {
+                listState.animateScrollToItem(targetIdx)
+            }
         }
     }
 

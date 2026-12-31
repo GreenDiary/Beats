@@ -51,6 +51,19 @@ object UpdateChecker {
     private const val MAX_REDIRECTS = 5
 
     /**
+     * Reclaims disk space by deleting any leftover downloaded APK / partial files
+     * in `cacheDir/updates/` after an update finishes or on cold app startup.
+     */
+    fun cleanupStaleUpdates(context: Context) {
+        runCatching {
+            val updatesDir = File(context.cacheDir, "updates")
+            if (updatesDir.isDirectory) {
+                updatesDir.listFiles()?.forEach { runCatching { it.delete() } }
+            }
+        }
+    }
+
+    /**
      * Queries GitHub Releases for the newest non-draft `android-v*` release (independent of
      * Windows `v*` releases so both platforms can ship on their own schedules without colliding).
      */

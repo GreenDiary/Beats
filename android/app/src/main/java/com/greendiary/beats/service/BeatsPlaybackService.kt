@@ -1,7 +1,9 @@
 package com.greendiary.beats.service
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import androidx.core.content.ContextCompat
 import android.os.Looper
 import android.os.Process
 import androidx.annotation.OptIn
@@ -36,8 +38,42 @@ class BeatsPlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var bridgePlayer: RustBridgePlayer? = null
 
+    companion object {
+        const val ACTION_REFRESH_NOTIFICATION = "com.greendiary.beats.action.REFRESH_NOTIFICATION"
+        private const val EXTRA_EXPECT_FOREGROUND = "com.greendiary.beats.extra.EXPECT_FOREGROUND"
+
+        @Volatile
+        private var activeInstance: BeatsPlaybackService? = null
+
+        /**
+         * Ensures the MediaSession service and system media notification are active and synced
+         * with Rust playback state (e.g. when resuming after a phone call or keeping a paused
+         * notification alive across Recents swipe).
+         */
+        fun ensureNotificationActive(context: Context, isPlaying: Boolean) {
+            val inst = activeInstance
+            if (inst != null) {
+                inst.refreshNotificationNow(startInForegroundRequired = isPlaying)
+                return
+            }
+            val hasTrack = BeatsCoreHolder.playback.value.currentTrack != null
+            val useForegroundStart = isPlaying && hasTrack
+            val intent = Intent(context, BeatsPlaybackService::class.java).apply {
+                action = ACTION_REFRESH_NOTIFICATION
+                putExtra(EXTRA_EXPECT_FOREGROUND, useForegroundStart)
+            }
+            if (useForegroundStart) {
+                runCatching { ContextCompat.startForegroundService(context, intent) }
+                    .onFailure { runCatching { context.startService(intent) } }
+            } else if (hasTrack) {
+                runCatching { context.startService(intent) }
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         BeatsCoreHolder.ensureInitAsync(applicationContext)
 
         val notificationProvider = DefaultMediaNotificationProvider.Builder(this).build().apply {
@@ -110,17 +146,49 @@ class BeatsPlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
+    fun refreshNotificationNow(startInForegroundRequired: Boolean) {
+        serviceScope.launch {
+            bridgePlayer?.refreshFromCore()
+            mediaSession?.let { session ->
+                runCatching { onUpdateNotification(session, startInForegroundRequired) }
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val result = super.onStartCommand(intent, flags, startId)
+        if (intent?.action == ACTION_REFRESH_NOTIFICATION) {
+            val expectFg = intent.getBooleanExtra(EXTRA_EXPECT_FOREGROUND, false)
+            val snap = BeatsCoreHolder.playback.value
+            if (snap.currentTrack != null) {
+                refreshNotificationNow(startInForegroundRequired = snap.isPlaying || expectFg)
+            } else if (expectFg) {
+                stopSelf()
+            }
+        }
+        return result
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (BeatsCoreHolder.isReady) {
             BeatsCoreHolder.saveSessionAsync()
         }
-        if (!BeatsCoreHolder.playback.value.isPlaying) {
+        val snap = BeatsCoreHolder.playback.value
+        if (snap.currentTrack == null) {
             stopSelf()
+            super.onTaskRemoved(rootIntent)
+        } else {
+            // Keep MediaSession + media notification persistent even when swiped from Recents
+            // while paused (Spotify-like behavior); do NOT call super.onTaskRemoved() because
+            // Media3's default tears down the service and clears the notification when paused.
+            refreshNotificationNow(startInForegroundRequired = snap.isPlaying)
         }
-        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         serviceScope.cancel()
         mediaSession?.run {
             player.release()

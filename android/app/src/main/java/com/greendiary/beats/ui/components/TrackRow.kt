@@ -63,9 +63,20 @@ fun TrackArtwork(
     modifier: Modifier = Modifier,
 ) {
     val artVer by BeatsCoreHolder.artVersion.collectAsState()
-    var bitmap by remember(trackId) { mutableStateOf<Bitmap?>(null) }
+    var bitmap by remember(trackId) {
+        mutableStateOf(trackId?.let { BeatsCoreHolder.getCachedCoverBitmap(it) })
+    }
     LaunchedEffect(trackId, artVer) {
-        bitmap = if (trackId != null) BeatsCoreHolder.loadCoverBitmap(trackId) else null
+        if (trackId == null) {
+            bitmap = null
+        } else {
+            val cached = BeatsCoreHolder.getCachedCoverBitmap(trackId)
+            if (cached != null) {
+                bitmap = cached
+            } else {
+                bitmap = BeatsCoreHolder.loadCoverBitmap(trackId)
+            }
+        }
     }
     val shape = if (circle) CircleShape else RoundedCornerShape(cornerRadius)
     Box(

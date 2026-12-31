@@ -525,6 +525,10 @@ impl BeatsCoreHandle {
         self.engine.set_ducking(ducked);
     }
 
+    pub fn set_playback_volume(&self, volume: f32) {
+        self.engine.set_volume(volume);
+    }
+
     pub fn reopen_output(&self) {
         self.engine.reopen_output();
     }

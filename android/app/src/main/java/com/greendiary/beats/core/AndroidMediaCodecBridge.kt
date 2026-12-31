@@ -6,6 +6,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import uniffi.beats_android_ffi.AndroidMediaDecoderBridge
 import uniffi.beats_android_ffi.FfiMediaOpenResult
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
@@ -170,7 +171,7 @@ class AndroidMediaCodecBridge : AndroidMediaDecoderBridge {
             runCatching { codec?.release() }
             runCatching { extractor.release() }
             val msg = t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
-            BeatsDiagnostics.record("WARN", "MediaCodec", "Fallback open failed for $path: $msg")
+            BeatsDiagnostics.record("WARN", "MediaCodec", "Fallback open failed for ${File(path).name}: $msg")
             FfiMediaOpenResult(
                 handle = 0L,
                 sampleRate = 0u,

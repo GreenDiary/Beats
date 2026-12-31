@@ -2,11 +2,20 @@ package com.greendiary.beats.ui.screens
 
 import androidx.compose.ui.res.stringResource
 import com.greendiary.beats.R
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -54,9 +63,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +101,7 @@ import com.greendiary.beats.ui.components.TrackArtwork
 import com.greendiary.beats.ui.components.formatDuration
 import com.greendiary.beats.ui.components.trackSpecSummary
 import com.greendiary.beats.ui.theme.BeatsColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uniffi.beats_android_ffi.FfiLyrics
 import uniffi.beats_android_ffi.FfiRepeatMode
@@ -282,6 +294,8 @@ fun NowPlayingSheet(
     onOpenQueue: () -> Unit,
 ) {
     val snapshot by BeatsCoreHolder.playback.collectAsState()
+    val queue by BeatsCoreHolder.queue.collectAsState()
+    val queueIndex by BeatsCoreHolder.queueIndex.collectAsState()
     val posSec by BeatsCoreHolder.positionSec.collectAsState()
     val liveSleepRem by BeatsCoreHolder.sleepRemainingSec.collectAsState()
     val ambient by BeatsCoreHolder.ambientColor.collectAsState()
@@ -311,6 +325,31 @@ fun NowPlayingSheet(
     val swipeThresholdPx = with(density) { 84.dp.toPx() }
     val maxSwipeDragPx = with(density) { 148.dp.toPx() }
     val artOffsetX = remember(track.id) { Animatable(0f) }
+    var swipeDirection by remember { mutableIntStateOf(1) }
+    LaunchedEffect(track.id) {
+        delay(320L)
+        swipeDirection = 1
+    }
+    val resolvedIdx = queueIndex ?: queue.indexOfFirst { it.id == track.id }.takeIf { it >= 0 }
+    val wrapRepeatAll = snapshot.repeat == FfiRepeatMode.ALL
+    val nextTrackId = remember(queue, resolvedIdx, wrapRepeatAll) {
+        if (resolvedIdx == null || queue.size <= 1) null
+        else when {
+            resolvedIdx + 1 < queue.size -> queue[resolvedIdx + 1].id
+            wrapRepeatAll -> queue.first().id
+            else -> null
+        }
+    }
+    val prevTrackId = remember(queue, resolvedIdx, wrapRepeatAll) {
+        if (resolvedIdx == null || queue.size <= 1) null
+        else when {
+            resolvedIdx - 1 >= 0 -> queue[resolvedIdx - 1].id
+            wrapRepeatAll -> queue.last().id
+            else -> null
+        }
+    }
+    val latestNextTrackId by rememberUpdatedState(nextTrackId)
+    val latestPrevTrackId by rememberUpdatedState(prevTrackId)
 
     // Solid opaque VoidBlack base under ambient wash + full-screen pointer barrier
     // so lower screens are never visible and touches/scrolls never pass through.
@@ -434,7 +473,35 @@ fun NowPlayingSheet(
                 if (!showLyrics) {
                     val artSide = minOf(maxWidth, maxHeight)
                     val dragX = artOffsetX.value
+                    val dragProgress = (abs(dragX) / swipeThresholdPx).coerceIn(0f, 1f)
                     val dragAlpha = (1f - (abs(dragX) / (maxSwipeDragPx * 2.2f))).coerceIn(0.60f, 1f)
+                    val peekTrackId = when {
+                        dragX < -4f -> nextTrackId
+                        dragX > 4f -> prevTrackId
+                        else -> null
+                    }
+                    if (peekTrackId != null) {
+                        val peekDir = if (dragX < 0f) 1f else -1f
+                        val peekShiftPx = with(density) { 42.dp.toPx() } * (1f - dragProgress) * peekDir
+                        Box(
+                            modifier = Modifier
+                                .size(artSide)
+                                .graphicsLayer {
+                                    translationX = peekShiftPx
+                                    val s = 0.90f + (0.05f * dragProgress)
+                                    scaleX = s
+                                    scaleY = s
+                                    alpha = (dragProgress * 0.55f).coerceIn(0f, 0.55f)
+                                },
+                        ) {
+                            TrackArtwork(
+                                trackId = peekTrackId,
+                                size = artSide,
+                                cornerRadius = 18.dp,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .size(artSide)
@@ -444,22 +511,56 @@ fun NowPlayingSheet(
                                         val finalX = artOffsetX.value
                                         when {
                                             finalX >= swipeThresholdPx -> {
+                                                swipeDirection = -1
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 BeatsCoreHolder.prevTrack()
+                                                scope.launch {
+                                                    if (latestPrevTrackId != null) {
+                                                        artOffsetX.animateTo(
+                                                            targetValue = maxSwipeDragPx * 1.15f,
+                                                            animationSpec = tween(110),
+                                                        )
+                                                    }
+                                                    artOffsetX.animateTo(
+                                                        targetValue = 0f,
+                                                        animationSpec = spring(
+                                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                            stiffness = Spring.StiffnessMedium,
+                                                        ),
+                                                    )
+                                                }
                                             }
                                             finalX <= -swipeThresholdPx -> {
+                                                swipeDirection = 1
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 BeatsCoreHolder.nextTrack()
+                                                scope.launch {
+                                                    if (latestNextTrackId != null) {
+                                                        artOffsetX.animateTo(
+                                                            targetValue = -maxSwipeDragPx * 1.15f,
+                                                            animationSpec = tween(110),
+                                                        )
+                                                    }
+                                                    artOffsetX.animateTo(
+                                                        targetValue = 0f,
+                                                        animationSpec = spring(
+                                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                            stiffness = Spring.StiffnessMedium,
+                                                        ),
+                                                    )
+                                                }
                                             }
-                                        }
-                                        scope.launch {
-                                            artOffsetX.animateTo(
-                                                targetValue = 0f,
-                                                animationSpec = spring(
-                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                    stiffness = Spring.StiffnessMedium,
-                                                ),
-                                            )
+                                            else -> {
+                                                scope.launch {
+                                                    artOffsetX.animateTo(
+                                                        targetValue = 0f,
+                                                        animationSpec = spring(
+                                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                            stiffness = Spring.StiffnessMedium,
+                                                        ),
+                                                    )
+                                                }
+                                            }
                                         }
                                     },
                                     onDragCancel = {
@@ -485,14 +586,37 @@ fun NowPlayingSheet(
                                 alpha = dragAlpha
                             },
                     ) {
-                        TrackArtwork(
-                            trackId = track.id,
-                            size = artSide,
-                            cornerRadius = 18.dp,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .shadow(26.dp, RoundedCornerShape(18.dp)),
-                        )
+                        AnimatedContent(
+                            targetState = track.id,
+                            transitionSpec = {
+                                val dir = swipeDirection
+                                (slideInHorizontally(
+                                    animationSpec = tween(240),
+                                    initialOffsetX = { width -> dir * (width / 3) },
+                                ) + fadeIn(animationSpec = tween(220)) + scaleIn(
+                                    initialScale = 0.94f,
+                                    animationSpec = tween(240),
+                                )).togetherWith(
+                                    slideOutHorizontally(
+                                        animationSpec = tween(190),
+                                        targetOffsetX = { width -> -dir * (width / 3) },
+                                    ) + fadeOut(animationSpec = tween(180)) + scaleOut(
+                                        targetScale = 0.94f,
+                                        animationSpec = tween(190),
+                                    ),
+                                ).using(SizeTransform(clip = false))
+                            },
+                            label = "now_playing_art_transition",
+                        ) { targetTrackId ->
+                            TrackArtwork(
+                                trackId = targetTrackId,
+                                size = artSide,
+                                cornerRadius = 18.dp,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .shadow(26.dp, RoundedCornerShape(18.dp)),
+                            )
+                        }
                     }
                 } else {
                     LyricsStage(
@@ -636,7 +760,7 @@ fun NowPlayingSheet(
                         tint = if (snapshot.shuffle) BeatsColors.SignalGreen else Color(0xB8FFFFFF),
                     )
                 }
-                IconButton(onClick = { BeatsCoreHolder.prevTrack() }) {
+                IconButton(onClick = { swipeDirection = -1; BeatsCoreHolder.prevTrack() }) {
                     Icon(
                         imageVector = Icons.Rounded.SkipPrevious,
                         contentDescription = stringResource(R.string.ui_previous),
@@ -659,7 +783,7 @@ fun NowPlayingSheet(
                         modifier = Modifier.size(34.dp),
                     )
                 }
-                IconButton(onClick = { BeatsCoreHolder.nextTrack() }) {
+                IconButton(onClick = { swipeDirection = 1; BeatsCoreHolder.nextTrack() }) {
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,
                         contentDescription = stringResource(R.string.ui_next),

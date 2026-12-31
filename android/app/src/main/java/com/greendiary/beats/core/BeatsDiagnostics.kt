@@ -85,6 +85,17 @@ object BeatsDiagnostics {
 
     fun snapshotEvents(): List<DiagEvent> = synchronized(lock) { events.toList() }
 
+    /**
+     * Deletes any previously exported `beats-diagnostics.txt` report from cacheDir on startup
+     * so temporary diagnostic exports do not linger on disk after sharing.
+     */
+    fun cleanupStaleExports(context: Context) {
+        runCatching {
+            val exportFile = File(File(context.cacheDir, "diagnostics"), EXPORT_FILE_NAME)
+            if (exportFile.isFile) exportFile.delete()
+        }
+    }
+
     internal fun clearForTests() {
         synchronized(lock) { events.clear() }
     }

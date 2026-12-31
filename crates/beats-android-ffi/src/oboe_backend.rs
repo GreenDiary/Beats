@@ -30,6 +30,8 @@ mod android_impl {
         local_gen: u64,
         fade_gain: f32,
         fade_step: f32,
+        current_vol: f32,
+        vol_step: f32,
     }
 
     impl AudioOutputCallback for RingCallback {
@@ -72,7 +74,12 @@ mod android_impl {
                         played += 1;
                     }
                 }
-                let g = target_vol * self.fade_gain;
+                if self.current_vol < target_vol {
+                    self.current_vol = (self.current_vol + self.vol_step).min(target_vol);
+                } else if self.current_vol > target_vol {
+                    self.current_vol = (self.current_vol - self.vol_step).max(target_vol);
+                }
+                let g = self.current_vol * self.fade_gain;
                 let ol = l * g;
                 let or_ = r * g;
                 *out = (
@@ -119,11 +126,14 @@ mod android_impl {
             let sr = if preferred_sr == 44_100 { 44_100 } else { 48_000 };
             let initial_gen = shared.ring.flush_gen().wrapping_sub(1);
             let fade_samples = (sr as f32 * 0.025).max(1.0); // 25ms click-free pause ramp
+            let vol_samples = (sr as f32 * 0.030).max(1.0); // 30ms zipper-free volume/ducking ramp
             let make_cb = |s: OutputSharedState| RingCallback {
                 shared: s,
                 local_gen: initial_gen,
                 fade_gain: 0.0,
                 fade_step: 1.0 / fade_samples,
+                current_vol: 1.0,
+                vol_step: 1.0 / vol_samples,
             };
             shared.stream_error.store(false, Ordering::Release);
             let shared_fallback = OutputSharedState {
@@ -233,30 +243,43 @@ pub struct AudioPullState {
     local_gen: u64,
     fade_gain: f32,
     fade_step: f32,
+    current_vol: f32,
+    vol_step: f32,
     dither_rng: u32,
 }
 
 impl AudioPullState {
     pub fn new(sample_rate: u32, initial_gen: u64) -> Self {
-        let fade_samples = (sample_rate.max(8_000) as f32 * 0.025).max(1.0);
+        let sr = sample_rate.max(8_000) as f32;
+        let fade_samples = (sr * 0.025).max(1.0);
+        let vol_samples = (sr * 0.030).max(1.0);
         Self {
             local_gen: initial_gen,
             fade_gain: 0.0,
             fade_step: 1.0 / fade_samples,
+            current_vol: 1.0,
+            vol_step: 1.0 / vol_samples,
             dither_rng: 0x9E37_79B9,
         }
     }
 
     pub fn reset(&mut self, sample_rate: u32, initial_gen: u64) {
-        let fade_samples = (sample_rate.max(8_000) as f32 * 0.025).max(1.0);
+        let sr = sample_rate.max(8_000) as f32;
+        let fade_samples = (sr * 0.025).max(1.0);
+        let vol_samples = (sr * 0.030).max(1.0);
         self.local_gen = initial_gen;
         self.fade_gain = 0.0;
         self.fade_step = 1.0 / fade_samples;
+        self.current_vol = 1.0;
+        self.vol_step = 1.0 / vol_samples;
     }
 
     pub fn set_sample_rate(&mut self, sample_rate: u32) {
-        let fade_samples = (sample_rate.max(8_000) as f32 * 0.025).max(1.0);
+        let sr = sample_rate.max(8_000) as f32;
+        let fade_samples = (sr * 0.025).max(1.0);
+        let vol_samples = (sr * 0.030).max(1.0);
         self.fade_step = 1.0 / fade_samples;
+        self.vol_step = 1.0 / vol_samples;
     }
 
     #[inline]
@@ -309,7 +332,12 @@ impl AudioPullState {
                     played += 1;
                 }
             }
-            let g = target_vol * self.fade_gain;
+            if self.current_vol < target_vol {
+                self.current_vol = (self.current_vol + self.vol_step).min(target_vol);
+            } else if self.current_vol > target_vol {
+                self.current_vol = (self.current_vol - self.vol_step).max(target_vol);
+            }
+            let g = self.current_vol * self.fade_gain;
             let li = self.quantize_i16_tpdf(l * g);
             let ri = self.quantize_i16_tpdf(r * g);
             out.extend_from_slice(&li.to_le_bytes());
@@ -372,5 +400,31 @@ mod pull_tests {
         let _fade = pull.pull_pcm_i16_le(&shared, 1500);
         let silent = pull.pull_pcm_i16_le(&shared, 64);
         assert!(silent.iter().all(|&b| b == 0), "paused output must be silent");
+    }
+
+    #[test]
+    fn pull_pcm_i16_smoothly_ramps_volume_without_spike() {
+        let shared = make_shared(false, false);
+        let frames: Vec<[f32; 2]> = vec![[0.5, 0.5]; 4096];
+        shared.ring.push_slice(&frames);
+        let mut pull = AudioPullState::new(48_000, shared.ring.flush_gen().wrapping_sub(1));
+        let _warm = pull.pull_pcm_i16_le(&shared, 1500);
+
+        // Ramp volume down to 0.0 (sleep timer fade-out): samples must monotonically decrease
+        shared.volume_bits.store(0.0_f32.to_bits(), Ordering::Relaxed);
+        let fade_bytes = pull.pull_pcm_i16_le(&shared, 1600);
+        let mut prev_peak = i16::MAX;
+        for chunk_idx in 0..8 {
+            let start = chunk_idx * 200 * 4;
+            let sample = i16::from_le_bytes([fade_bytes[start], fade_bytes[start + 1]]);
+            assert!(
+                sample <= prev_peak + 4,
+                "volume fade spiked upward: prev={prev_peak}, cur={sample}"
+            );
+            prev_peak = sample;
+        }
+        let end_idx = 1599 * 4;
+        let end_l = i16::from_le_bytes([fade_bytes[end_idx], fade_bytes[end_idx + 1]]);
+        assert!(end_l.abs() <= 2, "expected silent tail after volume fade, got {end_l}");
     }
 }
