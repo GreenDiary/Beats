@@ -1,0 +1,52 @@
+name: Sync Shared Docs to android-app
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "README.md"
+      - "ARCHITECTURE.md"
+      - "docs/**"
+      - "LICENSE"
+      - "assets/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-docs-to-android
+  cancel-in-progress: false
+
+jobs:
+  sync-safe-files:
+    name: Mirror safe root docs & assets to android-app
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout android-app branch
+        uses: actions/checkout@v4
+        with:
+          ref: android-app
+          fetch-depth: 0
+
+      - name: Fetch latest main
+        run: git fetch origin main
+
+      - name: Sync safe paths from origin/main
+        run: |
+          git rm -rf --ignore-unmatch docs assets
+          git checkout origin/main -- README.md ARCHITECTURE.md docs LICENSE assets
+          git add -A README.md ARCHITECTURE.md docs LICENSE assets
+
+      - name: Commit and push if changed
+        run: |
+          if git diff --cached --quiet; then
+            echo "android-app is already up to date with main's shared docs and assets."
+            exit 0
+          fi
+          SHORT_SHA=$(git rev-parse --short origin/main)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Sync README, ARCHITECTURE.md, docs, LICENSE, and assets from main (${SHORT_SHA}) [skip ci]"
+          git push origin android-app
