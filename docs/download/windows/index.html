@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Beats — Latest Windows Release</title>
+<style>
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:#0b0b0c; color:#f2f2f2; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  .box { text-align:center; padding:24px; max-width:420px; }
+  p { color:#a8a8ad; margin:10px 0 18px; font-size:15px; }
+  a { display:inline-block; padding:10px 18px; border-radius:999px; background:#1ed760; color:#0b0b0c; font-weight:600; text-decoration:none; }
+</style>
+</head>
+<body>
+<div class="box">
+  <h2>Redirecting to latest Beats Windows release…</h2>
+  <p id="status">Checking GitHub Releases for the newest Windows build.</p>
+  <a id="fallback" href="https://github.com/GreenDiary/Beats/releases/latest">Open GitHub Releases</a>
+</div>
+<script>
+(() => {
+  const FALLBACK = "https://github.com/GreenDiary/Beats/releases/latest";
+  const TAG_RE = /^v\d+\.\d+\.\d+/i;
+  const parseSemver = (tag) => {
+    const m = String(tag || "").match(/(\d+)\.(\d+)\.(\d+)/);
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+  };
+  const cmpSemver = (a, b) => {
+    for (let i = 0; i < 3; i++) {
+      if (a[i] !== b[i]) return a[i] - b[i];
+    }
+    return 0;
+  };
+  fetch("https://api.github.com/repos/GreenDiary/Beats/releases?per_page=30", {
+    headers: { "Accept": "application/vnd.github+json" }
+  })
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status))))
+    .then((list) => {
+      const matches = (Array.isArray(list) ? list : [])
+        .filter((r) => r && !r.draft && !r.prerelease && TAG_RE.test(r.tag_name || ""));
+      matches.sort((a, b) => cmpSemver(parseSemver(b.tag_name), parseSemver(a.tag_name)));
+      const best = matches[0];
+      const target = (best && typeof best.html_url === "string" && best.html_url.startsWith("https://github.com/GreenDiary/Beats/releases/"))
+        ? best.html_url
+        : FALLBACK;
+      window.location.replace(target);
+    })
+    .catch(() => {
+      window.location.replace(FALLBACK);
+    });
+})();
+</script>
+</body>
+</html>

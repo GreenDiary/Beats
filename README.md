@@ -7,12 +7,12 @@
 **Your music, on your desk and in your pocket.**
 *A fast, borderless, local-first lossless music player for Windows 11 and Android — powered by a shared native Rust audio core.*
 
-[![Windows Release](https://img.shields.io/github/v/release/GreenDiary/Beats?style=for-the-badge&color=1ED760&label=Windows&labelColor=121212)](https://github.com/GreenDiary/Beats/releases/latest)
-[![Android Release](https://img.shields.io/badge/Android-android--v1.0.5-1ED760?style=for-the-badge&logo=android&logoColor=white&labelColor=121212)](https://github.com/GreenDiary/Beats/releases)
+[![Windows Release](https://img.shields.io/github/v/release/GreenDiary/Beats?filter=v*&sort=semver&display_name=tag&style=for-the-badge&color=1ED760&label=Windows&labelColor=121212)](https://greendiary.github.io/Beats/download/windows/)
+[![Android Release](https://img.shields.io/github/v/release/GreenDiary/Beats?filter=android-v*&sort=semver&display_name=tag&style=for-the-badge&logo=android&logoColor=white&color=1ED760&label=Android&labelColor=121212)](https://greendiary.github.io/Beats/download/android/)
 [![Built with Rust](https://img.shields.io/badge/Rust-Native%20Core-DEA584?style=for-the-badge&logo=rust&logoColor=white&labelColor=121212)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-FFFFFF?style=for-the-badge&labelColor=121212)](LICENSE)
 
-[Official Website](https://greendiary.github.io/Beats/) · [Download Windows](https://github.com/GreenDiary/Beats/releases/latest) · [Download Android APK](https://github.com/GreenDiary/Beats/releases) · [Visual Tour](#-visual-tour) · [Features](#-feature-highlights) · [Architecture](ARCHITECTURE.md)
+[Official Website](https://greendiary.github.io/Beats/) · [Download Windows](https://greendiary.github.io/Beats/download/windows/) · [Download Android APK](https://greendiary.github.io/Beats/download/android/) · [Visual Tour](#-visual-tour) · [Features](#-feature-highlights) · [Architecture](ARCHITECTURE.md)
 
 <br />
 
@@ -73,7 +73,7 @@ Beats brings audiophile-grade playback, real-time DSP, and a borderless AMOLED i
   <p><b>Instant Global Search</b><br /><sub>Jump straight to any song, album, artist, or playlist in milliseconds.</sub></p>
   <br />
   <img src="docs/assets/catalog.webp" alt="Complete Beats Cross-Platform Showcase" width="100%" />
-  <p><b>The Complete Cross-Platform Suite</b><br /><sub>Windows 11 (`v2.0.8`) and Android (`android-v1.0.6`) side by side.</sub></p>
+  <p><b>The Complete Cross-Platform Suite</b><br /><sub>Windows 11 and Android side by side.</sub></p>
 </div>
 
 ---
@@ -93,21 +93,21 @@ Beats brings audiophile-grade playback, real-time DSP, and a borderless AMOLED i
 
 ## 📦 Download & Installation
 
-### Windows 11 (`x64`) — [Latest Release](https://github.com/GreenDiary/Beats/releases/latest)
+### Windows 11 (`x64`) — [Latest Windows Release](https://greendiary.github.io/Beats/download/windows/)
 
 | Package | File | Best For |
 | :--- | :--- | :--- |
-| **Windows Installer** | `Beats-2.0.8-setup-x64.exe` | Standard Windows installation with Start Menu shortcuts and automatic updates. |
-| **Single-File Portable** | `Beats-2.0.8-portable-x64.exe` | Zero-install — drop anywhere and run immediately. |
-| **Portable Bundle** | `Beats-2.0.8-portable-x64.zip` | Portable executable with documentation and MIT license. |
+| **Windows Installer** | `Beats-<version>-setup-x64.exe` | Standard Windows installation with Start Menu shortcuts and automatic updates. |
+| **Single-File Portable** | `Beats-<version>-portable-x64.exe` | Zero-install — drop anywhere and run immediately. |
+| **Portable Bundle** | `Beats-<version>-portable-x64.zip` | Portable executable with documentation and MIT license. |
 
 > **Optional Windows Streaming & Rare Formats**: YouTube Music streaming and playlist import detect `yt-dlp.exe` (1-click download in **Settings → Streaming**) and `ffmpeg.exe` (`winget install Gyan.FFmpeg` for APE, WavPack, DSF/DSD, and WMA).
 
-### Android 13–15+ (`arm64-v8a`) — [Android Releases (`android-v*`)](https://github.com/GreenDiary/Beats/releases)
+### Android 13–15+ (`arm64-v8a`) — [Latest Android Release](https://greendiary.github.io/Beats/download/android/)
 
 | Package | File | Best For |
 | :--- | :--- | :--- |
-| **Signed Release APK** | `Beats-Android-1.0.5-arm64.apk` | Direct install on Android 13–15+ (`arm64-v8a`) with built-in in-app self-updates via **Settings → About → Check for Updates**. |
+| **Signed Release APK** | `Beats-Android-<version>-arm64.apk` | Direct install on Android 13–15+ (`arm64-v8a`) with built-in in-app self-updates via **Settings → About → Check for Updates**. |
 
 ---
 
