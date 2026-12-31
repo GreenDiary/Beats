@@ -1705,7 +1705,7 @@ mod tests {
     }
 }
 }
-pub use desktop_subprocesses::{find_binary, open_ytdlp_pipe_decoder, FfmpegPipeDecoder, YtDlpPipeDecoder};
+pub use desktop_subprocesses::{find_binary, open_ytdlp_pipe_decoder, FfmpegPipeDecoder};
 
 
 /// Lightweight, spec-compliant streaming Ogg Opus decoder (RFC 3533 / RFC 7845) that

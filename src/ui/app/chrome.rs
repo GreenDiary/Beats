@@ -286,7 +286,7 @@ impl BeatsApp {
         let win_w = ctx.screen_rect().width();
         let auto_compact = win_w < 960.0;
         let compact = self.settings.sidebar_compact || auto_compact;
-        let panel_w = if compact { 66.0 } else { 222.0 };
+        let panel_w = if compact { 66.0 } else { 172.0 };
         egui::SidePanel::left("beats_sidebar")
             .default_width(panel_w)
             .exact_width(panel_w)
@@ -300,8 +300,8 @@ impl BeatsApp {
             }))
             .show(ctx, |ui| {
                 let inner_max = ui.available_size();
-                panel_frame(if compact { 6.0 } else { 10.0 }, 10.0).show(ui, |ui| {
-                    let content_w = (inner_max.x - if compact { 12.0 } else { 20.0 }).max(24.0);
+                panel_frame(if compact { 6.0 } else { 8.0 }, 10.0).show(ui, |ui| {
+                    let content_w = (inner_max.x - if compact { 12.0 } else { 16.0 }).max(24.0);
                     let content_h = (inner_max.y - 20.0).max(24.0);
                     ui.set_min_size(vec2(content_w, content_h));
                     ui.set_max_width(content_w);
@@ -411,11 +411,11 @@ impl BeatsApp {
                             if self.new_playlist_open {
                                 ui.add_space(6.0);
                                 let row_h = 28.0_f32;
-                                let add_w = 46.0_f32;
-                                let gap = 8.0_f32;
-                                let total_w = ui.available_width().max(130.0);
+                                let add_w = 42.0_f32;
+                                let gap = 6.0_f32;
+                                let total_w = ui.available_width().max(110.0);
                                 let (row_rect, _) = ui.allocate_exact_size(vec2(total_w, row_h), Sense::hover());
-                                let in_right = (row_rect.right() - add_w - gap).max(row_rect.left() + 64.0);
+                                let in_right = (row_rect.right() - add_w - gap).max(row_rect.left() + 56.0);
                                 let in_rect = Rect::from_min_max(row_rect.min, pos2(in_right, row_rect.bottom()));
                                 let add_rect = Rect::from_min_max(pos2(row_rect.right() - add_w, row_rect.top()), row_rect.max);
 

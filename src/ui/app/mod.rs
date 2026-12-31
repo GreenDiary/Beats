@@ -28,7 +28,7 @@ pub(super) use crate::ui::art::{cleanup_smtc_covers, export_smtc_cover, ArtCache
 pub(super) use crate::ui::lyrics_search::LyricsSearchState;
 pub(super) use crate::ui::shaper::ShapedTextCache;
 pub(super) use crate::ui::style::{
-    apply_amoled_style, beats_slider, beats_vslider, card_frame, chip_button, close_button,
+    apply_amoled_style, beats_slider, beats_toggle, beats_vslider, card_frame, chip_button, close_button,
     download_icon_button, paint_download_indicator,
     fmt_time, fullscreen_icon_button, header_action_button, home_circle_button, install_system_fallback_fonts,
     nav_arrow_button, new_playlist_plus_button, nothing_nav_button, paint_action_icon,

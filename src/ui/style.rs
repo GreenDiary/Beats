@@ -970,10 +970,12 @@ pub fn nothing_nav_button(
         return resp.on_hover_text(label);
     }
 
-    // Expanded sidebar: text-only centered cleanly inside the Obsidian Liquid Glass pill
+    // Expanded sidebar: text-only left-aligned cleanly inside the Obsidian Liquid Glass pill
     // (sidebar PNG sprite icons are intentionally shown only in collapsed/compact mode).
     let font = FontId::proportional(13.2);
-    let max_w = (rect.width() - 24.0).max(32.0);
+    let pad_left = 10.0_f32;
+    let pad_right = 8.0_f32;
+    let max_w = (rect.width() - pad_left - pad_right).max(32.0);
     let mut display = label.to_string();
     let mut truncated = false;
     let text_w = p.layout_no_wrap(display.clone(), font.clone(), fg).size().x;
@@ -990,8 +992,8 @@ pub fn nothing_nav_button(
         }
     }
     p.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
+        pos2(rect.left() + pad_left, rect.center().y),
+        egui::Align2::LEFT_CENTER,
         display,
         font,
         fg,
@@ -1266,14 +1268,16 @@ pub fn beats_slider(
     let max = *range.end();
     let span = (max - min).max(1e-6);
     let height = 20.0_f32;
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(width.max(40.0), height), Sense::click_and_drag());
+    let enabled = ui.is_enabled();
+    let sense = if enabled { Sense::click_and_drag() } else { Sense::hover() };
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(width.max(40.0), height), sense);
 
     let pad = 4.0_f32;
     let rail_left = rect.left() + pad;
     let rail_right = rect.right() - pad;
     let rail_w = (rail_right - rail_left).max(1.0);
 
-    if resp.dragged() || resp.clicked() {
+    if enabled && (resp.dragged() || resp.clicked()) {
         if let Some(pos) = resp.interact_pointer_pos() {
             let t = ((pos.x - rail_left) / rail_w).clamp(0.0, 1.0);
             let new_val = min + t * span;
@@ -1287,9 +1291,15 @@ pub fn beats_slider(
     let t = ((*value - min) / span).clamp(0.0, 1.0);
     let cy = rect.center().y;
     let fill_x = rail_left + t * rail_w;
-    let active = resp.hovered() || resp.dragged();
+    let active = enabled && (resp.hovered() || resp.dragged());
     let half_h = if active { 2.6 } else { 2.0 };
-    let fill_col = if active { ACCENT_GREEN } else { ACCENT_WHITE };
+    let fill_col = if !enabled {
+        Color32::from_rgb(96, 96, 96)
+    } else if active {
+        ACCENT_GREEN
+    } else {
+        ACCENT_WHITE
+    };
     let p = ui.painter();
 
     let rail_rect = Rect::from_min_max(pos2(rail_left, cy - half_h), pos2(rail_right, cy + half_h));
@@ -1309,14 +1319,16 @@ pub fn beats_vslider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusi
     let max = *range.end();
     let span = (max - min).max(1e-6);
     let width = 24.0_f32;
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(width, height.max(60.0)), Sense::click_and_drag());
+    let enabled = ui.is_enabled();
+    let sense = if enabled { Sense::click_and_drag() } else { Sense::hover() };
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(width, height.max(60.0)), sense);
 
     let pad = 6.0_f32;
     let top = rect.top() + pad;
     let bottom = rect.bottom() - pad;
     let rail_h = (bottom - top).max(1.0);
 
-    if resp.dragged() || resp.clicked() {
+    if enabled && (resp.dragged() || resp.clicked()) {
         if let Some(pos) = resp.interact_pointer_pos() {
             let t = (1.0 - (pos.y - top) / rail_h).clamp(0.0, 1.0);
             let new_val = min + t * span;
@@ -1332,9 +1344,15 @@ pub fn beats_vslider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusi
     let val_y = bottom - t * rail_h;
     let zero_t = ((0.0 - min) / span).clamp(0.0, 1.0);
     let zero_y = bottom - zero_t * rail_h;
-    let active = resp.hovered() || resp.dragged();
+    let active = enabled && (resp.hovered() || resp.dragged());
     let half_w = if active { 3.0 } else { 2.3 };
-    let fill_col = if active { ACCENT_GREEN } else { ACCENT_WHITE };
+    let fill_col = if !enabled {
+        Color32::from_rgb(96, 96, 96)
+    } else if active {
+        ACCENT_GREEN
+    } else {
+        ACCENT_WHITE
+    };
     let p = ui.painter();
 
     let rail_rect = Rect::from_min_max(pos2(cx - half_w, top), pos2(cx + half_w, bottom));
