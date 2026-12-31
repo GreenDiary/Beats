@@ -1,9 +1,9 @@
-# Beats — Engineering Architecture & Developer Reference (`v2.0.8`)
+# Beats — Engineering Architecture & Developer Reference (`v2.0.9`)
 
-> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 36 Rust files (incl. `build.rs`) · ~21,300 LOC · **Stable Release:** `v2.0.8`  
+> **Target Platform:** Windows 11 (`x86_64-pc-windows-msvc`) · **Language:** Rust (Edition 2021) · **Codebase:** 36 Rust files (incl. `build.rs`) · ~21,300 LOC · **Stable Release:** `v2.0.9`  
 > **Repository:** [`github.com/GreenDiary/Beats`](https://github.com/GreenDiary/Beats) · **Website:** [`greendiary.github.io/Beats`](https://greendiary.github.io/Beats/)
 
-This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v2.0.8`.
+This document is the canonical engineering blueprint for **Beats**. It documents every architectural layer, source file, function location, concurrency invariant, audio/DSP pipeline stage, database table, Windows 11 API integration, developer workflow, and real-world pitfall discovered while building and stabilizing Beats through `v2.0.9`.
 
 ---
 
@@ -612,3 +612,9 @@ Every item below was encountered and solved during Beats development. Future mai
 - **Single-Slot HD Now Playing Cover Art (`src/ui/art.rs`, `src/ui/app/now_playing.rs`)**: Added `ArtCache::get_hd` (`HD_DIM = 512`, `FilterType::CatmullRom`, no-upscale guard) decoded on the existing `beats-art-worker` thread. Displays crisp artwork on Now Playing with instant 128px fallback and at most ~1 MB extra VRAM for the active track only.
 - **Refined Obsidian Liquid Glass Pill (`src/ui/style.rs`)**: Tuned `paint_liquid_glass_pill` with smoother capsule geometry (`SLICES = 24`, `ARC_STEPS = 16`), restrained translucent obsidian fill (`alpha 28 -> 11 -> 18`), crisp inner top-edge optical highlight, and a tighter 1px specular rim (`alpha 78 -> 18 -> 38`).
 - **Multi-Signal Song Suggestions & Queue Anti-Clumping (`src/library/db.rs`, `src/player.rs`)**: Upgraded `similar_tracks` with zero-overhead SQL scoring across exact/collaborator artist tokens, album continuity, genre, release era proximity, favorites, play affinity, and freshness jitter; upgraded `add_similar` with queue deduplication and back-to-back artist anti-clumping.
+
+### 13.35 Release `v2.0.9` — Streaming Ogg Vorbis, HE-AAC Auto-Routing, Backup & Diagnostics, and Android-Matched Obsidian Glass Pill
+- **Streaming Ogg Vorbis Decoder (`src/audio/decoder.rs`)**: Added `StreamingOggVorbisDecoder` (RFC 3533 Ogg page reader feeding `symphonia` Vorbis) so Ogg Vorbis tracks with arbitrarily large embedded `VorbisComment` / `METADATA_BLOCK_PICTURE` artwork decode cleanly without hitting Symphonia's packet-size ceilings or spiking RAM, backed by a dedicated unit test.
+- **Automatic HE-AAC / xHE-AAC Routing (`src/audio/decoder.rs`)**: Added MP4/M4A HE-AAC/SBR detection gated strictly on `find_binary("ffmpeg").is_some()` so systems with `ffmpeg` automatically route HE-AAC/SBR streams through FFmpeg at full sample rate while preserving zero-dependency native AAC-LC decoding when `ffmpeg` is absent.
+- **Backup & Diagnostics Suite (`src/ui/app/settings.rs`, `src/config.rs`)**: Removed the inline `MIT LICENSE` card and embedded `LICENSE_TEXT` bloat from Settings; added a dedicated `BACKUP & DIAGNOSTICS` card with **Export Backup**, **Import Backup** (schema validation, `volume`/`crossfade` range clamping, active playback session preservation, and case-insensitive playlist merging), and secret-free **Export Diagnostics**.
+- **Android-Matched Obsidian Liquid Glass Sidebar Pill (`src/ui/style.rs`)**: Ported Android `BeatsBottomNav`'s exact dark obsidian pill onto Windows sidebar navigation and Home controls—3-stop dark obsidian gradient (`#363638` → `#18181A` → `#242426`), crisp 1px specular vertical rim (`0x66` / `0x1C` / `0x3D`), `0.75px` anti-aliased feather, `34.0px` expanded pill height, horizontally centered sidebar labels, and removal of the muddy hover `circle_filled` in `home_circle_button`.
