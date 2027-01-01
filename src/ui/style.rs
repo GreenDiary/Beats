@@ -969,15 +969,16 @@ pub fn nothing_nav_button(
         return resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label);
     }
 
-    // Expanded sidebar: content-fitted Obsidian Liquid Glass capsule aligned flush left,
-    // with symmetrical horizontal padding matching the pill's capsule curve.
+    // Expanded sidebar: uniform-width Obsidian Liquid Glass capsule across all items
+    // with crisp left-aligned text and clean breathing room before the scrollbar.
     let h = 32.0_f32;
     let pad_x = 13.0_f32;
+    let pill_w = (avail_w - 4.0).max(36.0);
     let font = FontId::proportional(13.2);
-    let max_text_w = (avail_w - pad_x * 2.0).max(32.0);
+    let max_text_w = (pill_w - pad_x * 2.0).max(32.0);
     let mut display = label.to_string();
     let mut truncated = false;
-    let mut text_w = ui.painter().layout_no_wrap(display.clone(), font.clone(), ACCENT_WHITE).size().x;
+    let text_w = ui.painter().layout_no_wrap(display.clone(), font.clone(), ACCENT_WHITE).size().x;
     if text_w > max_text_w {
         truncated = true;
         let mut raw = label.to_string();
@@ -986,13 +987,11 @@ pub fn nothing_nav_button(
             let candidate = format!("{raw}\u{2026}");
             let cw = ui.painter().layout_no_wrap(candidate.clone(), font.clone(), ACCENT_WHITE).size().x;
             display = candidate;
-            text_w = cw;
             if cw <= max_text_w {
                 break;
             }
         }
     }
-    let pill_w = (text_w + pad_x * 2.0).min(avail_w.max(36.0));
     let (rect, resp) = ui.allocate_exact_size(vec2(pill_w, h), Sense::click());
     let fg = if active || resp.hovered() {
         ACCENT_WHITE
@@ -1006,8 +1005,8 @@ pub fn nothing_nav_button(
         paint_liquid_glass_pill(p, rect, false);
     }
     p.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
+        pos2(rect.left() + pad_x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
         display,
         font,
         fg,

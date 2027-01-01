@@ -6,7 +6,6 @@ fn settings_card(
     ui: &mut Ui,
     width: f32,
     title: &str,
-    badge: Option<(&str, Color32)>,
     body: impl FnOnce(&mut Ui),
 ) {
     let inner_w = (width - 4.0).max(200.0);
@@ -17,27 +16,12 @@ fn settings_card(
         .inner_margin(egui::Margin::symmetric(2.0, 10.0))
         .show(ui, |ui| {
             ui.set_width(inner_w);
-            ui.horizontal(|ui| {
-                ui.set_width(inner_w);
-                ui.label(
-                    RichText::new(title)
-                        .monospace()
-                        .small()
-                        .strong()
-                        .color(TEXT_SECONDARY),
-                );
-                if let Some((b_text, b_col)) = badge {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        status_badge(ui, b_text, b_col);
-                    });
-                }
-            });
-            ui.add_space(6.0);
-            let (hdr_rule, _) = ui.allocate_exact_size(vec2(inner_w, 1.0), Sense::hover());
-            ui.painter().rect_filled(
-                hdr_rule,
-                Rounding::ZERO,
-                Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+            ui.label(
+                RichText::new(title)
+                    .monospace()
+                    .small()
+                    .strong()
+                    .color(TEXT_SECONDARY),
             );
             ui.add_space(10.0);
             body(ui);
@@ -45,14 +29,14 @@ fn settings_card(
 }
 
 fn settings_divider(ui: &mut Ui) {
-    ui.add_space(8.0);
+    ui.add_space(7.0);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(
-        rect,
-        Rounding::ZERO,
-        Color32::from_rgba_unmultiplied(255, 255, 255, 18),
+    let y = rect.center().y;
+    ui.painter().line_segment(
+        [pos2(rect.left(), y), pos2(rect.right(), y)],
+        Stroke::new(0.5, Color32::from_rgba_unmultiplied(255, 255, 255, 11)),
     );
-    ui.add_space(8.0);
+    ui.add_space(7.0);
 }
 
 fn status_badge(ui: &mut Ui, text: &str, color: Color32) {
@@ -302,13 +286,8 @@ impl BeatsApp {
                 match tab {
                     SettingsTab::Audio => {
                         let excl_on = self.player.engine.is_exclusive_active();
-                        let badge = if excl_on {
-                            ("WASAPI EXCLUSIVE · BIT-PERFECT", ACCENT_GREEN)
-                        } else {
-                            ("WASAPI SHARED", TEXT_SECONDARY)
-                        };
 
-                        settings_card(ui, content_w, "OUTPUT & BIT-PERFECT", Some(badge), |ui| {
+                        settings_card(ui, content_w, "OUTPUT & BIT-PERFECT", |ui| {
                             let row_w = ui.available_width();
                             let cur_dev = self
                                 .settings
@@ -418,32 +397,13 @@ impl BeatsApp {
 
                         ui.add_space(12.0);
 
-                        settings_card(ui, content_w, "PLAYBACK & LEVELING", None, |ui| {
+                        settings_card(ui, content_w, "PLAYBACK & LEVELING", |ui| {
                             changed |= setting_toggle_row(
                                 ui,
                                 "Gapless playback",
                                 Some("Eliminate silence gaps between consecutive tracks."),
                                 &mut self.settings.gapless,
                             );
-
-                            if excl_on {
-                                ui.add_space(8.0);
-                                egui::Frame::none()
-                                    .fill(Color32::from_rgba_unmultiplied(30, 215, 96, 20))
-                                    .stroke(Stroke::NONE)
-                                    .rounding(Rounding::same(8.0))
-                                    .inner_margin(egui::Margin::symmetric(12.0, 8.0))
-                                    .show(ui, |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new("Crossfade, fade-in/out, leveling, and DSP controls are bypassed in WASAPI Exclusive Mode for true bit-perfect output.")
-                                                    .small()
-                                                    .color(ACCENT_GREEN),
-                                            )
-                                            .wrap(),
-                                        );
-                                    });
-                            }
 
                             settings_divider(ui);
 
@@ -476,7 +436,7 @@ impl BeatsApp {
 
                         ui.add_space(12.0);
 
-                        settings_card(ui, content_w, "DSP & CHANNELS", None, |ui| {
+                        settings_card(ui, content_w, "DSP & CHANNELS", |ui| {
                             ui.add_enabled_ui(!excl_on, |ui| {
                                 changed |= setting_toggle_row(
                                     ui,
@@ -521,25 +481,6 @@ impl BeatsApp {
                     }
                     SettingsTab::Eq => {
                         let excl_on = self.player.engine.is_exclusive_active();
-                        if excl_on {
-                            egui::Frame::none()
-                                .fill(Color32::from_rgba_unmultiplied(30, 215, 96, 20))
-                                .stroke(Stroke::NONE)
-                                .rounding(Rounding::same(10.0))
-                                .inner_margin(egui::Margin::symmetric(14.0, 10.0))
-                                .show(ui, |ui| {
-                                    ui.set_width((eq_w - 28.0).max(200.0));
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new("Equalizer bypassed while WASAPI Exclusive Mode (Bit-Perfect) is active.")
-                                                .small()
-                                                .color(ACCENT_GREEN),
-                                        )
-                                        .wrap(),
-                                    );
-                                });
-                            ui.add_space(10.0);
-                        }
 
                         let inner_w = (eq_w - 36.0).max(200.0);
                         egui::Frame::none()
@@ -739,7 +680,7 @@ impl BeatsApp {
                             });
                     }
                     SettingsTab::Library => {
-                        settings_card(ui, content_w, "STARTUP & MONITORING", None, |ui| {
+                        settings_card(ui, content_w, "STARTUP & MONITORING", |ui| {
                             changed |= setting_toggle_row(
                                 ui,
                                 "Scan watched folders on startup",
@@ -767,7 +708,7 @@ impl BeatsApp {
 
                         ui.add_space(12.0);
 
-                        settings_card(ui, content_w, "MAINTENANCE", None, |ui| {
+                        settings_card(ui, content_w, "MAINTENANCE", |ui| {
                             let row_w = ui.available_width();
                             if row_w >= 460.0 {
                                 let left_w = (row_w - 190.0).max(120.0);
@@ -836,7 +777,7 @@ impl BeatsApp {
                         });
                     }
                     SettingsTab::Lyrics => {
-                        settings_card(ui, content_w, "DISPLAY & FETCHING", None, |ui| {
+                        settings_card(ui, content_w, "DISPLAY & FETCHING", |ui| {
                             changed |= setting_toggle_row(
                                 ui,
                                 "Auto-fetch lyrics online",
@@ -865,7 +806,7 @@ impl BeatsApp {
 
                         ui.add_space(12.0);
 
-                        settings_card(ui, content_w, "STORAGE & BATCH FETCH", None, |ui| {
+                        settings_card(ui, content_w, "STORAGE & BATCH FETCH", |ui| {
                             changed |= setting_pills_row(
                                 ui,
                                 "Save mode",
@@ -973,18 +914,11 @@ impl BeatsApp {
                         let ytdlp_ok = self.cached_ytdlp.clone();
                         let ffmpeg_ok = self.cached_ffmpeg.clone();
                         let js_ok = self.cached_js_runtime.clone();
-                        let all_ready = ytdlp_ok.is_some() && ffmpeg_ok.is_some() && js_ok.is_some();
-                        let tools_badge = if all_ready {
-                            ("ALL READY", ACCENT_GREEN)
-                        } else {
-                            ("SETUP NEEDED", ACCENT_RED)
-                        };
 
                         settings_card(
                             ui,
                             content_w,
                             "EXTERNAL RUNTIME TOOLS",
-                            Some(tools_badge),
                             |ui| {
                                 let row_w = ui.available_width();
 
@@ -1307,7 +1241,7 @@ impl BeatsApp {
 
                         ui.add_space(12.0);
 
-                        settings_card(ui, content_w, "DOWNLOADS & SYNC", None, |ui| {
+                        settings_card(ui, content_w, "DOWNLOADS & SYNC", |ui| {
                             let dl_dir = self.settings.resolved_download_dir();
                             ui.label(RichText::new("Download location").color(TEXT_PRIMARY));
                             ui.add_space(6.0);
@@ -1397,7 +1331,7 @@ impl BeatsApp {
 
                         ui.add_space(12.0);
 
-                        settings_card(ui, content_w, "SPOTIFY API (OPTIONAL)", None, |ui| {
+                        settings_card(ui, content_w, "SPOTIFY API (OPTIONAL)", |ui| {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new("Only needed for importing Spotify playlists with more than 100 tracks.")
@@ -1425,7 +1359,7 @@ impl BeatsApp {
                         });
                     }
                     SettingsTab::Shortcuts => {
-                        settings_card(ui, content_w, "PLAYBACK CONTROLS", None, |ui| {
+                        settings_card(ui, content_w, "PLAYBACK CONTROLS", |ui| {
                             let playback = [
                                 ("Space", "Play / Pause"),
                                 ("Ctrl + ← / →", "Previous / Next track"),
@@ -1444,7 +1378,7 @@ impl BeatsApp {
 
                         ui.add_space(12.0);
 
-                        settings_card(ui, content_w, "NAVIGATION & VIEWS", None, |ui| {
+                        settings_card(ui, content_w, "NAVIGATION & VIEWS", |ui| {
                             let nav = [
                                 ("Ctrl + K", "Global Search"),
                                 ("Ctrl + Q", "Toggle Queue drawer"),
@@ -1484,7 +1418,7 @@ impl BeatsApp {
                 ui.add_space(10.0);
                 ui.label(RichText::new(APP_NAME).size(26.0).strong().color(ACCENT_WHITE));
                 ui.add_space(4.0);
-                status_badge(ui, &format!("v{APP_VERSION}"), ACCENT_GREEN);
+                ui.label(RichText::new(format!("v{APP_VERSION}")).size(13.5).color(TEXT_SECONDARY));
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     let avail = ui.available_width();
@@ -1545,7 +1479,7 @@ impl BeatsApp {
             });
 
             ui.add_space(18.0);
-            settings_card(ui, content_w, "LEGAL & LICENSING", Some(("MIT", ACCENT_GREEN)), |ui| {
+            settings_card(ui, content_w, "LEGAL & LICENSING", |ui| {
                 let row_w = ui.available_width();
                 for (idx, (heading, body)) in [
                     (
@@ -1576,7 +1510,7 @@ impl BeatsApp {
             });
 
             ui.add_space(14.0);
-            settings_card(ui, content_w, "BACKUP & DIAGNOSTICS", Some(("LOCAL JSON", TEXT_SECONDARY)), |ui| {
+            settings_card(ui, content_w, "BACKUP & DIAGNOSTICS", |ui| {
                 ui.add(
                     egui::Label::new(
                         RichText::new(
