@@ -173,6 +173,59 @@ impl BeatsCoreHandle {
         self.listener.on_queue_changed(tracks, idx);
     }
 
+    /// Proactively keeps the queue populated with similar-vibe tracks whenever playback is
+    /// approaching the end of the queue (<= 2 upcoming tracks) under Repeat Off and no Sleep EndOfTrack.
+    fn maybe_auto_refill_queue_locked(&self, st: &mut CoreState) -> usize {
+        if st.settings.repeat != "off" || matches!(st.sleep_mode, FfiSleepMode::EndOfTrack) {
+            return 0;
+        }
+        let Some(idx) = st.index else {
+            return 0;
+        };
+        if st.queue.is_empty() || idx >= st.queue.len() {
+            return 0;
+        }
+        let upcoming = (st.queue.len() - 1).saturating_sub(idx);
+        if upcoming > 2 {
+            return 0;
+        }
+        let seed = st
+            .queue
+            .last()
+            .copied()
+            .and_then(|id| st.lib.get_track(id))
+            .or_else(|| st.current.clone());
+        let Some(seed) = seed else {
+            return 0;
+        };
+        let hist_start = idx.saturating_sub(40);
+        let mut exclude_ids: Vec<i64> = Vec::with_capacity(st.queue.len() - hist_start + 1);
+        exclude_ids.extend_from_slice(&st.queue[hist_start..]);
+        if !exclude_ids.contains(&seed.id) {
+            exclude_ids.push(seed.id);
+        }
+        let picks = st.lib.smart_similar_tracks(&seed, &exclude_ids, 6);
+        let mut added = 0usize;
+        for t in picks {
+            if !st.queue[idx..].contains(&t.id) {
+                st.queue.push(t.id);
+                if !st.orig_queue.contains(&t.id) {
+                    st.orig_queue.push(t.id);
+                }
+                added += 1;
+            }
+        }
+        // Cap played history so hours of endless listening never grow queue memory unbounded
+        if let Some(cur_idx) = st.index {
+            if cur_idx > 120 {
+                let drop_n = cur_idx - 80;
+                st.queue.drain(0..drop_n);
+                st.index = Some(cur_idx - drop_n);
+            }
+        }
+        added
+    }
+
     fn preload_next_locked(&self, st: &CoreState) {
         // Never gaplessly preload the next track when Repeat One or Sleep EndOfTrack is active;
         // let TrackEnded fire so Repeat One cleanly rewinds and EndOfTrack cleanly pauses.
@@ -213,6 +266,9 @@ impl BeatsCoreHandle {
             st.current = Some(t);
             st.lib.touch_last_played(tid);
             self.engine.load(src, start_sec, auto_play);
+            if auto_play {
+                self.maybe_auto_refill_queue_locked(st);
+            }
             self.preload_next_locked(st);
         }
     }
@@ -245,6 +301,7 @@ impl BeatsCoreHandle {
                         st.index = Some(pos);
                         st.current = st.lib.get_track(next_id);
                         st.lib.touch_last_played(next_id);
+                        self.maybe_auto_refill_queue_locked(&mut st);
                         self.preload_next_locked(&st);
                     }
                 }
@@ -278,9 +335,17 @@ impl BeatsCoreHandle {
                         } else if st.settings.repeat == "all" && !st.queue.is_empty() {
                             self.load_index_locked(&mut st, 0, 0.0, true);
                             should_emit = true;
+                        } else if self.maybe_auto_refill_queue_locked(&mut st) > 0 {
+                            let next_idx = st.index.map(|i| i + 1).unwrap_or(0);
+                            if next_idx < st.queue.len() {
+                                self.load_index_locked(&mut st, next_idx, 0.0, true);
+                                should_emit = true;
+                            }
                         } else {
                             // Keep current track cleanly loaded & paused at 0:00 so Play/Seek/Prev never freeze
-                            self.load_index_locked(&mut st, idx, 0.0, false);
+                            if let Some(cur_idx) = st.index {
+                                self.load_index_locked(&mut st, cur_idx, 0.0, false);
+                            }
                             should_emit = true;
                         }
                     }
@@ -374,6 +439,8 @@ impl BeatsCoreHandle {
         }
         if !reloaded {
             self.engine.set_paused(false);
+        } else {
+            self.emit_queue();
         }
         self.emit_playback();
     }
@@ -394,6 +461,9 @@ impl BeatsCoreHandle {
     pub fn next_track(&self) {
         {
             let mut st = self.lock_state("next_track");
+            if st.index.is_some() {
+                self.maybe_auto_refill_queue_locked(&mut st);
+            }
             if let Some(idx) = st.index {
                 let next = if idx + 1 < st.queue.len() {
                     Some(idx + 1)
@@ -503,22 +573,40 @@ impl BeatsCoreHandle {
     }
 
     pub fn set_repeat(&self, mode: FfiRepeatMode) {
-        {
+        let added = {
             let mut st = self.lock_state("set_repeat");
             st.settings.repeat = repeat_to_str(mode).to_string();
             st.settings.save();
+            let added = if matches!(mode, FfiRepeatMode::Off) {
+                self.maybe_auto_refill_queue_locked(&mut st)
+            } else {
+                0
+            };
             self.preload_next_locked(&st);
-        }
+            added
+        };
         self.emit_playback();
+        if added > 0 {
+            self.emit_queue();
+        }
     }
 
     pub fn set_sleep_timer(&self, mode: FfiSleepMode) {
-        {
+        let added = {
             let mut st = self.lock_state("set_sleep_timer");
             st.sleep_mode = mode;
+            let added = if matches!(mode, FfiSleepMode::Off) {
+                self.maybe_auto_refill_queue_locked(&mut st)
+            } else {
+                0
+            };
             self.preload_next_locked(&st);
-        }
+            added
+        };
         self.emit_playback();
+        if added > 0 {
+            self.emit_queue();
+        }
     }
 
     pub fn set_audio_ducking(&self, ducked: bool) {
@@ -702,6 +790,9 @@ impl BeatsCoreHandle {
                         st.index = Some(cur - 1);
                     }
                 }
+                if !is_cur && st.index.is_some() {
+                    self.maybe_auto_refill_queue_locked(&mut st);
+                }
                 self.preload_next_locked(&st);
             }
         }
@@ -713,11 +804,19 @@ impl BeatsCoreHandle {
         let added = {
             let mut st = self.lock_state("add_similar_to_queue");
             if let Some(seed) = st.current.clone() {
-                let sim = st.lib.similar_tracks(&seed, 8);
+                let mut exclude_ids = st.queue.clone();
+                if !exclude_ids.contains(&seed.id) {
+                    exclude_ids.push(seed.id);
+                }
+                let sim = st.lib.smart_similar_tracks(&seed, &exclude_ids, 8);
+                let upcoming_start = st.index.unwrap_or(0).min(st.queue.len());
                 let mut count = 0u32;
                 for t in sim {
-                    if !st.queue.contains(&t.id) {
+                    if !st.queue[upcoming_start..].contains(&t.id) {
                         st.queue.push(t.id);
+                        if !st.orig_queue.contains(&t.id) {
+                            st.orig_queue.push(t.id);
+                        }
                         count += 1;
                     }
                 }

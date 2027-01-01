@@ -5,7 +5,7 @@ use crate::types::{AndroidAudioOutputBridge, AndroidMediaDecoderBridge};
 use beats_core::audio::decoder::{open_decoder, AudioDecoder, StreamFormat};
 use beats_core::audio::dsp::{DspChain, DspParams, LinearResampler};
 use beats_core::audio::ring::{SpscAudioRing, RING_CAP};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -400,6 +400,74 @@ struct ActiveDecoder {
     decoded_eof: bool,
 }
 
+struct CrossfadeState {
+    next: ActiveDecoder,
+    total_frames: usize,
+    elapsed_frames: usize,
+    buf_a: Vec<[f32; 2]>,
+    buf_b: Vec<[f32; 2]>,
+}
+
+struct PendingAdvance {
+    next_id: i64,
+    trigger_frame: u64,
+    next_base_pos_sec: f64,
+}
+
+/// Equal-power cosine crossfade mixer (cos² + sin² = 1 preserves perceived loudness with no midpoint dip).
+fn mix_crossfade_chunk(
+    frames_a: &[[f32; 2]],
+    gain_a_lin: f32,
+    frames_b: &[[f32; 2]],
+    gain_b_lin: f32,
+    elapsed: usize,
+    total: usize,
+) -> Vec<[f32; 2]> {
+    let n = frames_a.len().max(frames_b.len());
+    let denom = total.max(1) as f32;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let u = ((elapsed + i) as f32 / denom).clamp(0.0, 1.0);
+        let theta = u * std::f32::consts::FRAC_PI_2;
+        let ga = theta.cos() * gain_a_lin;
+        let gb = theta.sin() * gain_b_lin;
+        let a = frames_a.get(i).copied().unwrap_or([0.0, 0.0]);
+        let b = frames_b.get(i).copied().unwrap_or([0.0, 0.0]);
+        out.push([a[0] * ga + b[0] * gb, a[1] * ga + b[1] * gb]);
+    }
+    out
+}
+
+fn pull_decoder_chunk(
+    ad: &mut ActiveDecoder,
+    out_sr: u32,
+    build_resampler: &dyn Fn(u32, u32) -> Option<LinearResampler>,
+) -> Vec<[f32; 2]> {
+    if ad.decoded_eof {
+        return Vec::new();
+    }
+    let cur_src_sr = ad.dec.format().sample_rate;
+    if cur_src_sr > 0 && cur_src_sr != ad.src_sr {
+        ad.src_sr = cur_src_sr;
+        ad.resampler = build_resampler(cur_src_sr, out_sr);
+    }
+    let frames = if let Some(ref mut rs) = ad.resampler {
+        let dec = &mut ad.dec;
+        rs.pull_frames(DECODE_CHUNK, |n| dec.read_frames(n))
+    } else {
+        ad.dec.read_frames(DECODE_CHUNK)
+    };
+    let post_src_sr = ad.dec.format().sample_rate;
+    if post_src_sr > 0 && post_src_sr != ad.src_sr {
+        ad.src_sr = post_src_sr;
+        ad.resampler = build_resampler(post_src_sr, out_sr);
+    }
+    if frames.is_empty() {
+        ad.decoded_eof = true;
+    }
+    frames
+}
+
 enum OutputSink {
     Bridge {
         bridge: Arc<dyn AndroidAudioOutputBridge>,
@@ -460,6 +528,12 @@ fn audio_worker(
     let mut last_src: Option<AndroidTrackSource> = None;
     let mut next_src: Option<AndroidTrackSource> = None;
     let mut next_dec: Option<ActiveDecoder> = None;
+    let mut xfade: Option<CrossfadeState> = None;
+    let mut pending_advances: VecDeque<PendingAdvance> = VecDeque::new();
+    let mut active_base_pos: f64 = 0.0;
+    let mut active_decoded_frames: u64 = 0;
+    let mut total_pushed_since_reset: u64 = 0;
+    let mut next_open_failed_id: Option<i64> = None;
     let mut pending: Vec<[f32; 2]> = Vec::new();
     let mut pending_pos: usize = 0;
     let mut worker_gen: u64 = 0;
@@ -519,12 +593,13 @@ fn audio_worker(
                          next_dec: &mut Option<ActiveDecoder>,
                          pending: &mut Vec<[f32; 2]>,
                          pending_pos: &mut usize,
+                         pending_advances: &mut VecDeque<PendingAdvance>,
                          dsp: &mut DspChain,
                          current_sr: &Arc<AtomicU32>,
                          callback_ticks: &Arc<AtomicU64>,
                          last_tick: &mut u64,
                          stall_since: &mut Option<Instant>|
-     -> Result<(), String> {
+     -> Result<bool, String> {
         let prev_sr = {
             let sr = current_sr.load(Ordering::Relaxed);
             if sr >= 8_000 { sr } else { 48_000 }
@@ -541,6 +616,11 @@ fn audio_worker(
             pending.clear();
             *pending_pos = 0;
             dsp.reset();
+            while let Some(adv) = pending_advances.pop_front() {
+                base_pos_bits.store(adv.next_base_pos_sec.to_bits(), Ordering::Relaxed);
+                played_frames.store(0, Ordering::Relaxed);
+                on_event(AndroidEngineEvent::GaplessAdvanced(adv.next_id));
+            }
         }
         if let Some(ref mut a) = active {
             a.src_sr = a.dec.format().sample_rate;
@@ -565,7 +645,7 @@ fn audio_worker(
         *output = Some(new_out);
         *last_tick = callback_ticks.load(Ordering::Relaxed);
         *stall_since = None;
-        Ok(())
+        Ok(sr_changed)
     };
 
     loop {
@@ -580,6 +660,12 @@ fn audio_worker(
                     active = None;
                     last_src = None;
                     next_dec = None;
+                    xfade = None;
+                    pending_advances.clear();
+                    active_base_pos = 0.0;
+                    active_decoded_frames = 0;
+                    total_pushed_since_reset = 0;
+                    next_open_failed_id = None;
                     pending.clear();
                     pending_pos = 0;
                     has_active.store(false, Ordering::Release);
@@ -605,6 +691,7 @@ fn audio_worker(
                 EngineCmd::PreloadNext(src) => {
                     next_src = src;
                     next_dec = None;
+                    next_open_failed_id = None;
                 }
                 EngineCmd::EnsureOutput => {
                     ensure_output_now = true;
@@ -614,22 +701,35 @@ fn audio_worker(
                         output = None;
                         stall_since = None;
                         paused_since = None;
-                    } else if let Err(e) = reopen_stream(
-                        &mut output,
-                        &mut active,
-                        &mut next_dec,
-                        &mut pending,
-                        &mut pending_pos,
-                        &mut dsp,
-                        &current_sr,
-                        &callback_ticks,
-                        &mut last_tick,
-                        &mut stall_since,
-                    ) {
-                        last_reopen_attempt = Some(Instant::now());
-                        on_event(AndroidEngineEvent::Error(e));
                     } else {
-                        last_reopen_attempt = None;
+                        match reopen_stream(
+                            &mut output,
+                            &mut active,
+                            &mut next_dec,
+                            &mut pending,
+                            &mut pending_pos,
+                            &mut pending_advances,
+                            &mut dsp,
+                            &current_sr,
+                            &callback_ticks,
+                            &mut last_tick,
+                            &mut stall_since,
+                        ) {
+                            Err(e) => {
+                                last_reopen_attempt = Some(Instant::now());
+                                on_event(AndroidEngineEvent::Error(e));
+                            }
+                            Ok(sr_changed) => {
+                                last_reopen_attempt = None;
+                                if sr_changed {
+                                    xfade = None;
+                                    pending_advances.clear();
+                                    active_base_pos = f64::from_bits(base_pos_bits.load(Ordering::Relaxed));
+                                    active_decoded_frames = 0;
+                                    total_pushed_since_reset = 0;
+                                }
+                            }
+                        }
                     }
                 }
                 EngineCmd::Seek(sec) => {
@@ -652,6 +752,12 @@ fn audio_worker(
                     pending_pos = 0;
                     dsp.reset();
                     next_dec = None;
+                    xfade = None;
+                    pending_advances.clear();
+                    active_base_pos = start_sec.max(0.0);
+                    active_decoded_frames = 0;
+                    total_pushed_since_reset = 0;
+                    next_open_failed_id = None;
                     last_src = Some(src.clone());
                     stall_since = None;
                     let safe_start = if src.duration > 1.5 && start_sec >= src.duration - 1.5 {
@@ -700,6 +806,9 @@ fn audio_worker(
                             let resampler = build_resampler(fmt.sample_rate, out_sr);
                             played_frames.store(0, Ordering::Relaxed);
                             base_pos_bits.store(safe_start.to_bits(), Ordering::Relaxed);
+                            active_base_pos = safe_start;
+                            active_decoded_frames = 0;
+                            total_pushed_since_reset = 0;
                             active = Some(ActiveDecoder {
                                 src,
                                 dec,
@@ -740,23 +849,32 @@ fn audio_worker(
                     .map(|t| t.elapsed() >= Duration::from_millis(300))
                     .unwrap_or(true);
             if unhealthy && active.is_some() && backoff_ok {
-                if reopen_stream(
+                match reopen_stream(
                     &mut output,
                     &mut active,
                     &mut next_dec,
                     &mut pending,
                     &mut pending_pos,
+                    &mut pending_advances,
                     &mut dsp,
                     &current_sr,
                     &callback_ticks,
                     &mut last_tick,
                     &mut stall_since,
-                )
-                .is_ok()
-                {
-                    last_reopen_attempt = None;
-                } else {
-                    last_reopen_attempt = Some(Instant::now());
+                ) {
+                    Ok(sr_changed) => {
+                        last_reopen_attempt = None;
+                        if sr_changed {
+                            xfade = None;
+                            pending_advances.clear();
+                            active_base_pos = f64::from_bits(base_pos_bits.load(Ordering::Relaxed));
+                            active_decoded_frames = 0;
+                            total_pushed_since_reset = 0;
+                        }
+                    }
+                    Err(_) => {
+                        last_reopen_attempt = Some(Instant::now());
+                    }
                 }
             } else if is_playing && active.is_some() && !ring.is_empty() && output.is_some() {
                 let now_tick = callback_ticks.load(Ordering::Relaxed);
@@ -766,23 +884,32 @@ fn audio_worker(
                 } else {
                     let started = *stall_since.get_or_insert_with(Instant::now);
                     if started.elapsed() >= Duration::from_millis(600) && backoff_ok {
-                        if reopen_stream(
+                        match reopen_stream(
                             &mut output,
                             &mut active,
                             &mut next_dec,
                             &mut pending,
                             &mut pending_pos,
+                            &mut pending_advances,
                             &mut dsp,
                             &current_sr,
                             &callback_ticks,
                             &mut last_tick,
                             &mut stall_since,
-                        )
-                        .is_ok()
-                        {
-                            last_reopen_attempt = None;
-                        } else {
-                            last_reopen_attempt = Some(Instant::now());
+                        ) {
+                            Ok(sr_changed) => {
+                                last_reopen_attempt = None;
+                                if sr_changed {
+                                    xfade = None;
+                                    pending_advances.clear();
+                                    active_base_pos = f64::from_bits(base_pos_bits.load(Ordering::Relaxed));
+                                    active_decoded_frames = 0;
+                                    total_pushed_since_reset = 0;
+                                }
+                            }
+                            Err(_) => {
+                                last_reopen_attempt = Some(Instant::now());
+                            }
                         }
                     }
                 }
@@ -794,7 +921,7 @@ fn audio_worker(
             last_reopen_attempt = None;
             if output.is_some() {
                 let since = *paused_since.get_or_insert_with(Instant::now);
-                // Close Oboe after 1.5s paused (well past the 25ms click-free fade-out)
+                // Close Oboe after 1.5s paused (well past the 180ms smooth fade-out)
                 if since.elapsed() >= Duration::from_millis(1500) {
                     output = None;
                     paused_since = None;
@@ -819,6 +946,9 @@ fn audio_worker(
                 }
                 pending.clear();
                 pending_pos = 0;
+                xfade = None;
+                pending_advances.clear();
+                total_pushed_since_reset = 0;
                 dsp.reset();
                 if let Some(ref mut r) = a.resampler {
                     r.reset();
@@ -827,6 +957,8 @@ fn audio_worker(
                     on_event(AndroidEngineEvent::Error(e));
                 } else {
                     a.decoded_eof = false;
+                    active_base_pos = sec;
+                    active_decoded_frames = 0;
                     base_pos_bits.store(sec.to_bits(), Ordering::Relaxed);
                     played_frames.store(0, Ordering::Relaxed);
                 }
@@ -844,6 +976,9 @@ fn audio_worker(
                 }
                 pending.clear();
                 pending_pos = 0;
+                xfade = None;
+                pending_advances.clear();
+                total_pushed_since_reset = 0;
                 dsp.reset();
                 if let Ok(dec) = open_android_decoder(&src.path, sec, src.duration, &media_decoder_bridge) {
                     let out_sr = {
@@ -852,6 +987,8 @@ fn audio_worker(
                     };
                     let src_sr = dec.format().sample_rate;
                     let resampler = build_resampler(src_sr, out_sr);
+                    active_base_pos = sec;
+                    active_decoded_frames = 0;
                     base_pos_bits.store(sec.to_bits(), Ordering::Relaxed);
                     played_frames.store(0, Ordering::Relaxed);
                     active = Some(ActiveDecoder {
@@ -866,10 +1003,33 @@ fn audio_worker(
             }
         }
 
+        // Emit sample-accurate GaplessAdvanced only once the audible playback head crosses the boundary
+        while let Some(front) = pending_advances.front() {
+            if load_gen.load(Ordering::Acquire) != worker_gen {
+                break;
+            }
+            let played_now = played_frames.load(Ordering::Acquire);
+            if played_now >= front.trigger_frame {
+                let adv = pending_advances.pop_front().unwrap();
+                let _ = played_frames.fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                    Some(cur.saturating_sub(adv.trigger_frame))
+                });
+                total_pushed_since_reset = total_pushed_since_reset.saturating_sub(adv.trigger_frame);
+                for rem in pending_advances.iter_mut() {
+                    rem.trigger_frame = rem.trigger_frame.saturating_sub(adv.trigger_frame);
+                }
+                base_pos_bits.store(adv.next_base_pos_sec.to_bits(), Ordering::Relaxed);
+                on_event(AndroidEngineEvent::GaplessAdvanced(adv.next_id));
+            } else {
+                break;
+            }
+        }
+
         // Flush any leftover pending frames into SpscAudioRing first
         if pending_pos < pending.len() {
             let pushed = ring.push_slice(&pending[pending_pos..]);
             pending_pos += pushed;
+            total_pushed_since_reset = total_pushed_since_reset.saturating_add(pushed as u64);
             if pending_pos >= pending.len() {
                 pending.clear();
                 pending_pos = 0;
@@ -879,61 +1039,184 @@ fn audio_worker(
             }
         }
 
-        let target_fill = (RING_CAP / 2).min(current_sr.load(Ordering::Relaxed) as usize * 2);
+        let out_sr = {
+            let sr = current_sr.load(Ordering::Relaxed);
+            if sr >= 8_000 { sr } else { 48_000 }
+        };
+        let target_fill = (RING_CAP / 2).min(out_sr as usize * 2);
         if active.is_none() || ring.len() >= target_fill {
             thread::sleep(Duration::from_millis(5));
             continue;
         }
 
-        // Pre-open next decoder for gapless/crossfade when nearing EOF
-        if (gapless || crossfade_sec > 0.05) && next_dec.is_none() {
+        let decoded_pos = active_base_pos + (active_decoded_frames as f64 / out_sr.max(1) as f64);
+
+        // Lazy pre-open next decoder only when nearing EOF (conserves MediaCodec hardware slots)
+        let preload_lead = if crossfade_sec > 0.05 {
+            crossfade_sec as f64 + 4.5
+        } else {
+            4.5
+        };
+        let near_eof = active
+            .as_ref()
+            .map(|a| a.decoded_eof || a.src.duration <= 0.1 || (a.src.duration - decoded_pos) <= preload_lead)
+            .unwrap_or(false);
+        if (gapless || crossfade_sec > 0.05) && next_dec.is_none() && xfade.is_none() && near_eof {
             if let Some(ref ns) = next_src {
-                if let Ok(dec) = open_android_decoder(&ns.path, 0.0, ns.duration, &media_decoder_bridge) {
-                    let out_sr = {
-                        let sr = current_sr.load(Ordering::Relaxed);
-                        if sr >= 8_000 { sr } else { 48_000 }
-                    };
-                    let src_sr = dec.format().sample_rate;
-                    let resampler = build_resampler(src_sr, out_sr);
-                    next_dec = Some(ActiveDecoder {
-                        src: ns.clone(),
-                        dec,
-                        src_sr,
-                        resampler,
-                        decoded_eof: false,
+                if next_open_failed_id != Some(ns.track_id) {
+                    match open_android_decoder(&ns.path, 0.0, ns.duration, &media_decoder_bridge) {
+                        Ok(dec) => {
+                            let src_sr = dec.format().sample_rate;
+                            let resampler = build_resampler(src_sr, out_sr);
+                            next_dec = Some(ActiveDecoder {
+                                src: ns.clone(),
+                                dec,
+                                src_sr,
+                                resampler,
+                                decoded_eof: false,
+                            });
+                        }
+                        Err(_) => {
+                            next_open_failed_id = Some(ns.track_id);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Enter dual-decoder equal-power crossfade once decoded position enters the crossfade window
+        if xfade.is_none() && crossfade_sec > 0.05 {
+            let should_start_xfade = match (&active, &next_dec) {
+                (Some(a), Some(_)) => {
+                    let remaining = a.src.duration - decoded_pos;
+                    !a.decoded_eof
+                        && a.src.duration > crossfade_sec as f64 + 1.5
+                        && remaining <= crossfade_sec as f64
+                        && remaining >= 0.5
+                }
+                _ => false,
+            };
+            if should_start_xfade {
+                if let (Some(a), Some(mut next_active)) = (&active, next_dec.take()) {
+                    let remaining = (a.src.duration - decoded_pos).max(0.5);
+                    let eff_sec = (remaining as f32).clamp(0.5, crossfade_sec);
+                    next_active.src_sr = next_active.dec.format().sample_rate;
+                    next_active.resampler = build_resampler(next_active.src_sr, out_sr);
+                    let total_frames = ((eff_sec * out_sr as f32).round() as usize).max(1);
+                    xfade = Some(CrossfadeState {
+                        next: next_active,
+                        total_frames,
+                        elapsed_frames: 0,
+                        buf_a: Vec::new(),
+                        buf_b: Vec::new(),
                     });
                 }
             }
         }
 
-        let out_sr = {
-            let sr = current_sr.load(Ordering::Relaxed);
-            if sr >= 8_000 { sr } else { 48_000 }
-        };
         let mut finished_id: Option<i64> = None;
 
-        if let Some(ref mut a) = active {
+        if xfade.is_some() {
+            let mut handoff_now = false;
+            if let (Some(ref mut a), Some(ref mut xf)) = (&mut active, &mut xfade) {
+                while xf.buf_a.len() < DECODE_CHUNK && !a.decoded_eof {
+                    let chunk = pull_decoder_chunk(a, out_sr, &build_resampler);
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    xf.buf_a.extend_from_slice(&chunk);
+                }
+                while xf.buf_b.len() < DECODE_CHUNK && !xf.next.decoded_eof {
+                    let chunk = pull_decoder_chunk(&mut xf.next, out_sr, &build_resampler);
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    xf.buf_b.extend_from_slice(&chunk);
+                }
+                if xf.buf_a.is_empty() && xf.buf_b.is_empty() {
+                    handoff_now = true;
+                } else {
+                    let rem_xf = xf.total_frames.saturating_sub(xf.elapsed_frames).max(1);
+                    let take = if !xf.buf_a.is_empty() && !xf.buf_b.is_empty() {
+                        xf.buf_a.len().min(xf.buf_b.len()).min(DECODE_CHUNK).min(rem_xf)
+                    } else {
+                        xf.buf_a.len().max(xf.buf_b.len()).min(DECODE_CHUNK).min(rem_xf)
+                    };
+                    let take_a = take.min(xf.buf_a.len());
+                    let take_b = take.min(xf.buf_b.len());
+                    let mut mixed = mix_crossfade_chunk(
+                        &xf.buf_a[..take_a],
+                        a.src.gain_linear,
+                        &xf.buf_b[..take_b],
+                        xf.next.src.gain_linear,
+                        xf.elapsed_frames,
+                        xf.total_frames,
+                    );
+                    xf.buf_a.drain(0..take_a);
+                    xf.buf_b.drain(0..take_b);
+                    let chunk_len = mixed.len();
+                    dsp.process(&mut mixed, out_sr);
+                    let pushed = ring.push_slice(&mixed);
+                    total_pushed_since_reset = total_pushed_since_reset.saturating_add(pushed as u64);
+                    if pushed < mixed.len() {
+                        pending = mixed;
+                        pending_pos = pushed;
+                    }
+                    active_decoded_frames = active_decoded_frames.saturating_add(chunk_len as u64);
+                    xf.elapsed_frames = xf.elapsed_frames.saturating_add(chunk_len);
+                    if xf.elapsed_frames >= xf.total_frames
+                        || (a.decoded_eof && xf.buf_a.is_empty() && xf.next.decoded_eof && xf.buf_b.is_empty())
+                    {
+                        handoff_now = true;
+                    }
+                }
+            }
+            if handoff_now {
+                if let Some(mut xf) = xfade.take() {
+                    let next_id = xf.next.src.track_id;
+                    let next_base = xf.elapsed_frames as f64 / out_sr.max(1) as f64;
+                    let trigger_frame = total_pushed_since_reset
+                        .saturating_add(pending.len().saturating_sub(pending_pos) as u64);
+                    let mut leftover_b = std::mem::take(&mut xf.buf_b);
+                    let leftover_len = leftover_b.len() as u64;
+                    if !leftover_b.is_empty() {
+                        let gain = xf.next.src.gain_linear;
+                        if (gain - 1.0).abs() > 0.001 {
+                            for f in &mut leftover_b {
+                                f[0] *= gain;
+                                f[1] *= gain;
+                            }
+                        }
+                        dsp.process(&mut leftover_b, out_sr);
+                        if pending_pos < pending.len() {
+                            pending.extend_from_slice(&leftover_b);
+                        } else {
+                            let pushed = ring.push_slice(&leftover_b);
+                            total_pushed_since_reset = total_pushed_since_reset.saturating_add(pushed as u64);
+                            if pushed < leftover_b.len() {
+                                pending = leftover_b;
+                                pending_pos = pushed;
+                            }
+                        }
+                    }
+                    last_src = Some(xf.next.src.clone());
+                    next_src = None;
+                    next_open_failed_id = None;
+                    active = Some(xf.next);
+                    active_base_pos = next_base;
+                    active_decoded_frames = leftover_len;
+                    pending_advances.push_back(PendingAdvance {
+                        next_id,
+                        trigger_frame,
+                        next_base_pos_sec: next_base,
+                    });
+                }
+            }
+        } else if let Some(ref mut a) = active {
             if !a.decoded_eof {
-                let cur_src_sr = a.dec.format().sample_rate;
-                if cur_src_sr > 0 && cur_src_sr != a.src_sr {
-                    a.src_sr = cur_src_sr;
-                    a.resampler = build_resampler(cur_src_sr, out_sr);
-                }
-                let mut frames = if let Some(ref mut rs) = a.resampler {
-                    let dec = &mut a.dec;
-                    rs.pull_frames(DECODE_CHUNK, |n| dec.read_frames(n))
-                } else {
-                    a.dec.read_frames(DECODE_CHUNK)
-                };
-                // Re-check after first decoded packet (e.g. HE-AAC/SBR where probe reports half-rate).
-                let post_src_sr = a.dec.format().sample_rate;
-                if post_src_sr > 0 && post_src_sr != a.src_sr {
-                    a.src_sr = post_src_sr;
-                    a.resampler = build_resampler(post_src_sr, out_sr);
-                }
-                if frames.is_empty() {
-                    a.decoded_eof = true;
-                } else {
+                let mut frames = pull_decoder_chunk(a, out_sr, &build_resampler);
+                if !frames.is_empty() {
+                    let chunk_len = frames.len();
                     let gain = a.src.gain_linear;
                     if (gain - 1.0).abs() > 0.001 {
                         for f in &mut frames {
@@ -943,22 +1226,31 @@ fn audio_worker(
                     }
                     dsp.process(&mut frames, out_sr);
                     let pushed = ring.push_slice(&frames);
+                    total_pushed_since_reset = total_pushed_since_reset.saturating_add(pushed as u64);
                     if pushed < frames.len() {
                         pending = frames;
                         pending_pos = pushed;
                     }
+                    active_decoded_frames = active_decoded_frames.saturating_add(chunk_len as u64);
                 }
             } else if let Some(mut next_active) = if gapless || crossfade_sec > 0.05 { next_dec.take() } else { None } {
-                // Seamless gapless handoff while ring buffer continues draining uninterrupted
+                // Seamless gapless handoff: queue sample-accurate UI advance for when ring drains Track A's tail
                 next_active.src_sr = next_active.dec.format().sample_rate;
                 next_active.resampler = build_resampler(next_active.src_sr, out_sr);
                 let next_id = next_active.src.track_id;
+                let trigger_frame = total_pushed_since_reset
+                    .saturating_add(pending.len().saturating_sub(pending_pos) as u64);
                 last_src = Some(next_active.src.clone());
                 next_src = None;
+                next_open_failed_id = None;
                 active = Some(next_active);
-                played_frames.store(0, Ordering::Relaxed);
-                base_pos_bits.store(0.0_f64.to_bits(), Ordering::Relaxed);
-                on_event(AndroidEngineEvent::GaplessAdvanced(next_id));
+                active_base_pos = 0.0;
+                active_decoded_frames = 0;
+                pending_advances.push_back(PendingAdvance {
+                    next_id,
+                    trigger_frame,
+                    next_base_pos_sec: 0.0,
+                });
             } else if ring.is_empty() && !paused.load(Ordering::Acquire) {
                 if load_gen.load(Ordering::Acquire) == worker_gen {
                     finished_id = Some(a.src.track_id);
@@ -973,5 +1265,35 @@ fn audio_worker(
             has_active.store(false, Ordering::Release);
             on_event(AndroidEngineEvent::TrackEnded(ended_id));
         }
+    }
+}
+
+#[cfg(test)]
+mod transition_tests {
+    use super::*;
+
+    #[test]
+    fn equal_power_crossfade_preserves_unity_energy_and_endpoints() {
+        let a = vec![[1.0_f32, 0.0_f32]; 100];
+        let b = vec![[0.0_f32, 1.0_f32]; 100];
+        let mixed = mix_crossfade_chunk(&a, 1.0, &b, 1.0, 0, 100);
+        assert_eq!(mixed.len(), 100);
+        // Start: pure A
+        assert!((mixed[0][0] - 1.0).abs() < 1e-4 && mixed[0][1].abs() < 1e-4);
+        // Midpoint: equal-power (~0.7071 each, sum of squares = 1.0)
+        let mid = mixed[50];
+        let energy = mid[0] * mid[0] + mid[1] * mid[1];
+        assert!((energy - 1.0).abs() < 1e-3, "expected unity energy, got {energy}");
+        // End: near-pure B
+        assert!(mixed[99][0] < 0.05 && mixed[99][1] > 0.99);
+    }
+
+    #[test]
+    fn crossfade_pads_shorter_stream_without_panic() {
+        let a = vec![[0.5_f32, 0.5_f32]; 16];
+        let b = vec![[0.8_f32, -0.8_f32]; 64];
+        let mixed = mix_crossfade_chunk(&a, 1.0, &b, 0.5, 10, 100);
+        assert_eq!(mixed.len(), 64);
+        assert!(mixed.iter().all(|f| f[0].is_finite() && f[1].is_finite()));
     }
 }

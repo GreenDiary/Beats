@@ -1216,19 +1216,153 @@ impl Library {
     }
 
     pub fn similar_tracks(&self, seed: &Track, limit: usize) -> Vec<Track> {
-        self.query_tracks(
-            r#"
-            SELECT * FROM tracks
-            WHERE source = 'local' AND id != ?1
-              AND (artist = ?2 OR (genre != '' AND genre = ?3))
-            ORDER BY RANDOM()
-            LIMIT ?4
-            "#,
-            params![seed.id, seed.artist, seed.genre, limit as i64],
-        )
+        self.smart_similar_tracks(seed, &[seed.id], limit)
+    }
+
+    /// Multi-tier "similar vibes" recommender: splits multi-artist collaborations, scores by
+    /// artist overlap, genre, albumartist/folder, release era, and favorites with light jitter,
+    /// then gracefully falls back to unqueued local tracks (and small-library cycling) so endless
+    /// auto-queue never runs dry when the library has more than 1 track.
+    pub fn smart_similar_tracks(&self, seed: &Track, exclude_ids: &[i64], limit: usize) -> Vec<Track> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let all_local = self.query_tracks(
+            "SELECT * FROM tracks WHERE source = 'local' AND id != ?1",
+            params![seed.id],
+        );
+        if all_local.is_empty() {
+            return Vec::new();
+        }
+
+        let exclude_set: std::collections::HashSet<i64> = exclude_ids.iter().copied().collect();
+        let seed_artists = split_artist_tokens(&seed.artist, &seed.albumartist);
+        let seed_genre = seed.genre.trim().to_ascii_lowercase();
+        let seed_aa = seed.albumartist.trim().to_ascii_lowercase();
+        let seed_folder = seed.folder.trim().to_ascii_lowercase();
+
+        let mut rng: u64 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9E37_79B9_7F4A_7C15)
+            ^ (seed.id as u64).wrapping_mul(0x517C_C1B7_2722_0A95);
+        let mut next_u64 = || -> u64 {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            if rng == 0 {
+                rng = 0x9E37_79B9_7F4A_7C15;
+            }
+            rng
+        };
+
+        let mut vibe_scored: Vec<(i32, Track)> = Vec::new();
+        let mut unqueued_other: Vec<(u64, Track)> = Vec::new();
+        let mut excluded_pool: Vec<(u64, Track)> = Vec::new();
+
+        for t in all_local {
+            let jitter = (next_u64() % 16) as i32;
+            if exclude_set.contains(&t.id) {
+                excluded_pool.push((next_u64(), t));
+                continue;
+            }
+            let mut score = 0_i32;
+            if !seed_artists.is_empty() {
+                let cand_artists = split_artist_tokens(&t.artist, &t.albumartist);
+                if cand_artists.iter().any(|a| seed_artists.contains(a)) {
+                    score += 40;
+                }
+            }
+            if !seed_genre.is_empty() && t.genre.trim().eq_ignore_ascii_case(&seed_genre) {
+                score += 30;
+            }
+            if (!seed_aa.is_empty() && t.albumartist.trim().eq_ignore_ascii_case(&seed_aa))
+                || (!seed_folder.is_empty() && t.folder.trim().eq_ignore_ascii_case(&seed_folder))
+            {
+                score += 20;
+            }
+            if seed.year > 0 && t.year > 0 && (t.year - seed.year).abs() <= 5 {
+                score += 12;
+            }
+            if score > 0 {
+                if t.favorite {
+                    score += 10;
+                }
+                vibe_scored.push((score + jitter, t));
+            } else {
+                unqueued_other.push((next_u64(), t));
+            }
+        }
+
+        vibe_scored.sort_by(|a, b| b.0.cmp(&a.0));
+        unqueued_other.sort_by_key(|a| a.0);
+
+        let mut out: Vec<Track> = Vec::with_capacity(limit);
+        for (_, t) in vibe_scored {
+            if out.len() >= limit {
+                break;
+            }
+            out.push(t);
+        }
+        if out.len() < limit {
+            for (_, t) in unqueued_other {
+                if out.len() >= limit {
+                    break;
+                }
+                out.push(t);
+            }
+        }
+        // Small-library fallback: if every track is already in the queue history, cycle tracks
+        // outside the immediate last 3 exclusions (and for 2-3 track libraries, any non-seed track)
+        // so playback never stops dead.
+        if out.len() < limit && !excluded_pool.is_empty() {
+            let recent_guard: std::collections::HashSet<i64> =
+                exclude_ids.iter().rev().take(3).copied().collect();
+            excluded_pool.sort_by_key(|a| a.0);
+            let mut deferred: Vec<Track> = Vec::new();
+            for (_, t) in excluded_pool {
+                if out.len() >= limit {
+                    break;
+                }
+                if !recent_guard.contains(&t.id) {
+                    out.push(t);
+                } else {
+                    deferred.push(t);
+                }
+            }
+            if out.is_empty() {
+                for t in deferred {
+                    if out.len() >= limit {
+                        break;
+                    }
+                    out.push(t);
+                }
+            }
+        }
+        out
     }
 }
 
+
+fn split_artist_tokens(artist: &str, albumartist: &str) -> std::collections::HashSet<String> {
+    let mut set = std::collections::HashSet::new();
+    for raw in [artist, albumartist] {
+        let lower = raw.to_ascii_lowercase();
+        let normalized = lower
+            .replace(" feat. ", ",")
+            .replace(" ft. ", ",")
+            .replace(" feat ", ",")
+            .replace(" ft ", ",")
+            .replace(" featuring ", ",");
+        for part in normalized.split(|c| matches!(c, ',' | '&' | '/' | ';')) {
+            let tok = part.trim();
+            if tok.len() >= 2 && tok != "various artists" && tok != "unknown artist" {
+                set.insert(tok.to_string());
+            }
+        }
+    }
+    set
+}
 
 #[cfg(test)]
 mod tests {
@@ -1546,5 +1680,53 @@ mod tests {
         assert_eq!(lib.search_tracks("अरिजीत").len(), 1);
         assert_eq!(lib.search_tracks("রবীন্দ্র").len(), 1);
         assert_eq!(lib.search_tracks("فيروز").len(), 1);
+    }
+
+    #[test]
+    fn smart_similar_tracks_matches_collab_artists_and_falls_back() {
+        let lib = Library::open(Path::new(":memory:")).expect("in-memory db");
+        let seed_in = Track {
+            path: "/music/bollywood/01.flac".into(),
+            source: "local".into(),
+            title: "Seed".into(),
+            artist: "Pritam, Shilpa Rao & Tushar Joshi".into(),
+            genre: "Bollywood".into(),
+            year: 2023,
+            folder: "/music/bollywood".into(),
+            ..Default::default()
+        };
+        let collab_match = Track {
+            path: "/music/bollywood/02.flac".into(),
+            source: "local".into(),
+            title: "Collab".into(),
+            artist: "Pritam & Arijit Singh".into(),
+            genre: "".into(),
+            year: 2022,
+            folder: "/music/bollywood".into(),
+            ..Default::default()
+        };
+        let other = Track {
+            path: "/music/rock/03.flac".into(),
+            source: "local".into(),
+            title: "Other".into(),
+            artist: "Pink Floyd".into(),
+            genre: "Rock".into(),
+            year: 1973,
+            folder: "/music/rock".into(),
+            ..Default::default()
+        };
+        lib.upsert_track(&seed_in).unwrap();
+        lib.upsert_track(&collab_match).unwrap();
+        lib.upsert_track(&other).unwrap();
+        let all = lib.all_tracks("title");
+        let seed = all.iter().find(|t| t.title == "Seed").unwrap().clone();
+        let res = lib.smart_similar_tracks(&seed, &[seed.id], 5);
+        assert_eq!(res.len(), 2);
+        assert_eq!(res[0].title, "Collab", "shared collab artist should rank first");
+        // Small-library cycling: even when all 3 tracks are in exclude_ids, non-seed tracks still return
+        let all_ids: Vec<i64> = all.iter().map(|t| t.id).collect();
+        let cycled = lib.smart_similar_tracks(&seed, &all_ids, 3);
+        assert!(!cycled.is_empty(), "small library must still cycle non-seed tracks");
+        assert!(cycled.iter().all(|t| t.id != seed.id));
     }
 }
