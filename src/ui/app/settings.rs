@@ -9,12 +9,12 @@ fn settings_card(
     badge: Option<(&str, Color32)>,
     body: impl FnOnce(&mut Ui),
 ) {
-    let inner_w = (width - 36.0).max(200.0);
+    let inner_w = (width - 4.0).max(200.0);
     egui::Frame::none()
-        .fill(SURFACE_CARD)
+        .fill(Color32::TRANSPARENT)
         .stroke(Stroke::NONE)
-        .rounding(Rounding::same(12.0))
-        .inner_margin(egui::Margin::symmetric(18.0, 16.0))
+        .rounding(Rounding::ZERO)
+        .inner_margin(egui::Margin::symmetric(2.0, 10.0))
         .show(ui, |ui| {
             ui.set_width(inner_w);
             ui.horizontal(|ui| {
@@ -32,7 +32,14 @@ fn settings_card(
                     });
                 }
             });
-            ui.add_space(12.0);
+            ui.add_space(6.0);
+            let (hdr_rule, _) = ui.allocate_exact_size(vec2(inner_w, 1.0), Sense::hover());
+            ui.painter().rect_filled(
+                hdr_rule,
+                Rounding::ZERO,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+            );
+            ui.add_space(10.0);
             body(ui);
         });
 }
@@ -43,7 +50,7 @@ fn settings_divider(ui: &mut Ui) {
     ui.painter().rect_filled(
         rect,
         Rounding::ZERO,
-        Color32::from_rgba_unmultiplied(255, 255, 255, 10),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 18),
     );
     ui.add_space(8.0);
 }

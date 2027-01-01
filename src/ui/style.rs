@@ -936,22 +936,21 @@ pub fn nothing_nav_button(
     compact: bool,
     icon: Option<(&egui::TextureHandle, SidebarIcon)>,
 ) -> Response {
-    let w = ui.available_width();
-    let h = if compact { 36.0 } else { 34.0 };
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-    let fg = if active || resp.hovered() {
-        ACCENT_WHITE
-    } else {
-        TEXT_SECONDARY
-    };
-    let p = ui.painter();
-    if active {
-        paint_liquid_glass_pill(p, rect, true);
-    } else if resp.hovered() {
-        paint_liquid_glass_pill(p, rect, false);
-    }
-
+    let avail_w = ui.available_width();
     if compact {
+        let h = 36.0;
+        let (rect, resp) = ui.allocate_exact_size(vec2(avail_w, h), Sense::click());
+        let fg = if active || resp.hovered() {
+            ACCENT_WHITE
+        } else {
+            TEXT_SECONDARY
+        };
+        let p = ui.painter();
+        if active {
+            paint_liquid_glass_pill(p, rect, true);
+        } else if resp.hovered() {
+            paint_liquid_glass_pill(p, rect, false);
+        }
         if let Some((sheet, ic)) = icon {
             let idx = ic as usize;
             let u0 = idx as f32 / SIDEBAR_ICON_COUNT as f32;
@@ -967,37 +966,53 @@ pub fn nothing_nav_button(
             let ch = label.chars().next().unwrap_or('♪').to_ascii_uppercase().to_string();
             p.text(rect.center(), egui::Align2::CENTER_CENTER, ch, FontId::proportional(13.0), fg);
         }
-        return resp.on_hover_text(label);
+        return resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label);
     }
 
-    // Expanded sidebar: text-only left-aligned cleanly inside the Obsidian Liquid Glass pill
-    // (sidebar PNG sprite icons are intentionally shown only in collapsed/compact mode).
+    // Expanded sidebar: content-fitted Obsidian Liquid Glass capsule aligned flush left,
+    // with symmetrical horizontal padding matching the pill's capsule curve.
+    let h = 32.0_f32;
+    let pad_x = 13.0_f32;
     let font = FontId::proportional(13.2);
-    let pad_left = 10.0_f32;
-    let pad_right = 8.0_f32;
-    let max_w = (rect.width() - pad_left - pad_right).max(32.0);
+    let max_text_w = (avail_w - pad_x * 2.0).max(32.0);
     let mut display = label.to_string();
     let mut truncated = false;
-    let text_w = p.layout_no_wrap(display.clone(), font.clone(), fg).size().x;
-    if text_w > max_w {
+    let mut text_w = ui.painter().layout_no_wrap(display.clone(), font.clone(), ACCENT_WHITE).size().x;
+    if text_w > max_text_w {
         truncated = true;
-        while display.chars().count() > 3 {
-            display.pop();
-            let candidate = format!("{display}\u{2026}");
-            let cw = p.layout_no_wrap(candidate.clone(), font.clone(), fg).size().x;
-            if cw <= max_w {
-                display = candidate;
+        let mut raw = label.to_string();
+        while raw.chars().count() > 1 {
+            raw.pop();
+            let candidate = format!("{raw}\u{2026}");
+            let cw = ui.painter().layout_no_wrap(candidate.clone(), font.clone(), ACCENT_WHITE).size().x;
+            display = candidate;
+            text_w = cw;
+            if cw <= max_text_w {
                 break;
             }
         }
     }
+    let pill_w = (text_w + pad_x * 2.0).min(avail_w.max(36.0));
+    let (rect, resp) = ui.allocate_exact_size(vec2(pill_w, h), Sense::click());
+    let fg = if active || resp.hovered() {
+        ACCENT_WHITE
+    } else {
+        TEXT_SECONDARY
+    };
+    let p = ui.painter();
+    if active {
+        paint_liquid_glass_pill(p, rect, true);
+    } else if resp.hovered() {
+        paint_liquid_glass_pill(p, rect, false);
+    }
     p.text(
-        pos2(rect.left() + pad_left, rect.center().y),
-        egui::Align2::LEFT_CENTER,
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
         display,
         font,
         fg,
     );
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if truncated { resp.on_hover_text(label) } else { resp }
 }
 
