@@ -40,7 +40,6 @@ impl BeatsApp {
         }
         let full_w = (ui.available_width() - 12.0).max(200.0);
         let content_w = full_w.min(860.0);
-        let eq_w = full_w.min(960.0);
 
         ScrollArea::vertical()
             .id_salt("settings_scroll")
@@ -49,7 +48,7 @@ impl BeatsApp {
                 ui.set_min_width(full_w);
                 match tab {
                     SettingsTab::Audio => changed |= self.show_settings_audio(ui, content_w),
-                    SettingsTab::Eq => changed |= self.show_settings_eq(ui, eq_w),
+                    SettingsTab::Eq => changed |= self.show_settings_eq(ui, full_w),
                     SettingsTab::Library => changed |= self.show_settings_library(ui, content_w),
                     SettingsTab::Lyrics => changed |= self.show_settings_lyrics(ui, content_w),
                     SettingsTab::Streaming => changed |= self.show_settings_streaming(ui, content_w),

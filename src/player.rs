@@ -554,6 +554,14 @@ impl Player {
                     }
                 }
                 EngineEvent::FormatChanged(fmt) => {
+                    crate::diagnostics::record(
+                        "INFO",
+                        "Audio",
+                        format!(
+                            "Format: {} {} Hz {}-bit {}ch",
+                            fmt.codec, fmt.sample_rate, fmt.bit_depth, fmt.channels
+                        ),
+                    );
                     if fmt.duration > 0.5 {
                         if let Some(ref mut cur) = self.current {
                             if cur.duration <= 0.1 {
@@ -563,6 +571,7 @@ impl Player {
                     }
                 }
                 EngineEvent::Error(msg) => {
+                    crate::diagnostics::record_error("Audio", &msg);
                     notices.push(format!("Playback error: {msg}"));
                 }
                 _ => {}

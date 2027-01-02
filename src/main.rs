@@ -2,6 +2,7 @@
 
 mod audio;
 mod config;
+pub mod diagnostics;
 mod library;
 mod platform;
 mod player;
@@ -17,6 +18,7 @@ const LOGO_PNG: &[u8] = include_bytes!("../assets/beats.png");
 
 fn main() -> eframe::Result<()> {
     env_logger::init();
+    diagnostics::record("INFO", "Init", format!("Beats v{} starting", crate::config::APP_VERSION));
     set_app_id();
     disable_power_throttling();
     cleanup_previous_update();

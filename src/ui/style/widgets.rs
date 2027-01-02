@@ -3,7 +3,7 @@
 use super::*;
 use egui::{
     epaint::{Mesh, Vertex, WHITE_UV},
-    pos2, vec2, Color32, FontId, Pos2, Rect, Response, Rounding, Sense, Stroke, Ui,
+    pos2, vec2, Color32, FontId, Rect, Response, Rounding, Sense, Stroke, Ui,
 };
 
 /// Borderless Spotify-style pill button: solid white + black text when active, #2A2A2A + white text otherwise.
@@ -325,16 +325,19 @@ pub fn nothing_nav_button(
     }
 
     // Expanded sidebar: uniform-width Obsidian Liquid Glass capsule across all items
-    // with crisp left-aligned text and clean breathing room before the scrollbar.
+    // with PNG icon + label centered together inside the pill.
     let h = 32.0_f32;
-    let pad_x = 13.0_f32;
+    let pad_x = 12.0_f32;
+    let icon_size = 15.0_f32;
+    let icon_gap = 7.0_f32;
+    let icon_block = if icon.is_some() { icon_size + icon_gap } else { 0.0 };
     let pill_w = (avail_w - 4.0).max(36.0);
     let font = FontId::proportional(13.2);
-    let max_text_w = (pill_w - pad_x * 2.0).max(32.0);
+    let max_text_w = (pill_w - pad_x * 2.0 - icon_block).max(24.0);
     let mut display = label.to_string();
     let mut truncated = false;
-    let text_w = ui.painter().layout_no_wrap(display.clone(), font.clone(), ACCENT_WHITE).size().x;
-    if text_w > max_text_w {
+    let mut final_text_w = ui.painter().layout_no_wrap(display.clone(), font.clone(), ACCENT_WHITE).size().x;
+    if final_text_w > max_text_w {
         truncated = true;
         let mut raw = label.to_string();
         while raw.chars().count() > 1 {
@@ -342,6 +345,7 @@ pub fn nothing_nav_button(
             let candidate = format!("{raw}\u{2026}");
             let cw = ui.painter().layout_no_wrap(candidate.clone(), font.clone(), ACCENT_WHITE).size().x;
             display = candidate;
+            final_text_w = cw;
             if cw <= max_text_w {
                 break;
             }
@@ -359,13 +363,39 @@ pub fn nothing_nav_button(
     } else if resp.hovered() {
         paint_liquid_glass_pill(p, rect, false);
     }
-    p.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        display,
-        font,
-        fg,
-    );
+    let pc = ui.painter_at(rect);
+    if let Some((sheet, ic)) = icon {
+        let group_w = icon_size + icon_gap + final_text_w;
+        let start_x = (rect.center().x - group_w * 0.5).max(rect.left() + pad_x * 0.5);
+        let idx = ic as usize;
+        let u0 = idx as f32 / SIDEBAR_ICON_COUNT as f32;
+        let u1 = (idx + 1) as f32 / SIDEBAR_ICON_COUNT as f32;
+        let icon_rect = Rect::from_center_size(
+            pos2(start_x + icon_size * 0.5, rect.center().y),
+            vec2(icon_size, icon_size),
+        );
+        pc.image(
+            sheet.id(),
+            icon_rect,
+            Rect::from_min_max(pos2(u0, 0.0), pos2(u1, 1.0)),
+            if active { ACCENT_WHITE } else { fg },
+        );
+        pc.text(
+            pos2(start_x + icon_size + icon_gap, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            display,
+            font,
+            fg,
+        );
+    } else {
+        pc.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            display,
+            font,
+            fg,
+        );
+    }
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if truncated { resp.on_hover_text(label) } else { resp }
 }

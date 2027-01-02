@@ -290,30 +290,44 @@ pub fn show_lyrics_view(
     seek_to
 }
 
-/// Interactive 10-band EQ magnitude response curve painted in pure monochrome + white line.
-pub fn paint_eq_curve(ui: &mut Ui, gains: &[f32; 10], preamp: f32, bass: f32) {
-    let desired = vec2(ui.available_width(), 120.0);
+/// Interactive 10-band EQ magnitude response curve styled after Beats Android (#08080A canvas,
+/// dashed 0 dB centerline, soft translucent green area fill when enabled, crisp 2px curve).
+pub fn paint_eq_curve(ui: &mut Ui, gains: &[f32; 10], preamp: f32, bass: f32, enabled: bool) {
+    let desired = vec2(ui.available_width(), 126.0);
     let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, Rounding::same(10.0), BG_BLACK);
-    p.rect_stroke(rect, Rounding::same(10.0), Stroke::new(1.0_f32, BORDER_HAIRLINE));
+    p.rect_filled(rect, Rounding::same(12.0), Color32::from_rgb(8, 8, 10));
+    p.rect_stroke(
+        rect,
+        Rounding::same(12.0),
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
+    );
 
     let inner = rect.shrink2(vec2(14.0, 12.0));
+    if inner.width() <= 2.0 || inner.height() <= 2.0 {
+        return;
+    }
     let cy = inner.center().y;
-    // 0 dB centerline & ±6 dB guide lines
-    p.line_segment(
-        [pos2(inner.left(), cy), pos2(inner.right(), cy)],
-        Stroke::new(1.0_f32, Color32::from_gray(45)),
-    );
+
+    // Subtle ±6 dB guide lines
     for db in [-6.0_f32, 6.0] {
-        let y = cy - (db / 15.0) * (inner.height() * 0.5);
+        let y = cy - (db / 15.0) * (inner.height() * 0.48);
         p.line_segment(
             [pos2(inner.left(), y), pos2(inner.right(), y)],
-            Stroke::new(1.0_f32, Color32::from_gray(24)),
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 12)),
         );
     }
 
-    let resp = crate::audio::dsp::eq_response(gains, preamp, bass, 48000.0, 120);
+    // Dashed 0 dB centerline
+    let dash_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 36));
+    let mut x = inner.left();
+    while x < inner.right() {
+        let x2 = (x + 6.0).min(inner.right());
+        p.line_segment([pos2(x, cy), pos2(x2, cy)], dash_stroke);
+        x += 12.0;
+    }
+
+    let resp = crate::audio::dsp::eq_response(gains, preamp, bass, 48000.0, 128);
     let pts: Vec<Pos2> = resp
         .iter()
         .enumerate()
@@ -324,7 +338,52 @@ pub fn paint_eq_curve(ui: &mut Ui, gains: &[f32; 10], preamp: f32, bass: f32) {
             pos2(inner.left() + t * inner.width(), y)
         })
         .collect();
-    p.add(egui::Shape::line(pts, Stroke::new(2.0_f32, ACCENT_WHITE)));
+
+    // Translucent area fill between response curve and 0 dB centerline
+    let fill_col = if enabled {
+        Color32::from_rgba_unmultiplied(30, 215, 96, 36)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 13)
+    };
+    let mut mesh = egui::epaint::Mesh::default();
+    let push_tri = |m: &mut egui::epaint::Mesh, a: Pos2, b: Pos2, c: Pos2| {
+        let base = m.vertices.len() as u32;
+        for pos in [a, b, c] {
+            m.vertices.push(egui::epaint::Vertex {
+                pos,
+                uv: egui::epaint::WHITE_UV,
+                color: fill_col,
+            });
+        }
+        m.add_triangle(base, base + 1, base + 2);
+    };
+    for pair in pts.windows(2) {
+        let p0 = pair[0];
+        let p1 = pair[1];
+        let b0 = pos2(p0.x, cy);
+        let b1 = pos2(p1.x, cy);
+        let d0 = p0.y - cy;
+        let d1 = p1.y - cy;
+        if d0 * d1 < 0.0 {
+            let frac = d0.abs() / (d0.abs() + d1.abs()).max(1e-6);
+            let mid = pos2(p0.x + (p1.x - p0.x) * frac, cy);
+            push_tri(&mut mesh, p0, mid, b0);
+            push_tri(&mut mesh, mid, p1, b1);
+        } else {
+            push_tri(&mut mesh, p0, p1, b1);
+            push_tri(&mut mesh, p0, b1, b0);
+        }
+    }
+    if !mesh.indices.is_empty() {
+        p.add(egui::Shape::mesh(mesh));
+    }
+
+    let line_col = if enabled {
+        ACCENT_WHITE
+    } else {
+        Color32::from_rgb(102, 102, 102)
+    };
+    p.add(egui::Shape::line(pts, Stroke::new(2.0_f32, line_col)));
     p.text(
         pos2(inner.left() + 4.0, inner.top() + 2.0),
         Align2::LEFT_TOP,

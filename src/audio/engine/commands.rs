@@ -42,6 +42,11 @@ impl ProducerState {
     }
 
     fn cmd_set_device(&mut self, dev: Option<String>) {
+        crate::diagnostics::record(
+            "INFO",
+            "Audio",
+            format!("Output device -> {}", dev.as_deref().unwrap_or("System Default")),
+        );
         self.device_name = dev;
         if self.stream_open && self.stream_sr > 0 {
             let sr = self.stream_sr;
@@ -53,6 +58,7 @@ impl ProducerState {
 
     fn cmd_set_exclusive_mode(&mut self, en: bool) {
         if en != self.exclusive_mode {
+            crate::diagnostics::record("INFO", "WASAPI", format!("Exclusive mode requested -> {en}"));
             self.exclusive_mode = en;
             if self.exclusive_mode {
                 self.next_dec = None;

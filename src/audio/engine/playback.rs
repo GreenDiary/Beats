@@ -216,6 +216,11 @@ impl ProducerState {
                 && self.stream_opened_at.elapsed() < Duration::from_secs(3)
             {
                 // Exclusive endpoint accepted init but never pulled audio — fall back to Shared Mode
+                crate::diagnostics::record(
+                    "WARN",
+                    "Watchdog",
+                    "Exclusive endpoint stalled; falling back to Shared Mode",
+                );
                 self.exclusive_mode = false;
                 self.exclusive_fallback.store(true, Ordering::Release);
                 let sr = self.stream_sr;
@@ -226,6 +231,7 @@ impl ProducerState {
                 }
             } else {
                 // Output device was unplugged / invalidated (e.g., wired earphones disconnected)
+                crate::diagnostics::record("WARN", "Watchdog", "Audio output disconnected");
                 self.shared_backend.stop_stream();
                 self.excl_backend.stop_stream();
                 self.stream_open = false;

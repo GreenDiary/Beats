@@ -142,8 +142,8 @@ impl BeatsApp {
 
     pub(super) fn export_diagnostics(&mut self) {
         let Some(dest) = rfd::FileDialog::new()
-            .set_file_name("beats_diagnostics.txt")
-            .add_filter("Text files", &["txt"])
+            .set_file_name("beats_diagnostics.json")
+            .add_filter("JSON files", &["json"])
             .save_file()
         else {
             return;
@@ -167,60 +167,84 @@ impl BeatsApp {
         } else {
             "not found"
         };
+        let js_runtime_state = if self.cached_js_runtime.is_some() {
+            "available"
+        } else {
+            "not found"
+        };
+        let playback_state = match self.player.engine.state {
+            PlaybackState::Stopped => "stopped",
+            PlaybackState::Buffering => "buffering",
+            PlaybackState::Playing => "playing",
+            PlaybackState::Paused => "paused",
+        };
+        let fmt = &self.player.engine.format;
+        let detected_devices = list_output_devices();
 
-        let report = format!(
-            "=== {APP_NAME} Diagnostics ===
-             Version: v{APP_VERSION}
-             Platform: {} ({})
-             Data Dir: {}
-             
-             --- Library ---
-             Tracks: {} (Lossless: {})
-             Albums: {} | Artists: {}
-             Total Plays: {}
-             Watched Folders: {} | Playlists: {}
-             
-             --- Audio & DSP ---
-             Output Device: {}
-             Exclusive Mode: {} | Buffer: {} ms
-             Gapless: {} | Crossfade: {:.1} s
-             Leveling: {} | Mono: {} | Limiter: {}
-             EQ Enabled: {} (Preset: {})
-             
-             --- External Tools ---
-             FFmpeg: {}
-             yt-dlp: {}
-",
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-            crate::config::data_dir().display(),
-            stats.total_tracks,
-            stats.lossless_count,
-            stats.total_albums,
-            stats.total_artists,
-            stats.total_plays,
-            folders.len(),
-            playlists.len(),
-            out_dev,
-            self.settings.exclusive_mode,
-            self.settings.buffer_ms,
-            self.settings.gapless,
-            self.settings.crossfade,
-            self.settings.leveling,
-            self.settings.mono,
-            self.settings.limiter,
-            self.settings.eq_enabled,
-            self.settings.eq_preset,
-            ffmpeg_state,
-            ytdlp_state,
-        );
+        let payload = serde_json::json!({
+            "schema_version": 2,
+            "generated_utc": crate::diagnostics::utc_now(),
+            "app": {
+                "name": APP_NAME,
+                "version": format!("v{APP_VERSION}"),
+                "platform": std::env::consts::OS,
+                "arch": std::env::consts::ARCH,
+                "data_dir": crate::diagnostics::scrub_user_path(&crate::config::data_dir()),
+            },
+            "library": {
+                "tracks": stats.total_tracks,
+                "lossless_tracks": stats.lossless_count,
+                "albums": stats.total_albums,
+                "artists": stats.total_artists,
+                "total_plays": stats.total_plays,
+                "watched_folders": folders.len(),
+                "playlists": playlists.len(),
+            },
+            "audio_settings": {
+                "output_device": out_dev,
+                "exclusive_mode": self.settings.exclusive_mode,
+                "buffer_ms": self.settings.buffer_ms,
+                "gapless": self.settings.gapless,
+                "crossfade_sec": (self.settings.crossfade * 10.0).round() / 10.0,
+                "leveling": self.settings.leveling,
+                "mono": self.settings.mono,
+                "limiter": self.settings.limiter,
+                "eq_enabled": self.settings.eq_enabled,
+                "eq_preset": self.settings.eq_preset,
+            },
+            "runtime_state": {
+                "playback_state": playback_state,
+                "exclusive_active": self.player.engine.is_exclusive_active(),
+                "queue_length": self.player.queue.len(),
+                "queue_index": self.player.index,
+                "active_format": {
+                    "codec": fmt.codec,
+                    "sample_rate_hz": fmt.sample_rate,
+                    "bit_depth": fmt.bit_depth,
+                    "channels": fmt.channels,
+                    "bitrate_kbps": fmt.bitrate,
+                    "duration_sec": fmt.duration,
+                    "lossless": fmt.lossless,
+                },
+                "detected_output_devices": detected_devices,
+            },
+            "external_tools": {
+                "ffmpeg": ffmpeg_state,
+                "yt_dlp": ytdlp_state,
+                "js_runtime": js_runtime_state,
+            },
+            "recent_events": crate::diagnostics::snapshot_events(),
+        });
 
-        match std::fs::write(&dest, report) {
+        match serde_json::to_string_pretty(&payload)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+            .and_then(|json| std::fs::write(&dest, json))
+        {
             Ok(()) => {
                 let name = dest
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .unwrap_or("beats_diagnostics.txt");
+                    .unwrap_or("beats_diagnostics.json");
                 self.toast(format!("Diagnostics exported to {name}"));
             }
             Err(e) => self.toast(format!("Diagnostics export failed: {e}")),

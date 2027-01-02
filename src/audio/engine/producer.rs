@@ -257,6 +257,11 @@ impl ProducerState {
         match self.open_output(use_excl, sr) {
             Ok(fallback) => {
                 if let Some(reason) = fallback {
+                    crate::diagnostics::record(
+                        "WARN",
+                        "WASAPI",
+                        format!("Exclusive fallback at {sr} Hz: {reason}"),
+                    );
                     if self.exclusive_mode {
                         self.exclusive_mode = false;
                         if emit_fallback_toast {
@@ -265,6 +270,12 @@ impl ProducerState {
                             )));
                         }
                     }
+                } else if use_excl {
+                    crate::diagnostics::record(
+                        "INFO",
+                        "WASAPI",
+                        format!("Exclusive mode opened at {sr} Hz"),
+                    );
                 }
                 self.stream_open = true;
                 self.stream_opened_at = Instant::now();
@@ -273,7 +284,13 @@ impl ProducerState {
                 self.exclusive_lost.store(false, Ordering::Relaxed);
                 Ok(())
             }
-            Err(e) => Err(e),
+            Err(e) => {
+                crate::diagnostics::record_error(
+                    "WASAPI",
+                    format!("Output open failed at {sr} Hz (exclusive={use_excl}): {e}"),
+                );
+                Err(e)
+            }
         }
     }
 
