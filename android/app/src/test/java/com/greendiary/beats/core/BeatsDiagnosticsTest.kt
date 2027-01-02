@@ -23,18 +23,23 @@ class BeatsDiagnosticsTest {
     }
 
     @Test
-    fun formatReportIncludesSummaryEventsAndCrash() {
+    fun formatReportIncludesSummaryEventsAndCrashAsJson() {
         BeatsDiagnostics.recordError("Audio", "reopen failed", IllegalStateException("busy"))
         val report = BeatsDiagnostics.formatReport(
-            appVersion = "1.0.4 (10004)",
+            appVersion = "1.0.11 (10011)",
             deviceSummary = "TestDevice (SDK 34)",
-            summary = mapOf("OfflineLyrics" to "true"),
+            summary = mapOf("offline_lyrics_only" to "true"),
             recentEvents = BeatsDiagnostics.snapshotEvents(),
-            lastCrash = "NullPointerException at Test:1",
+            lastCrash = "NullPointerException at Test:1\nline2 \"quoted\"",
         )
-        assertTrue(report.contains("1.0.4 (10004)"))
-        assertTrue(report.contains("OfflineLyrics: true"))
-        assertTrue(report.contains("[ERROR] Audio: reopen failed (IllegalStateException: busy)"))
-        assertTrue(report.contains("NullPointerException at Test:1"))
+        assertTrue(report.startsWith("{"))
+        assertTrue(report.endsWith("}"))
+        assertTrue(report.contains("\"schema_version\": 2"))
+        assertTrue(report.contains("\"version\": \"1.0.11 (10011)\""))
+        assertTrue(report.contains("\"offline_lyrics_only\": \"true\""))
+        assertTrue(report.contains("\"level\": \"ERROR\""))
+        assertTrue(report.contains("\"tag\": \"Audio\""))
+        assertTrue(report.contains("\"message\": \"reopen failed (IllegalStateException: busy)\""))
+        assertTrue(report.contains("\"last_crash\": \"NullPointerException at Test:1\\nline2 \\\"quoted\\\"\""))
     }
 }

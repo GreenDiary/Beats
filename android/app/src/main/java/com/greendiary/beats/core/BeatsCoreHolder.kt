@@ -561,14 +561,45 @@ object BeatsCoreHolder {
     }
 
     fun buildDiagnosticsSummary(): Map<String, String> {
+        val pb = _playback.value
         val map = linkedMapOf(
-            "Initialized" to initialized.toString(),
-            "OfflineLyricsOnly" to _offlineLyricsOnly.value.toString(),
-            "IsPlaying" to _playback.value.isPlaying.toString(),
-            "QueueLength" to _playback.value.queueLen.toString(),
+            "initialized" to initialized.toString(),
+            "offline_lyrics_only" to _offlineLyricsOnly.value.toString(),
+            "is_playing" to pb.isPlaying.toString(),
+            "queue_length" to pb.queueLen.toString(),
+            "shuffle" to pb.shuffle.toString(),
+            "repeat" to pb.repeat.name.lowercase(),
         )
+        pb.queueIndex?.let { map["queue_index"] = it.toString() }
+        pb.currentTrack?.let { tr ->
+            map["active_codec"] = tr.codec
+            map["active_sample_rate_hz"] = tr.sampleRateHz.toString()
+            map["active_bit_depth"] = tr.bitDepth.toString()
+            map["active_channels"] = tr.channels.toString()
+            map["active_bitrate_kbps"] = tr.bitrateKbps.toString()
+            map["active_lossless"] = tr.lossless.toString()
+        }
+        _audioSettings.value?.let { cfg ->
+            map["gapless"] = cfg.gapless.toString()
+            map["mono"] = cfg.mono.toString()
+            map["crossfade_sec"] = String.format(java.util.Locale.US, "%.1f", cfg.crossfadeSec)
+            map["loudness_mode"] = cfg.loudnessMode.name.lowercase()
+        }
+        _eqState.value?.let { eq ->
+            map["eq_enabled"] = eq.enabled.toString()
+            map["eq_preset"] = eq.presetName
+            map["eq_preamp_db"] = String.format(java.util.Locale.US, "%.1f", eq.preampDb)
+            map["eq_bass_boost_pct"] = String.format(java.util.Locale.US, "%.0f", eq.bassBoostPct)
+        }
+        _libraryStats.value?.let { st ->
+            map["library_tracks"] = st.totalTracks.toString()
+            map["library_lossless_tracks"] = st.losslessCount.toString()
+            map["library_albums"] = st.totalAlbums.toString()
+            map["library_artists"] = st.totalArtists.toString()
+            map["library_total_plays"] = st.totalPlays.toString()
+        }
         if (initialized) {
-            runCatching { core.getLastError() }.getOrNull()?.let { map["LastNativeError"] = it }
+            runCatching { core.getLastError() }.getOrNull()?.let { map["last_native_error"] = it }
         }
         return map
     }
