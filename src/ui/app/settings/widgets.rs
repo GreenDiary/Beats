@@ -34,7 +34,7 @@ pub(super) fn settings_divider(ui: &mut Ui) {
     let y = rect.center().y;
     ui.painter().line_segment(
         [pos2(rect.left(), y), pos2(rect.right(), y)],
-        Stroke::new(0.5, Color32::from_rgba_unmultiplied(255, 255, 255, 11)),
+        Stroke::new(0.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 11)),
     );
     ui.add_space(7.0);
 }
