@@ -48,9 +48,13 @@ impl ProducerState {
             format!("Output device -> {}", dev.as_deref().unwrap_or("System Default")),
         );
         self.device_name = dev;
-        if self.stream_open && self.stream_sr > 0 {
+        if (self.stream_open || self.active_dec.is_some()) && self.stream_sr > 0 {
             let sr = self.stream_sr;
             if let Err(e) = self.reopen_output(sr, true) {
+                if !self.paused.load(Ordering::Relaxed) && self.active_dec.is_some() {
+                    self.paused.store(true, Ordering::Relaxed);
+                    let _ = self.ev_tx.send(EngineEvent::StateChanged(PlaybackState::Paused));
+                }
                 let _ = self.ev_tx.send(EngineEvent::Error(e));
             }
         }
@@ -60,6 +64,7 @@ impl ProducerState {
         if en != self.exclusive_mode {
             crate::diagnostics::record("INFO", "WASAPI", format!("Exclusive mode requested -> {en}"));
             self.exclusive_mode = en;
+            self.dsp.reset();
             if self.exclusive_mode {
                 self.next_dec = None;
                 self.xf_total = 0;
@@ -68,6 +73,10 @@ impl ProducerState {
             if self.stream_open && self.stream_sr > 0 {
                 let sr = self.stream_sr;
                 if let Err(e) = self.reopen_output(sr, true) {
+                    if !self.paused.load(Ordering::Relaxed) && self.active_dec.is_some() {
+                        self.paused.store(true, Ordering::Relaxed);
+                        let _ = self.ev_tx.send(EngineEvent::StateChanged(PlaybackState::Paused));
+                    }
                     let _ = self.ev_tx.send(EngineEvent::Error(e));
                 }
             } else if !self.exclusive_mode {

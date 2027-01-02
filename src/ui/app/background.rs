@@ -7,6 +7,10 @@ impl BeatsApp {
         for msg in self.player.tick(&self.settings) {
             self.toast(msg);
         }
+        if self.player.engine.take_exclusive_fallback() && self.settings.exclusive_mode {
+            self.settings.exclusive_mode = false;
+            self.settings_dirty_at = Some(Instant::now());
+        }
         self.ensure_lyrics_loaded();
         self.art.poll(ctx);
 
@@ -229,6 +233,7 @@ impl BeatsApp {
                     }
                     self.player.engine.set_muted(self.settings.muted);
                     self.player.set_user_volume(self.settings.volume);
+                    self.settings_dirty_at = Some(Instant::now());
                 }
                 PlatformEvent::ShowWindow => {
                     restore_and_focus_window();

@@ -5,6 +5,10 @@ use super::widgets::*;
 
 impl BeatsApp {
     pub(super) fn show_settings_audio(&mut self, ui: &mut Ui, content_w: f32) -> bool {
+        if self.last_dev_refresh.elapsed() >= Duration::from_secs(2) {
+            self.output_devices = list_output_devices();
+            self.last_dev_refresh = Instant::now();
+        }
         let mut changed = false;
         let excl_on = self.settings.exclusive_mode || self.player.engine.is_exclusive_active();
 
@@ -103,12 +107,15 @@ impl BeatsApp {
 
             settings_divider(ui);
 
-            changed |= setting_toggle_row(
+            if setting_toggle_row(
                 ui,
                 "WASAPI Exclusive Mode (Bit-Perfect DAC Output)",
                 Some("Bypasses the Windows mixer, DSP, EQ, and crossfade to send bit-perfect PCM at native sample rates to your DAC. Set volume to 100%; falls back to Shared Mode if unsupported."),
                 &mut self.settings.exclusive_mode,
-            );
+            ) {
+                self.player.engine.set_exclusive_mode(self.settings.exclusive_mode);
+                changed = true;
+            }
         });
 
         ui.add_space(12.0);

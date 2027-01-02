@@ -97,6 +97,8 @@ impl BeatsApp {
         self.settings.first_run = false;
         self.settings.save();
         self.player.sync_settings(&self.settings);
+        self.player.engine.set_device(self.settings.output_device.clone());
+        self.player.engine.set_exclusive_mode(self.settings.exclusive_mode);
 
         let mut fav_restored = 0usize;
         for path in &payload.favorite_paths {
@@ -203,7 +205,6 @@ impl BeatsApp {
             "audio_settings": {
                 "output_device": out_dev,
                 "exclusive_mode": self.settings.exclusive_mode,
-                "buffer_ms": self.settings.buffer_ms,
                 "gapless": self.settings.gapless,
                 "crossfade_sec": (self.settings.crossfade * 10.0).round() / 10.0,
                 "leveling": self.settings.leveling,

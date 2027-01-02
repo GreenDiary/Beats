@@ -52,6 +52,8 @@ pub(super) struct ProducerState {
     pub(super) last_tick: u64,
     pub(super) last_tick_at: Instant,
     pub(super) stream_opened_at: Instant,
+    pub(super) last_default_dev_id: Option<String>,
+    pub(super) last_dev_poll: Instant,
 
     pub(super) dsp: DspChain,
     pub(super) active_dec: Option<Box<dyn AudioDecoder>>,
@@ -76,6 +78,20 @@ pub(super) struct ProducerState {
     pub(super) awaiting_first_frames: bool,
     pub(super) released_resume_pos: Option<f64>,
     pub(super) released_eof_drain: bool,
+}
+
+#[cfg(windows)]
+pub(super) fn default_render_device_id() -> Option<String> {
+    use wasapi::{DeviceEnumerator, Direction};
+    DeviceEnumerator::new()
+        .ok()
+        .and_then(|e| e.get_default_device(Direction::Render).ok())
+        .and_then(|d| d.get_id().ok())
+}
+
+#[cfg(not(windows))]
+pub(super) fn default_render_device_id() -> Option<String> {
+    None
 }
 
 pub(super) fn open_resolved(
@@ -167,6 +183,8 @@ impl ProducerState {
             last_tick: 0,
             last_tick_at: now,
             stream_opened_at: now,
+            last_default_dev_id: default_render_device_id(),
+            last_dev_poll: now,
             dsp: DspChain::new(dsp_params),
             active_dec: None,
             active_resamp: None,
@@ -210,6 +228,7 @@ impl ProducerState {
     pub(super) fn open_output(&mut self, use_excl: bool, sr: u32) -> Result<Option<String>, String> {
         self.shared_backend.stop_stream();
         self.excl_backend.stop_stream();
+        self.ring.apply_pending_flush_stopped();
         if use_excl {
             // Give Windows Audio Service a brief window to release the just-dropped Shared
             // endpoint so Realtek/HDA drivers do not immediately fail with AUDCLNT_E_DEVICE_IN_USE (0x8889000A).
@@ -234,9 +253,9 @@ impl ProducerState {
                 }
             }
             self.exclusive_active.store(false, Ordering::Relaxed);
-            self.exclusive_fallback.store(true, Ordering::Release);
             let src = self.make_source(sr);
             self.shared_backend.open_stream(self.device_name.as_deref(), sr, src)?;
+            self.exclusive_fallback.store(true, Ordering::Release);
             let friendly = if last_err.to_ascii_lowercase().contains("8889000a") {
                 "WASAPI Exclusive Mode unavailable (device in use or exclusive access disabled in Windows Sound settings)".to_string()
             } else {
@@ -281,10 +300,14 @@ impl ProducerState {
                 self.stream_opened_at = Instant::now();
                 self.last_tick = self.consumer_ticks.load(Ordering::Relaxed);
                 self.last_tick_at = Instant::now();
+                self.last_default_dev_id = default_render_device_id();
+                self.last_dev_poll = Instant::now();
                 self.exclusive_lost.store(false, Ordering::Relaxed);
                 Ok(())
             }
             Err(e) => {
+                self.stream_open = false;
+                self.exclusive_active.store(false, Ordering::Relaxed);
                 crate::diagnostics::record_error(
                     "WASAPI",
                     format!("Output open failed at {sr} Hz (exclusive={use_excl}): {e}"),
@@ -385,6 +408,8 @@ pub(super) fn producer_loop(
     exclusive_fallback: Arc<AtomicBool>,
 ) {
     crate::platform::windows::elevate_audio_thread_priority(false);
+    #[cfg(windows)]
+    let _ = wasapi::initialize_mta();
     let mut state = ProducerState::new(
         ev_tx,
         dsp_params,
@@ -422,6 +447,7 @@ pub(super) fn producer_loop(
         state.poll_pending_load();
         state.check_pause_and_resume();
         state.auto_reopen_output();
+        state.check_default_device_change();
         state.check_watchdog();
         state.step_decode_and_mix();
     }

@@ -40,19 +40,17 @@ impl AudioBackend for RodioWasapiSharedBackend {
     ) -> Result<(), String> {
         self.stop_stream();
         let host = cpal::default_host();
-        let chosen = if let Some(name) = device_name {
-            host.output_devices()
+        let (stream, handle) = if let Some(name) = device_name {
+            let dev = host
+                .output_devices()
                 .ok()
                 .and_then(|mut devs| devs.find(|d| d.name().ok().as_deref() == Some(name)))
+                .ok_or_else(|| format!("audio output device '{name}' is not available"))?;
+            OutputStream::try_from_device(&dev)
+                .map_err(|e| format!("failed to open device '{name}': {e}"))?
         } else {
-            None
-        };
-
-        let (stream, handle) = match chosen {
-            Some(dev) => OutputStream::try_from_device(&dev)
-                .map_err(|e| format!("failed to open device: {e}"))?,
-            None => OutputStream::try_default()
-                .map_err(|e| format!("failed to open default audio output: {e}"))?,
+            OutputStream::try_default()
+                .map_err(|e| format!("failed to open default audio output: {e}"))?
         };
         let sink = Sink::try_new(&handle).map_err(|e| format!("failed to create sink: {e}"))?;
         sink.append(source);

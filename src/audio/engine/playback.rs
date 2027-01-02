@@ -199,6 +199,44 @@ impl ProducerState {
         }
     }
 
+    /// Detect Windows System Default render device changes (e.g. headphones plugged in or
+    /// default output switched in Windows taskbar) and seamlessly re-route playback when
+    /// Beats is configured to "System Default".
+    pub(super) fn check_default_device_change(&mut self) {
+        if self.last_dev_poll.elapsed() < Duration::from_millis(500) {
+            return;
+        }
+        self.last_dev_poll = Instant::now();
+        let Some(cur_id) = super::producer::default_render_device_id() else {
+            return;
+        };
+        if self.last_default_dev_id.as_deref() == Some(cur_id.as_str()) {
+            return;
+        }
+        self.last_default_dev_id = Some(cur_id);
+        if self.device_name.is_none() && self.stream_open && self.stream_sr > 0 {
+            crate::diagnostics::record(
+                "INFO",
+                "Audio",
+                "Default Windows output device changed — switching seamlessly",
+            );
+            let sr = self.stream_sr;
+            if let Err(e) = self.reopen_output(sr, false) {
+                crate::diagnostics::record_error(
+                    "Audio",
+                    format!("Seamless default-device switch failed: {e}"),
+                );
+                if !self.paused.load(Ordering::Relaxed) && self.active_dec.is_some() {
+                    self.paused.store(true, Ordering::Relaxed);
+                    let _ = self.ev_tx.send(EngineEvent::StateChanged(PlaybackState::Paused));
+                    let _ = self.ev_tx.send(EngineEvent::Error(
+                        "Audio output disconnected — playback paused".into(),
+                    ));
+                }
+            }
+        }
+    }
+
     /// Watchdog: detect disconnected headphones/DAC or stalled virtual Exclusive endpoint.
     pub(super) fn check_watchdog(&mut self) {
         if !self.stream_open {
@@ -222,20 +260,44 @@ impl ProducerState {
                     "Exclusive endpoint stalled; falling back to Shared Mode",
                 );
                 self.exclusive_mode = false;
-                self.exclusive_fallback.store(true, Ordering::Release);
+                self.dsp.reset();
+                self.stream_open = false;
                 let sr = self.stream_sr;
-                if self.open_output(false, sr).is_ok() {
-                    self.stream_opened_at = Instant::now();
-                    self.last_tick = self.consumer_ticks.load(Ordering::Relaxed);
-                    self.last_tick_at = Instant::now();
+                if self.reopen_output(sr, false).is_ok() {
+                    self.exclusive_fallback.store(true, Ordering::Release);
+                } else if !is_paused_now && self.active_dec.is_some() {
+                    self.paused.store(true, Ordering::Relaxed);
+                    let _ = self.ev_tx.send(EngineEvent::StateChanged(PlaybackState::Paused));
+                    let _ = self.ev_tx.send(EngineEvent::Error(
+                        "Audio output stalled — playback paused".into(),
+                    ));
                 }
             } else {
-                // Output device was unplugged / invalidated (e.g., wired earphones disconnected)
-                crate::diagnostics::record("WARN", "Watchdog", "Audio output disconnected");
+                // Output device was unplugged / invalidated (e.g., wired earphones or Bluetooth disconnected)
+                let had_stable_stream = self.stream_opened_at.elapsed() >= Duration::from_secs(2);
                 self.shared_backend.stop_stream();
                 self.excl_backend.stop_stream();
                 self.stream_open = false;
                 self.exclusive_active.store(false, Ordering::Relaxed);
+                // When set to System Default and actively playing, try seamlessly re-routing to
+                // the active Windows default endpoint once before falling back to pausing.
+                if had_stable_stream
+                    && self.device_name.is_none()
+                    && !is_paused_now
+                    && self.active_dec.is_some()
+                    && self.stream_sr > 0
+                {
+                    let sr = self.stream_sr;
+                    if self.reopen_output(sr, false).is_ok() {
+                        crate::diagnostics::record(
+                            "INFO",
+                            "Watchdog",
+                            "Audio output disconnected — seamlessly switched to active System Default",
+                        );
+                        return;
+                    }
+                }
+                crate::diagnostics::record("WARN", "Watchdog", "Audio output disconnected");
                 if !is_paused_now && self.active_dec.is_some() {
                     self.paused.store(true, Ordering::Relaxed);
                     let _ = self.ev_tx.send(EngineEvent::StateChanged(PlaybackState::Paused));

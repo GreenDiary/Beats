@@ -99,7 +99,6 @@ impl Player {
         self.engine.set_muted(s.muted);
         self.engine.set_crossfade(s.crossfade);
         self.engine.set_gapless(s.gapless);
-        self.engine.set_exclusive_mode(s.exclusive_mode);
         if let Ok(mut ck) = self.cookies.lock() {
             *ck = s.ytdlp_cookies.clone();
         }
@@ -617,7 +616,8 @@ impl Player {
                 if rem < 15.0 {
                     let orig = *self.sleep_orig_vol.get_or_insert(s.volume);
                     let t = (rem / 15.0).clamp(0.0, 1.0);
-                    self.engine.set_volume(orig * t * t);
+                    // BeatsAudioSource applies perceptual v^2 gain, so linear t yields a smooth t^2 fade.
+                    self.engine.set_volume(orig * t);
                 }
             }
         }

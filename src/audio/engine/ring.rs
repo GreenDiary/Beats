@@ -63,6 +63,18 @@ impl SpscAudioRing {
         self.flush_gen.fetch_add(1, Ordering::Release);
     }
 
+    /// Apply any pending flush synchronously while no consumer backend is running
+    /// (called inside `open_output` after stopping both backends).
+    #[inline]
+    pub(super) fn apply_pending_flush_stopped(&self) {
+        let head = self.head.load(Ordering::Relaxed);
+        let target = self.drop_until.load(Ordering::Acquire);
+        let tail = self.tail.load(Ordering::Acquire);
+        if target.wrapping_sub(head) <= RING_CAP && tail.wrapping_sub(target) <= RING_CAP {
+            self.head.store(target, Ordering::Release);
+        }
+    }
+
     /// Push stereo frames into the ring (producer thread only). Returns number of frames pushed.
     #[inline]
     pub(super) fn push_slice(&self, frames: &[[f32; 2]]) -> usize {
@@ -131,6 +143,20 @@ impl SpscAudioRing {
     }
 }
 
+/// Map linear UI volume slider `[0.0..=1.0]` to a natural perceptual gain curve.
+/// Preserves exact `0.0` (silence) and exact `1.0` (bit-perfect unity in Exclusive Mode).
+#[inline]
+fn perceptual_gain(vol: f32, muted: bool) -> f32 {
+    if muted || !vol.is_finite() || vol <= 1e-4 {
+        0.0
+    } else if vol >= 0.9999 {
+        1.0
+    } else {
+        let v = vol.clamp(0.0, 1.0);
+        v * v
+    }
+}
+
 /// Custom `rodio::Source<Item = f32>` pulling stereo frames from the lock-free SPSC ring
 /// in 512-frame batches with zero mutexes on the real-time audio callback thread.
 pub struct BeatsAudioSource {
@@ -145,6 +171,8 @@ pub struct BeatsAudioSource {
     consumer_ticks: Arc<AtomicU64>,
     fade_step: f32,
     fade_gain: f32,
+    vol_step: f32,
+    cur_vol_gain: f32,
     local_buf: Vec<[f32; 2]>,
     local_pos: usize,
     local_gen: u64,
@@ -167,8 +195,14 @@ impl BeatsAudioSource {
         fade_pause_ms: u32,
     ) -> Self {
         let fade_samples = ((sample_rate as f32) * (fade_pause_ms.max(10) as f32 / 1000.0)).max(1.0);
-        // Start one behind current flush_gen so any pending flush is applied immediately on first pop
-        let initial_gen = ring.flush_gen.load(Ordering::Acquire).wrapping_sub(1);
+        let vol_ramp_samples = ((sample_rate as f32) * 0.015).max(1.0);
+        let init_vol = perceptual_gain(
+            f32::from_bits(volume_bits.load(Ordering::Relaxed)),
+            muted.load(Ordering::Relaxed),
+        );
+        // Any pending flush was already applied synchronously while stopped in `open_output`,
+        // so align directly with current `flush_gen` to preserve queued frames on device switches.
+        let initial_gen = ring.flush_gen.load(Ordering::Acquire);
         Self {
             ring,
             played_frames,
@@ -181,6 +215,8 @@ impl BeatsAudioSource {
             consumer_ticks,
             fade_step: 1.0 / fade_samples,
             fade_gain: 0.0,
+            vol_step: 1.0 / vol_ramp_samples,
+            cur_vol_gain: init_vol,
             local_buf: Vec::with_capacity(AUDIO_CHUNK_FRAMES),
             local_pos: 0,
             local_gen: initial_gen,
@@ -217,11 +253,17 @@ impl Iterator for BeatsAudioSource {
 
         self.consumer_ticks.fetch_add(1, Ordering::Relaxed);
         let is_paused = self.paused.load(Ordering::Relaxed);
-        let vol = if self.muted.load(Ordering::Relaxed) {
-            0.0
+        let target_gain = perceptual_gain(
+            f32::from_bits(self.volume_bits.load(Ordering::Relaxed)),
+            self.muted.load(Ordering::Relaxed),
+        );
+        if (self.cur_vol_gain - target_gain).abs() <= self.vol_step {
+            self.cur_vol_gain = target_gain;
+        } else if self.cur_vol_gain < target_gain {
+            self.cur_vol_gain += self.vol_step;
         } else {
-            f32::from_bits(self.volume_bits.load(Ordering::Relaxed))
-        };
+            self.cur_vol_gain -= self.vol_step;
+        }
 
         let bit_perfect = self.exclusive_active.load(Ordering::Relaxed);
         let mut frame = [0.0_f32, 0.0_f32];
@@ -260,10 +302,11 @@ impl Iterator for BeatsAudioSource {
             self.tap_accum.clear();
         }
 
-        let (l, r) = if (vol - 1.0).abs() < 1e-6 {
+        let g = self.cur_vol_gain;
+        let (l, r) = if (g - 1.0).abs() < 1e-6 {
             (frame[0], frame[1])
         } else {
-            (frame[0] * vol, frame[1] * vol)
+            (frame[0] * g, frame[1] * g)
         };
         let l = if l.is_finite() { l } else { 0.0 };
         let r = if r.is_finite() { r } else { 0.0 };

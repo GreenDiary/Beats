@@ -220,6 +220,7 @@ pub struct BeatsApp {
 
     // Output devices list
     pub output_devices: Vec<String>,
+    pub(super) last_dev_refresh: Instant,
     pub scan_status: Option<String>,
     pub active_download_title: Option<String>,
     pub toasts: Vec<(String, Instant)>,
@@ -379,6 +380,7 @@ impl BeatsApp {
             rename_playlist_buf: String::new(),
             rename_playlist_focus: false,
             output_devices: list_output_devices(),
+            last_dev_refresh: Instant::now(),
             scan_status: None,
             active_download_title: None,
             toasts: Vec::new(),

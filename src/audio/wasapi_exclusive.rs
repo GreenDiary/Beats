@@ -12,7 +12,7 @@ use std::sync::mpsc;
 #[cfg(windows)]
 use std::thread::{self, JoinHandle};
 #[cfg(windows)]
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub struct WasapiExclusiveBackend {
     #[cfg(windows)]
@@ -61,43 +61,10 @@ enum SampleEncoding {
 }
 
 #[cfg(windows)]
-fn read_system_gain(
-    endpoint_vol: &Option<windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume>,
-) -> f32 {
-    let Some(ref ev) = endpoint_vol else {
-        return 1.0;
-    };
-    unsafe {
-        if ev.GetMute().map(|b| b.as_bool()).unwrap_or(false) {
-            return 0.0;
-        }
-        if let Ok(scalar) = ev.GetMasterVolumeLevelScalar() {
-            if scalar <= 0.0001 {
-                return 0.0;
-            }
-            if scalar >= 0.9999 {
-                return 1.0;
-            }
-        }
-        match ev.GetMasterVolumeLevel() {
-            Ok(db) => {
-                if db >= -0.01 {
-                    1.0
-                } else {
-                    10.0_f32.powf(db / 20.0).clamp(0.0, 1.0)
-                }
-            }
-            Err(_) => 1.0,
-        }
-    }
-}
-
-#[cfg(windows)]
 fn encode_stereo_frames(
     source: &mut BeatsAudioSource,
     frames: usize,
     enc: SampleEncoding,
-    sys_gain: f32,
     out: &mut Vec<u8>,
 ) {
     let bpf = match enc {
@@ -105,16 +72,11 @@ fn encode_stereo_frames(
         SampleEncoding::I24Packed => 6,
         SampleEncoding::I16 => 4,
     };
-    let unity = (sys_gain - 1.0).abs() < 1e-6;
     out.clear();
     out.reserve(frames * bpf);
     for _ in 0..frames {
-        let mut l = source.next().unwrap_or(0.0);
-        let mut r = source.next().unwrap_or(0.0);
-        if !unity {
-            l *= sys_gain;
-            r *= sys_gain;
-        }
+        let l = source.next().unwrap_or(0.0);
+        let r = source.next().unwrap_or(0.0);
         for s in [l, r] {
             match enc {
                 SampleEncoding::F32 => {
@@ -166,9 +128,7 @@ impl AudioBackend for WasapiExclusiveBackend {
             .name("beats-wasapi-excl".into())
             .spawn(move || {
                 use wasapi::{DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
-                use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
                 use windows::Win32::Media::Audio::IAudioRenderClient;
-                use windows::Win32::System::Com::CLSCTX_ALL;
 
                 crate::platform::windows::elevate_audio_thread_priority(true);
                 let _ = wasapi::initialize_mta();
@@ -177,7 +137,6 @@ impl AudioBackend for WasapiExclusiveBackend {
                     (
                         wasapi::AudioClient,
                         IAudioRenderClient,
-                        Option<IAudioEndpointVolume>,
                         Option<wasapi::Handle>,
                         u32,
                         SampleEncoding,
@@ -192,8 +151,7 @@ impl AudioBackend for WasapiExclusiveBackend {
                             .get_device_collection(Direction::Render)
                             .ok()
                             .and_then(|col| col.get_device_with_name(name).ok())
-                            .or_else(|| enumerator.get_default_device(Direction::Render).ok())
-                            .ok_or_else(|| "No WASAPI render device available".to_string())?
+                            .ok_or_else(|| format!("WASAPI output device '{name}' is not available"))?
                     } else {
                         enumerator
                             .get_default_device(Direction::Render)
@@ -328,22 +286,16 @@ impl AudioBackend for WasapiExclusiveBackend {
                             .map_err(|e| format!("IAudioRenderClient GetService failed: {e}"))?
                     };
 
-                    // Activate Windows endpoint volume so Exclusive Mode respects Windows
-                    // System Volume/Mute as the 100% ceiling (bit-perfect when Windows is 100%).
-                    let endpoint_vol: Option<IAudioEndpointVolume> =
-                        unsafe { device.as_immdevice().Activate(CLSCTX_ALL, None).ok() };
-
                     Ok((
                         audio_client,
                         render_client,
-                        endpoint_vol,
                         h_event,
                         buffer_frames,
                         encoding,
                     ))
                 };
 
-                let (audio_client, render_client, endpoint_vol, h_event, buffer_frames, encoding) =
+                let (audio_client, render_client, h_event, buffer_frames, encoding) =
                     match setup() {
                         Ok(v) => v,
                         Err(e) => {
@@ -353,15 +305,12 @@ impl AudioBackend for WasapiExclusiveBackend {
                     };
 
                 let mut byte_buf: Vec<u8> = Vec::with_capacity(buffer_frames as usize * 8);
-                let mut sys_gain = read_system_gain(&endpoint_vol);
-                let mut last_vol_poll = Instant::now();
 
                 if buffer_frames > 0 {
                     encode_stereo_frames(
                         &mut source,
                         buffer_frames as usize,
                         encoding,
-                        sys_gain,
                         &mut byte_buf,
                     );
                     unsafe {
@@ -413,15 +362,10 @@ impl AudioBackend for WasapiExclusiveBackend {
                     if frames_to_write == 0 {
                         continue;
                     }
-                    if last_vol_poll.elapsed() >= Duration::from_millis(120) {
-                        sys_gain = read_system_gain(&endpoint_vol);
-                        last_vol_poll = Instant::now();
-                    }
                     encode_stereo_frames(
                         &mut source,
                         frames_to_write as usize,
                         encoding,
-                        sys_gain,
                         &mut byte_buf,
                     );
                     unsafe {

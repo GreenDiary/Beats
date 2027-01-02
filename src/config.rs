@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 pub const APP_NAME: &str = "Beats";
-pub const APP_VERSION: &str = "2.0.16";
+pub const APP_VERSION: &str = "2.0.17";
 pub const APP_REPO: &str = "https://github.com/GreenDiary/Beats";
 pub const APP_ID: &str = "GreenDiary.Beats";
 
@@ -73,7 +73,6 @@ pub struct Settings {
     pub repeat: String, // off | all | one
     pub output_device: Option<String>,
     pub exclusive_mode: bool,
-    pub buffer_ms: u32,
     pub crossfade: f32,
     pub gapless: bool,
     pub fade_pause_ms: u32,
@@ -91,7 +90,6 @@ pub struct Settings {
     pub eq_gains: [f32; 10],
     pub eq_preamp: f32,
     pub eq_preset: String,
-    pub eq_custom: HashMap<String, [f32; 10]>,
     pub bass_boost: f32,
 
     // Playback stats & session
@@ -111,11 +109,8 @@ pub struct Settings {
     pub lyrics_batch_mode: String, // lrc | embed | cache
 
     // Streaming & Downloads
-    pub streaming_enabled: bool,
-    pub stream_quality: String,
     pub download_dir: String,
     pub download_format: String, // m4a | mp3 | opus | flac | native
-    pub download_add_library: bool,
     pub playlist_autodownload: bool,
     pub spotify_client_id: String,
     pub spotify_client_secret: String,
@@ -140,7 +135,6 @@ impl Default for Settings {
             repeat: "off".into(),
             output_device: None,
             exclusive_mode: false,
-            buffer_ms: 120,
             crossfade: 0.0,
             gapless: true,
             fade_pause_ms: 180,
@@ -157,7 +151,6 @@ impl Default for Settings {
             eq_gains: [0.0; 10],
             eq_preamp: 0.0,
             eq_preset: "Flat".into(),
-            eq_custom: HashMap::new(),
             bass_boost: 0.0,
 
             play_count_threshold: 0.5,
@@ -173,11 +166,8 @@ impl Default for Settings {
             lyrics_offset: 0.0,
             lyrics_batch_mode: "lrc".into(),
 
-            streaming_enabled: true,
-            stream_quality: "best".into(),
             download_dir: String::new(),
             download_format: "m4a".into(),
-            download_add_library: true,
             playlist_autodownload: false,
             spotify_client_id: String::new(),
             spotify_client_secret: String::new(),

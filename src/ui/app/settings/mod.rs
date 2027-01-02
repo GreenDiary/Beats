@@ -28,16 +28,16 @@ impl BeatsApp {
             ] {
                 if pill_button(ui, lbl, tab == t).clicked() {
                     self.page = Page::Settings(t);
+                    if t == SettingsTab::Audio {
+                        self.output_devices = list_output_devices();
+                        self.last_dev_refresh = Instant::now();
+                    }
                 }
             }
         });
         ui.add_space(14.0);
 
         let mut changed = false;
-        if self.player.engine.take_exclusive_fallback() && self.settings.exclusive_mode {
-            self.settings.exclusive_mode = false;
-            changed = true;
-        }
         let full_w = (ui.available_width() - 12.0).max(200.0);
         let content_w = full_w.min(860.0);
 
