@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import com.greendiary.beats.core.BeatsCoreHolder
 import com.greendiary.beats.core.LibraryRepository
 import com.greendiary.beats.ui.components.BeatsPill
+import com.greendiary.beats.ui.components.LocalBottomChromePadding
 import com.greendiary.beats.ui.components.TrackArtwork
 import com.greendiary.beats.ui.components.TrackRow
 import com.greendiary.beats.ui.theme.BeatsColors
@@ -142,9 +143,10 @@ fun HomeScreen(
         }
     }
 
+    val bottomInset = LocalBottomChromePadding.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 14.dp + bottomInset),
     ) {
         // Filter pills row
         item {

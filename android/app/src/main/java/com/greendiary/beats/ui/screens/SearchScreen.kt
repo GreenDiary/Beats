@@ -9,6 +9,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.greendiary.beats.core.BeatsCoreHolder
 import com.greendiary.beats.core.LibraryRepository
 import com.greendiary.beats.ui.components.BeatsSearchBox
+import com.greendiary.beats.ui.components.LocalBottomChromePadding
 import com.greendiary.beats.ui.components.TrackArtwork
 import com.greendiary.beats.ui.components.TrackRow
 import com.greendiary.beats.ui.theme.BeatsColors
@@ -93,9 +97,13 @@ fun SearchScreen(
         value = LibraryRepository.listTracks(FfiSongSort.PLAYS, null).take(12)
     }
 
+    val bottomInset = maxOf(
+        LocalBottomChromePadding.current,
+        WindowInsets.ime.asPaddingValues().calculateBottomPadding(),
+    )
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 14.dp + bottomInset),
     ) {
         item {
             Text(

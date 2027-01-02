@@ -25,7 +25,6 @@ object BeatsColors {
     val HiResGold = Color(0xFFEBC351)      // --hires-gold
     val HiResGoldBg = Color(0x2EEBC351)    // rgba(235,195,81,0.18)
     val MutedRose = Color(0xFFC47A7A)      // --muted-rose
-    val MutedSage = Color(0xFF8AA895)      // --muted-sage
     val Hairline = Color(0x14FFFFFF)       // rgba(255,255,255,0.08)
     val HairlineStrong = Color(0x24FFFFFF) // rgba(255,255,255,0.14)
     val SurfaceBorder = Color(0x12FFFFFF)  // rgba(255,255,255,0.07)

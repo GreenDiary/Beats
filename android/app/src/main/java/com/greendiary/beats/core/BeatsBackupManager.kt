@@ -4,7 +4,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.beats_android_ffi.BeatsCoreHandle
 import uniffi.beats_android_ffi.FfiAudioSettings
-import uniffi.beats_android_ffi.FfiEqState
 import uniffi.beats_android_ffi.FfiLoudnessMode
 import uniffi.beats_android_ffi.FfiSongSort
 

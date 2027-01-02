@@ -35,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -47,6 +48,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -55,6 +57,13 @@ import uniffi.beats_android_ffi.FfiPlaybackSnapshot
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+/**
+ * Measured height of the overlaid bottom chrome (MiniPlayerBar + transparent BeatsBottomNav +
+ * system navigation bar inset) so every scrollable tab can scroll behind the bar without clipping
+ * its final item.
+ */
+val LocalBottomChromePadding = compositionLocalOf<Dp> { 0.dp }
 
 /**
  * Full-width borderless Mini-Player with a passive (non-interactive) progress hairline along
@@ -187,19 +196,39 @@ fun BeatsBottomNav(
     activeTab: BeatsRootTab,
     onSelectTab: (BeatsRootTab) -> Unit,
     pageOffset: Float = activeTab.ordinal.toFloat(),
+    hasMiniPlayer: Boolean = true,
 ) {
     val tabs = BeatsRootTab.entries
     val clampedOffset = pageOffset.coerceIn(0f, (tabs.size - 1).toFloat())
     val capsuleShape = RoundedCornerShape(999.dp)
     val gap = 6.dp
 
+    val barInteraction = remember { MutableInteractionSource() }
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(Color(0xF50B0B0D), BeatsColors.VoidBlack)
+                    colorStops = if (hasMiniPlayer) {
+                        arrayOf(
+                            0.0f to Color(0x86000000),
+                            0.55f to Color(0xC0000000),
+                            1.0f to Color(0xEE000000),
+                        )
+                    } else {
+                        arrayOf(
+                            0.0f to Color(0x00000000),
+                            0.20f to Color(0x8A000000),
+                            0.60f to Color(0xC2000000),
+                            1.0f to Color(0xEE000000),
+                        )
+                    }
                 )
+            )
+            .clickable(
+                interactionSource = barInteraction,
+                indication = null,
+                onClick = {},
             )
             .navigationBarsPadding()
             .height(68.dp)

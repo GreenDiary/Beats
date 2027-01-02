@@ -324,8 +324,11 @@ fun BeatsToastBanner(
     hasMiniPlayer: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val chromeBottom = LocalBottomChromePadding.current
+    val useMeasuredChrome = !isNowPlayingOpen && chromeBottom > 0.dp
     val bottomPadding = when {
         isNowPlayingOpen -> 14.dp
+        useMeasuredChrome -> chromeBottom + 12.dp
         hasMiniPlayer -> 148.dp
         else -> 80.dp
     }
@@ -336,7 +339,7 @@ fun BeatsToastBanner(
         enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
         exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { it / 2 },
         modifier = modifier
-            .navigationBarsPadding()
+            .then(if (useMeasuredChrome) Modifier else Modifier.navigationBarsPadding())
             .padding(bottom = bottomPadding, start = horizontalPadding, end = horizontalPadding),
     ) {
         val text = message.orEmpty()

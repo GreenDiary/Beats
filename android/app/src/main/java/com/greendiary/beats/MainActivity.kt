@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,7 +45,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -64,6 +67,7 @@ import com.greendiary.beats.ui.components.BeatsBottomNav
 import com.greendiary.beats.ui.components.BeatsPill
 import com.greendiary.beats.ui.components.BeatsRootTab
 import com.greendiary.beats.ui.components.BeatsToastBanner
+import com.greendiary.beats.ui.components.LocalBottomChromePadding
 import com.greendiary.beats.ui.components.MiniPlayerBar
 import com.greendiary.beats.ui.components.TrackActionSheet
 import com.greendiary.beats.ui.screens.DetailTarget
@@ -316,110 +320,123 @@ private fun BeatsAppRoot() {
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(BeatsColors.VoidBlack),
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Main full-bleed borderless Obsidian + Ambient surface
-            Box(modifier = Modifier.weight(1f)) {
-                AmbientObsidianSurface(ambientColor = ambientColor) {
-                    HorizontalPager(
-                        state = pagerState,
-                        beyondViewportPageCount = 1,
-                        modifier = Modifier.fillMaxSize(),
-                    ) { page ->
-                        when (BeatsRootTab.entries[page]) {
-                            BeatsRootTab.Home -> HomeScreen(
-                                onOpenDetail = { target ->
-                                    detailTarget = target
-                                    navigateToTab(BeatsRootTab.Library)
-                                },
-                                onSeeAllSongs = {
-                                    detailTarget = null
-                                    libraryInitialSubTab = LibrarySubTab.Songs
-                                    librarySubTabTrigger += 1
-                                    navigateToTab(BeatsRootTab.Library)
-                                },
-                                onTrackMore = { actionTrack = it },
-                            )
+    val density = LocalDensity.current
+    var bottomChromeHeightPx by remember { mutableIntStateOf(0) }
+    val bottomChromePadding = with(density) { bottomChromeHeightPx.toDp() }
 
-                            BeatsRootTab.Library -> LibraryScreen(
-                                detailTarget = detailTarget,
-                                initialSubTab = libraryInitialSubTab,
-                                subTabTrigger = librarySubTabTrigger,
-                                onOpenDetail = { detailTarget = it },
-                                onCloseDetail = { detailTarget = null },
-                                onPickFolder = { folderPicker.launch(null) },
-                                onTrackMore = { actionTrack = it },
-                            )
+    CompositionLocalProvider(LocalBottomChromePadding provides bottomChromePadding) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(BeatsColors.VoidBlack),
+        ) {
+            // Main full-bleed borderless Obsidian + Ambient surface extending edge-to-edge
+            // behind the transparent bottom navigation bar
+            AmbientObsidianSurface(
+                ambientColor = ambientColor,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                HorizontalPager(
+                    state = pagerState,
+                    beyondViewportPageCount = 1,
+                    modifier = Modifier.fillMaxSize(),
+                ) { page ->
+                    when (BeatsRootTab.entries[page]) {
+                        BeatsRootTab.Home -> HomeScreen(
+                            onOpenDetail = { target ->
+                                detailTarget = target
+                                navigateToTab(BeatsRootTab.Library)
+                            },
+                            onSeeAllSongs = {
+                                detailTarget = null
+                                libraryInitialSubTab = LibrarySubTab.Songs
+                                librarySubTabTrigger += 1
+                                navigateToTab(BeatsRootTab.Library)
+                            },
+                            onTrackMore = { actionTrack = it },
+                        )
 
-                            BeatsRootTab.Search -> SearchScreen(
-                                isActive = intendedTab == BeatsRootTab.Search &&
-                                    pagerState.settledPage == BeatsRootTab.Search.ordinal &&
-                                    pagerState.targetPage == BeatsRootTab.Search.ordinal &&
-                                    !showNowPlaying && !showQueue,
-                                onOpenDetail = { target ->
-                                    detailTarget = target
-                                    navigateToTab(BeatsRootTab.Library)
-                                },
-                                onTrackMore = { actionTrack = it },
-                            )
+                        BeatsRootTab.Library -> LibraryScreen(
+                            detailTarget = detailTarget,
+                            initialSubTab = libraryInitialSubTab,
+                            subTabTrigger = librarySubTabTrigger,
+                            onOpenDetail = { detailTarget = it },
+                            onCloseDetail = { detailTarget = null },
+                            onPickFolder = { folderPicker.launch(null) },
+                            onTrackMore = { actionTrack = it },
+                        )
 
-                            BeatsRootTab.Settings -> SettingsScreen(
-                                onPickFolder = { folderPicker.launch(null) },
-                                onShowToast = { BeatsCoreHolder.showToast(it) },
-                            )
-                        }
+                        BeatsRootTab.Search -> SearchScreen(
+                            isActive = intendedTab == BeatsRootTab.Search &&
+                                pagerState.settledPage == BeatsRootTab.Search.ordinal &&
+                                pagerState.targetPage == BeatsRootTab.Search.ordinal &&
+                                !showNowPlaying && !showQueue,
+                            onOpenDetail = { target ->
+                                detailTarget = target
+                                navigateToTab(BeatsRootTab.Library)
+                            },
+                            onTrackMore = { actionTrack = it },
+                        )
+
+                        BeatsRootTab.Settings -> SettingsScreen(
+                            onPickFolder = { folderPicker.launch(null) },
+                            onShowToast = { BeatsCoreHolder.showToast(it) },
+                        )
                     }
                 }
             }
 
-            // Full-width borderless Mini-Player docked above Liquid Glass Bottom Nav
-            if (snapshot.currentTrack != null) {
-                MiniPlayerBar(
-                    snapshot = snapshot,
-                    positionSec = positionSec,
-                    ambientColor = ambientColor,
-                    onOpenNowPlaying = { showNowPlaying = true },
-                    onTogglePlay = { BeatsCoreHolder.togglePlayPause() },
-                    onToggleFavorite = { id ->
-                        BeatsCoreHolder.runCoreWrite("Favorite", afterWrite = { BeatsCoreHolder.refreshLibrary() }) { core ->
-                            core.toggleFavorite(id)
+            // Overlaid bottom chrome: full-width Mini-Player docked directly above the
+            // translucent Liquid Glass Bottom Nav so scrolling content peeks through below
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .onSizeChanged { bottomChromeHeightPx = it.height },
+            ) {
+                if (snapshot.currentTrack != null) {
+                    MiniPlayerBar(
+                        snapshot = snapshot,
+                        positionSec = positionSec,
+                        ambientColor = ambientColor,
+                        onOpenNowPlaying = { showNowPlaying = true },
+                        onTogglePlay = { BeatsCoreHolder.togglePlayPause() },
+                        onToggleFavorite = { id ->
+                            BeatsCoreHolder.runCoreWrite("Favorite", afterWrite = { BeatsCoreHolder.refreshLibrary() }) { core ->
+                                core.toggleFavorite(id)
+                            }
+                        },
+                    )
+                }
+
+                BeatsBottomNav(
+                    activeTab = activeTab,
+                    pageOffset = pagerState.currentPage + pagerState.currentPageOffsetFraction,
+                    hasMiniPlayer = snapshot.currentTrack != null,
+                    onSelectTab = { tab ->
+                        if (tab == BeatsRootTab.Library && activeTab == BeatsRootTab.Library) {
+                            detailTarget = null
                         }
+                        navigateToTab(tab)
                     },
                 )
             }
 
-            // 4-destination Liquid Glass Bottom Nav
-            BeatsBottomNav(
-                activeTab = activeTab,
-                pageOffset = pagerState.currentPage + pagerState.currentPageOffsetFraction,
-                onSelectTab = { tab ->
-                    if (tab == BeatsRootTab.Library && activeTab == BeatsRootTab.Library) {
-                        detailTarget = null
-                    }
-                    navigateToTab(tab)
-                },
+            // Full-screen Now Playing overlay (with integrated Lyrics stage)
+            if (showNowPlaying) {
+                NowPlayingSheet(
+                    onDismiss = { showNowPlaying = false },
+                    onOpenQueue = { showQueue = true },
+                )
+            }
+
+            // Screen-aware, zero-overlap floating toast banner
+            BeatsToastBanner(
+                message = toastMsg,
+                isNowPlayingOpen = showNowPlaying,
+                hasMiniPlayer = snapshot.currentTrack != null,
+                modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
-
-        // Full-screen Now Playing overlay (with integrated Lyrics stage)
-        if (showNowPlaying) {
-            NowPlayingSheet(
-                onDismiss = { showNowPlaying = false },
-                onOpenQueue = { showQueue = true },
-            )
-        }
-
-        // Screen-aware, zero-overlap floating toast banner
-        BeatsToastBanner(
-            message = toastMsg,
-            isNowPlayingOpen = showNowPlaying,
-            hasMiniPlayer = snapshot.currentTrack != null,
-            modifier = Modifier.align(Alignment.BottomCenter),
-        )
     }
 
     if (showQueue) {

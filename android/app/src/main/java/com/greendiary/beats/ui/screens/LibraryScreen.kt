@@ -69,6 +69,7 @@ import com.greendiary.beats.core.BeatsCoreHolder
 import com.greendiary.beats.core.LibraryRepository
 import kotlinx.coroutines.delay
 import com.greendiary.beats.ui.components.BeatsPill
+import com.greendiary.beats.ui.components.LocalBottomChromePadding
 import com.greendiary.beats.ui.components.BeatsSearchBox
 import com.greendiary.beats.ui.components.TrackArtwork
 import com.greendiary.beats.ui.components.TrackRow
@@ -142,10 +143,11 @@ fun LibraryScreen(
     var creatingPlaylist by remember { mutableStateOf(false) }
     var newPlaylistDraft by remember { mutableStateOf("") }
 
+    val bottomInset = LocalBottomChromePadding.current
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 14.dp),
+            .padding(start = 14.dp, end = 14.dp, top = 14.dp),
     ) {
         if (scan.running) {
             Row(
@@ -256,7 +258,7 @@ fun LibraryScreen(
                     LazyColumn(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
-                        contentPadding = PaddingValues(bottom = 14.dp),
+                        contentPadding = PaddingValues(bottom = 14.dp + bottomInset),
                     ) {
                         itemsIndexed(tracks, key = { _, t -> t.id }) { idx, track ->
                             TrackRow(
@@ -318,7 +320,7 @@ fun LibraryScreen(
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 14.dp),
+                    contentPadding = PaddingValues(bottom = 14.dp + bottomInset),
                 ) {
                     items(playlists, key = { it.id }) { pl ->
                         Row(
@@ -374,7 +376,7 @@ fun LibraryScreen(
                     modifier = Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(bottom = 14.dp),
+                    contentPadding = PaddingValues(bottom = 14.dp + bottomInset),
                 ) {
                     items(albums, key = { "${it.album}|${it.albumArtist}" }) { alb ->
                         Column(
@@ -427,7 +429,7 @@ fun LibraryScreen(
                     modifier = Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(bottom = 14.dp),
+                    contentPadding = PaddingValues(bottom = 14.dp + bottomInset),
                 ) {
                     items(artists, key = { it.name }) { art ->
                         Column(
@@ -474,7 +476,7 @@ fun LibraryScreen(
                 val genres by produceState(initialValue = emptyList(), libVer) { value = LibraryRepository.listGenres() }
                 LazyColumn(
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(bottom = 14.dp),
+                    contentPadding = PaddingValues(bottom = 14.dp + bottomInset),
                 ) {
                     item {
                         Text(
@@ -534,7 +536,7 @@ fun LibraryScreen(
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 14.dp),
+                    contentPadding = PaddingValues(bottom = 14.dp + bottomInset),
                 ) {
                     items(folders, key = { it.path }) { f ->
                         Row(
@@ -588,7 +590,7 @@ fun LibraryScreen(
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 14.dp),
+                    contentPadding = PaddingValues(bottom = 14.dp + bottomInset),
                 ) {
                     items(AllSmartLists, key = { it.kind.name }) { sl ->
                         val count by produceState(initialValue = 0, libVer, sl.kind) {
@@ -672,9 +674,10 @@ private fun DetailScreen(
     }
     val isArtist = target is DetailTarget.Artist
 
+    val bottomInset = LocalBottomChromePadding.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 14.dp + bottomInset),
     ) {
         // Detail Top Bar
         item {
