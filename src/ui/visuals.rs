@@ -6,8 +6,8 @@ use crate::library::db::Track;
 use crate::library::lyrics::Lyrics;
 use crate::ui::shaper::ShapedTextCache;
 use crate::ui::style::{
-    ACCENT_RED, ACCENT_WHITE, BG_BLACK, BORDER_HAIRLINE, SURFACE_CARD, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    ACCENT_RED, ACCENT_WHITE, BG_BLACK, BORDER_HAIRLINE, SURFACE_CARD, SURFACE_PLAYING_ROW,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Rounding, Sense, Stroke, Ui};
 
@@ -291,16 +291,16 @@ pub fn show_lyrics_view(
 }
 
 /// Interactive 10-band EQ magnitude response curve styled after Beats Android (#08080A canvas,
-/// dashed 0 dB centerline, soft translucent green area fill when enabled, crisp 2px curve).
+/// dashed 0 dB centerline, subtle queue-matched emerald area fill when enabled, crisp 2px curve).
 pub fn paint_eq_curve(ui: &mut Ui, gains: &[f32; 10], preamp: f32, bass: f32, enabled: bool) {
-    let desired = vec2(ui.available_width(), 126.0);
+    let desired = vec2(ui.available_width(), 96.0);
     let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, Rounding::same(12.0), Color32::from_rgb(8, 8, 10));
     p.rect_stroke(
         rect,
         Rounding::same(12.0),
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
+        Stroke::new(0.75_f32, Color32::from_rgba_premultiplied(22, 22, 22, 24)),
     );
 
     let inner = rect.shrink2(vec2(14.0, 12.0));
@@ -314,12 +314,12 @@ pub fn paint_eq_curve(ui: &mut Ui, gains: &[f32; 10], preamp: f32, bass: f32, en
         let y = cy - (db / 15.0) * (inner.height() * 0.48);
         p.line_segment(
             [pos2(inner.left(), y), pos2(inner.right(), y)],
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 12)),
+            Stroke::new(0.75_f32, Color32::from_rgba_premultiplied(16, 16, 16, 20)),
         );
     }
 
     // Dashed 0 dB centerline
-    let dash_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 36));
+    let dash_stroke = Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(36, 36, 36, 44));
     let mut x = inner.left();
     while x < inner.right() {
         let x2 = (x + 6.0).min(inner.right());
@@ -339,11 +339,11 @@ pub fn paint_eq_curve(ui: &mut Ui, gains: &[f32; 10], preamp: f32, bass: f32, en
         })
         .collect();
 
-    // Translucent area fill between response curve and 0 dB centerline
+    // Subtle translucent area fill between response curve and 0 dB centerline
     let fill_col = if enabled {
-        Color32::from_rgba_unmultiplied(30, 215, 96, 36)
+        SURFACE_PLAYING_ROW
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 13)
+        Color32::from_rgba_premultiplied(10, 10, 10, 14)
     };
     let mut mesh = egui::epaint::Mesh::default();
     let push_tri = |m: &mut egui::epaint::Mesh, a: Pos2, b: Pos2, c: Pos2| {
@@ -364,6 +364,9 @@ pub fn paint_eq_curve(ui: &mut Ui, gains: &[f32; 10], preamp: f32, bass: f32, en
         let b1 = pos2(p1.x, cy);
         let d0 = p0.y - cy;
         let d1 = p1.y - cy;
+        if d0.abs() < 0.25 && d1.abs() < 0.25 {
+            continue;
+        }
         if d0 * d1 < 0.0 {
             let frac = d0.abs() / (d0.abs() + d1.abs()).max(1e-6);
             let mid = pos2(p0.x + (p1.x - p0.x) * frac, cy);
